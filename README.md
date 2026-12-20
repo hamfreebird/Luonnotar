@@ -44,7 +44,9 @@
 
 - **64K–128K 上下文**：混合 KV 已实现，128K 会话初始化实测成功；但 128K 全量 prefill 的端到端验收
   与性能优化仍未完成。当前 prefill 的 attention 仍是 CPU 单 query 扫描，长上下文成本会显著上升，
-  不要把它当作已完成性能优化的 128K 版本。
+  不要把它当作已完成性能优化的 128K 版本。已完成的最长真实 prefill+decode 是 **2106 tokens**
+  （ctx=2122，超过 2048 局部窗口，验证了环形回绕与全局 INT4 历史读取）：prefill 286 s / 7.36 tok/s，
+  续写 top-1 为 ` Berlin`，后续 ` The`；完整 128K 全量 prefill 未运行。
 - XMX prefill 尚未融合进 GPU attention/全部逐元素算子，也还没有双缓冲/PCIe 与计算重叠；
   GPU 驻留 decode 仍只是整层/整矩阵的阶段性合作策略，CPU 与 GPU 的 GEMV 并发收益有限。
 - OpenAI 的错误/用量细节只实现了最小集；多请求并发、视觉、DFlash 不做。
@@ -98,6 +100,7 @@ Windows 上直接使用 oneAPI SYCL 运行时需要 `C:\Program Files (x86)\Inte
 - [环境审计](docs/ENVIRONMENT.md)
 - [架构设计](docs/ARCHITECTURE.md)
 - [LNF1 缓存格式](docs/LNF1.md)
+- [基准与验证记录](docs/BENCHMARKS.md)
 
 ## 模型与使用边界
 

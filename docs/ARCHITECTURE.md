@@ -228,7 +228,7 @@ prefill 用 XMX GEMM（算力受限，流式权重复用整个查询块）。可
   （只算最后位置 logits）。8 个线性投影使用 int8 XMX `joint_matrix` 8×8×32（A row_major，
   B col_major；每个 job 复用 4 个 M 子块 = 32 tokens 的 B tile），先按 32-token 子块计算
   int32 dot，再逐 group-256 做 scale/bias 累加，最后乘激活 scale。在该 A750/oneAPI 2026.2
-  上显式 `reqd_sub_group_size(32)` 会触发 IGC ICE；内核实际观察到 subgroup size=8，工作簿
+  上显式 `reqd_sub_group_size(32)` 会触发 IGC ICE；内核实际观察到 subgroup size=8，工作组
   按运行时 subgroup size 映射 job。B 用 row_major 也会被 Xe-HPG 拒绝。
 - 已整层驻留的权重直接用显存副本；其余矩阵用约 70 MiB 显存暂存区经 PCIe 复制（每个矩阵
   GEMM 后同步取回输出）。最大批量默认 256 tokens（`xmx_tmax`），并额外占用约 100 MiB

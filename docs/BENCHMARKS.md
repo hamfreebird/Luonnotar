@@ -1,0 +1,93 @@
+# 基准与验证记录（2026-12-21）
+
+机器：Arc A750 8 GB（448 CU）、i5-12490F（6C12T）、32 GB RAM、Windows、oneAPI 2026.2.1；
+模型：Muse Glimmer 1.5 30B INT4（Q4_K）主模型；LNF1 缓存 14,802,845,696 字节。
+这些数字是该开发版的实测记录，不是峰值上限。不同显存占用、驱动与预热状态会造成波动。
+
+## 单流 decode（短上下文，ctx=256，12 线程 CPU）
+
+prompt 为 13 个 token 的原始续写：“The capital of France is Paris. The capital of Germany is”。
+
+| 配置 | 结果 |
+|---|---|
+| CPU-only（AVX-VNNI） | 中位 0.367 s/token，约 **2.73 tok/s** |
+| SYCL 整层驻留，预算 3072 MiB（9 层 + output，2.82 GiB 驻留） | 中位 347.1 ms/token，**2.88 tok/s**；最后 8 步均值 345.3 ms（2.90 tok/s） |
+| 同一测试的 prefill（XMX 路径，13 token） | 约 4.9–5.4 s（受预热影响），低于 6 token 时顺序路径偶尔更快 |
+
+输出均为连贯续写：` Berlin. The capital of Italy is Rome. The capital of Spain is Madrid.`
+GPU 驻留仍有固定同步/调用开销；CPU 核使用 6 个物理核的 12 线程。
+
+## Prefill / 首 token
+
+| 测试 | prefill 时间 | 吞吐 |
+|---|---:|---:|
+| 157-token 聊天模板 prompt（“Reply with exactly: OK”，reasoning_effort=low，ctx=131072，GPU 3072 MiB） | 10.15 s（进程内计时；HTTP 非流式约 10.35 s） | **15.47 tok/s**（旧顺序路径约 55 s） |
+| 同上，生成 23 个 token | decode 8.03 s | 2.87 tok/s |
+| 186-token raw prompt（重复短句） | 14.07 s | 13.22 tok/s |
+| 同上的 6-token 短 raw prompt | 5.56 s（对比：顺序路径 2.05 s） | XMX 暂存/同步开销占主导，反而更慢 |
+
+XMX 路径使用 256-token 最大块，int8 `joint_matrix` 8×8×32，4 个 M 子块（32 tokens）复用 B tile；
+非驻留权重按矩阵经 PCIe 复制到约 70 MiB 暂存区，每个矩阵完成后同步取回结果。
+`LUONNOTAR_XMX_PREFILL=0` 可关闭；失败时会自动回退到顺序路径。
+
+## 长上下文与混合 KV
+
+ctx=131072 的 session 初始化耗时约 0.12 s，`kv_bytes=654,311,424`
+（109,051,904 局部 FP16 环 + 545,259,520 全局 INT4 g32），因此“128K 可分配”已验证。
+
+一次真实 2106-token prompt（ctx=2122，超过局部窗口 2048，迫使环形缓存回绕并读取完整全局
+INT4 KV 历史）结果：
+
+- prefill：286.17 s，**7.36 tok/s**；`n_past=2106`，`kv_bytes=117,879,424`；
+- 最后输入的续写 top-1 为 token `20589` → `" Berlin"`，随后贪心两步为 `"."`、`" The"`；
+- 长上下文续写单步 decode：0.416 s、0.387 s（约 2.4–2.6 tok/s），比短上下文慢
+  （attention 仍需 CPU 单 query 扫描）。
+
+这是目前完成的最长真实 prefill+decode 验证，不是 128K 全量验证；128K 全量 prefill 的
+吞吐与端到端验收仍未完成。当前 attention 是 CPU 上逐 query 在线 softmax，没有 GPU 查询块
+attention，因此长上下文会明显变慢。
+
+## 数值校验
+
+- 418 个 Q4_K 张量逐块验证 group-256 scale/min 一致；与官方 INT4 safetensors 第 0 行交叉检查。
+- XMX `joint_matrix` W4A8 GEMM 对 CPU 标量参考：在层 0/1/2/3/20/51 的 8 种线性层形状、
+  随机量化激活上逐元素最大绝对误差约 `4.3e-6`（`blk.0` 与暂存路径均测）。
+- CPU AVX-VNNI 路径与 GPU 路径的最终 logits 并非逐位一致，短 prompt 实测平均绝对差约
+  0.37–0.42（logits 经 softcap 后在约 ±20 的范围）；已测样例贪心 top-1 一致。
+  这是不同 FP32 累加/FMA 顺序造成的数值差异，不改变权重/数学定义，不做逐位等价承诺。
+- 模板/tokenizer/采样/流式解析 pytest：**26 passed, 1 skipped**。
+
+## 会话与接口冒烟
+
+- 紧凑快照：ctx=256、13-token prefill 的快照为 746,404 字节；同一 engine 新 session load 后
+  `tokens`/`n_past` 一致，续算 `A.eval([id])` 与恢复 session 的 logits 完全相等（maxdiff=0）。
+- 可复现冒烟：`python scripts/smoke_session.py --lnf <weights.lnf>`（CPU-only，ctx=64；
+  快照 344,520 字节，6 tokens，恢复后新 token 的 logits 完全相等）。
+- 同一路径 XMX rewind 到前缀后重算 7-token 后缀，与原始 prefill 的 logits 完全相等。
+- CLI `chat --session` 实测：首轮 157-token prompt（reused=0）→ 快照约 9.7 MB；退出后重启，
+  恢复 2 条消息和 `n_past=169`；第二轮 181-token prompt `reused=169, new=12`，prefill 5.60 s，
+  生成后快照增至 11.1 MB。
+- HTTP 服务（ctx=256，GPU 3072 MiB）：`/health`、`/v1/models` 正常；非流式返回
+  `content="OK"`、usage `157+23`、timings prefill 10.35 s；SSE 17 个 `data:` 事件、
+  reasoning/正文累计正确、finish=stop、usage 正确且以 `[DONE]` 结尾；停止后端口关闭。
+
+## 复现命令示例
+
+```powershell
+# 单流 decode（脚本可在临时目录用 CoreEngine/CoreSession 循环 eval 一个 token 并计时）
+python -m luonnotar run --raw --prompt "The capital of France is Paris. The capital of Germany is" `
+  --max-tokens 8 --temperature 0 --gpu-budget-mb 3072 --context 256
+
+# 聊天模板 prefill（观察 reasoning 再输出正文）
+python -m luonnotar run --prompt "Reply with exactly: OK" --reasoning-effort low `
+  --max-tokens 40 --temperature 0 --gpu-budget-mb 3072 --context 131072
+
+# 本地服务
+python -m luonnotar serve --host 127.0.0.1 --port 8080 --context 131072 --gpu-budget-mb 3072
+
+# 会话续聊（--session 前缀）
+python -m luonnotar chat --gpu-budget-mb 3072 --context 131072 --session .\chat-demo
+
+# 单元测试
+python -m pytest tests -q
+```
