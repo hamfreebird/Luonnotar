@@ -1,0 +1,614 @@
+#include "engine.hpp"
+
+#include "common.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <thread>
+
+#ifdef _WIN32
+#include <malloc.h>
+#include <windows.h>
+#endif
+
+#if defined(__F16C__) || defined(_M_AVX2)
+#include <immintrin.h>
+#endif
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+namespace lnr {
+namespace {
+
+std::string layer_tensor(const char* suffix, uint32_t layer, const char* tail = ".weight") {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "blk.%u.%s%s", layer, suffix, tail);
+    return std::string(buf);
+}
+
+inline bool is_local_layer(uint32_t i) {
+    // Muse Glimmer 1.5: [local, local, local, global] repeated, global layers are NoPE.
+    return (i % 4u) != 3u;
+}
+
+inline float silu(float x) {
+    return x / (1.0f + std::exp(-x));
+}
+
+inline float sigmoid(float x) {
+    return 1.0f / (1.0f + std::exp(-x));
+}
+
+inline float half_round(float x) {
+#if defined(__F16C__) || defined(_M_AVX2)
+    return _cvtsh_ss(_cvtss_sh(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
+#else
+    // Minimal IEEE binary16 round-to-nearest-even fallback.
+    uint32_t bits;
+    std::memcpy(&bits, &x, 4);
+    uint32_t sign = (bits >> 16) & 0x8000u;
+    int exp = (int)((bits >> 23) & 0xffu) - 127 + 15;
+    uint32_t mant = bits & 0x7fffffu;
+    if ((bits & 0x7fffffffu) == 0) return std::copysign(0.0f, x);
+    if (exp >= 31) {
+        uint16_t h = (uint16_t)(sign | 0x7c00u | (mant ? 0x0200u : 0u));
+        float out; uint32_t o = (uint32_t)h << 13; std::memcpy(&out, &o, 4); return out;
+    }
+    uint32_t round = 0xfffu + ((bits >> 13) & 1u);
+    if (exp <= 0) {
+        if (exp < -10) return std::copysign(0.0f, x);
+        mant |= 0x800000u;
+        mant = (mant + round) >> (1 - exp + 13);
+        float out; uint32_t o = (sign << 16) | mant; std::memcpy(&out, &o, 4); return out;
+    }
+    mant += round;
+    if (mant & 0x800000u) { mant = 0; ++exp; }
+    if (exp >= 31) {
+        uint16_t h = (uint16_t)(sign | 0x7c00u);
+        float out; uint32_t o = (uint32_t)h << 13; std::memcpy(&out, &o, 4); return out;
+    }
+    // Construct a float value from the rounded half bits for bit-exact consistency.
+    uint16_t h = (uint16_t)(sign | ((uint32_t)exp << 10) | (mant >> 13));
+    uint32_t o = (uint32_t)(h & 0x8000u) << 16;
+    uint32_t e = (h >> 10) & 0x1fu;
+    uint32_t m = h & 0x3ffu;
+    if (e == 0) { if (m == 0) o = (uint32_t)(h & 0x8000u) << 16; else { int ee=-14; while(!(m&0x400u)){m<<=1;--ee;} m&=0x3ffu; o |= (uint32_t)(ee+127)<<23 | m<<13; } }
+    else o |= (e + 112u) << 23 | m << 13;
+    float out; std::memcpy(&out, &o, 4); return out;
+#endif
+}
+
+}  // namespace
+
+Engine::~Engine() {
+#ifdef _WIN32
+    if (view_base) {
+        UnmapViewOfFile(view_base);
+        view_base = nullptr;
+    }
+    if (map_handle) {
+        CloseHandle(map_handle);
+        map_handle = nullptr;
+    }
+    if (file_handle) {
+        CloseHandle(file_handle);
+        file_handle = nullptr;
+    }
+    data = nullptr;
+#else
+    if (data) {
+        std::free(data);
+        data = nullptr;
+    }
+#endif
+}
+
+bool Engine::load(const std::filesystem::path& path, uint32_t threads_in, std::string& err) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) { err = "cannot open LNF1 file: " + path.string(); return false; }
+    const uint64_t file_size = (uint64_t)in.tellg();
+    in.seekg(0, std::ios::beg);
+    if (file_size < sizeof(LNFHeader)) { err = "LNF1 file too small"; return false; }
+    if (!in.read(reinterpret_cast<char*>(&header), sizeof(header))) { err = "cannot read LNF1 header"; return false; }
+    if (header.magic != LNF_MAGIC || header.version != LNF_VERSION) { err = "invalid LNF1 magic/version"; return false; }
+    if (header.tensor_count == 0 || header.tensor_count > 100000) { err = "invalid LNF1 tensor count"; return false; }
+    const uint64_t want_header = sizeof(LNFHeader) + (uint64_t)header.tensor_count * sizeof(LNFTensorEntry);
+    if (header.header_bytes != want_header || header.data_offset < header.header_bytes || header.data_offset > file_size) {
+        err = "invalid LNF1 header layout"; return false;
+    }
+    entries.resize(header.tensor_count);
+    if (!in.read(reinterpret_cast<char*>(entries.data()), (std::streamsize)(entries.size() * sizeof(LNFTensorEntry)))) {
+        err = "cannot read LNF1 tensor directory"; return false;
+    }
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto& e = entries[i];
+        if (e.name[LNF_NAME_BYTES - 1] != '\0') { err = "unterminated LNF1 tensor name"; return false; }
+        if (e.offset < header.data_offset || e.data_bytes > file_size - e.offset) {
+            err = std::string("LNF1 tensor out of file bounds: ") + e.name; return false;
+        }
+        if (!index.emplace(e.name, i).second) { err = "duplicate LNF1 tensor name"; return false; }
+        if (e.storage_type == LNF_TENSOR_Q4_GROUP256) {
+            if (e.group_size != LNF_Q4_GROUP || e.cols % LNF_Q4_GROUP != 0 || e.rows == 0) {
+                err = std::string("invalid Q4 tensor metadata: ") + e.name; return false;
+            }
+            const uint64_t groups = e.rows * (e.cols / LNF_Q4_GROUP);
+            if (e.codes_bytes != groups * 128 || e.scales_bytes != groups * 4 || e.biases_bytes != groups * 4 ||
+                e.data_bytes != e.codes_bytes + e.scales_bytes + e.biases_bytes) {
+                err = std::string("invalid Q4 tensor bounds: ") + e.name; return false;
+            }
+        } else if (e.storage_type == LNF_TENSOR_F32) {
+            if (e.data_bytes != e.rows * 4) { err = std::string("invalid F32 tensor bounds: ") + e.name; return false; }
+        } else {
+            err = std::string("unknown LNF1 tensor storage type for ") + e.name; return false;
+        }
+    }
+#ifdef _WIN32
+    in.close();
+    HANDLE h_file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h_file == INVALID_HANDLE_VALUE) { err = "CreateFileW failed for LNF1 weights"; return false; }
+    HANDLE h_map = CreateFileMappingW(h_file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (!h_map) { CloseHandle(h_file); err = "CreateFileMappingW failed for LNF1 weights"; return false; }
+    void* base = MapViewOfFile(h_map, FILE_MAP_READ, 0, 0, 0);
+    if (!base) {
+        CloseHandle(h_map); CloseHandle(h_file);
+        err = "MapViewOfFile failed for LNF1 weights"; return false;
+    }
+    file_handle = h_file;
+    map_handle = h_map;
+    view_base = base;
+    data = reinterpret_cast<uint8_t*>(base) + header.data_offset;
+    data_size = (size_t)(file_size - header.data_offset);
+#else
+    data_size = (size_t)(file_size - header.data_offset);
+    data = reinterpret_cast<uint8_t*>(std::malloc(data_size));
+    if (!data) { err = "malloc failed for weights"; return false; }
+    in.seekg((std::streamoff)header.data_offset, std::ios::beg);
+    if (!in) { err = "cannot seek to LNF1 data"; return false; }
+    constexpr size_t kChunk = 64u << 20;
+    size_t done = 0;
+    while (done < data_size) {
+        size_t chunk = std::min(kChunk, data_size - done);
+        in.read(reinterpret_cast<char*>(data + done), (std::streamsize)chunk);
+        if (in.gcount() != (std::streamsize)chunk) { err = "short read loading LNF1 weights"; return false; }
+        done += chunk;
+    }
+#endif
+    threads = threads_in ? threads_in : std::min<uint32_t>(std::thread::hardware_concurrency(), 12u);
+    if (threads == 0) threads = 1;
+    if (const char* v = std::getenv("LNR_DEBUG_ROPE")) debug_rope = (uint32_t)std::atoi(v);
+    if (const char* v = std::getenv("LNR_DEBUG_GATE")) debug_gate = (uint32_t)std::atoi(v);
+    if (const char* v = std::getenv("LNR_DEBUG_FFN")) debug_ffn = (uint32_t)std::atoi(v);
+#ifdef _OPENMP
+    omp_set_dynamic(0);
+    omp_set_num_threads((int)threads);
+#endif
+    return true;
+}
+
+QuantTensor Engine::get_quant(const std::string& name) const {
+    auto it = index.find(name);
+    if (it == index.end()) throw std::runtime_error("missing tensor: " + name);
+    const auto& e = entries[it->second];
+    if (e.storage_type != LNF_TENSOR_Q4_GROUP256) throw std::runtime_error("tensor is not Q4: " + name);
+    const uint8_t* base = data + (e.offset - header.data_offset);
+    QuantTensor t;
+    t.codes = base;
+    t.scales = reinterpret_cast<const float*>(base + e.codes_bytes);
+    t.biases = reinterpret_cast<const float*>(base + e.codes_bytes + e.scales_bytes);
+    t.rows = e.rows;
+    t.cols = (uint32_t)e.cols;
+    t.groups = (uint32_t)(e.cols / LNF_Q4_GROUP);
+    return t;
+}
+
+const float* Engine::get_f32(const std::string& name, uint64_t* count_out) const {
+    auto it = index.find(name);
+    if (it == index.end()) throw std::runtime_error("missing tensor: " + name);
+    const auto& e = entries[it->second];
+    if (e.storage_type != LNF_TENSOR_F32) throw std::runtime_error("tensor is not F32: " + name);
+    if (count_out) *count_out = e.rows;
+    return reinterpret_cast<const float*>(data + (e.offset - header.data_offset));
+}
+
+std::string Engine::info_json() const {
+    char buf[1024];
+    std::snprintf(
+        buf, sizeof(buf),
+        "{\"version\":\"%s\",\"n_layer\":%u,\"n_embd\":%u,\"n_ffn\":%u,\"n_head\":%u,"
+        "\"n_head_kv\":%u,\"head_dim\":%u,\"n_vocab\":%u,\"n_swa\":%u,\"ctx_train\":%u,"
+        "\"threads\":%u,\"weights_bytes\":%llu,\"tensors\":%u}",
+        "0.1.0-s1", header.n_layer, header.n_embd, header.n_ffn, header.n_head, header.n_head_kv,
+        header.head_dim, header.n_vocab, header.n_swa, header.n_ctx_train, threads,
+        (unsigned long long)data_size, header.tensor_count);
+    return std::string(buf);
+}
+
+bool Session::init(Engine* e, uint32_t ctx_size, std::string& err) {
+    engine = e;
+    ctx = ctx_size;
+    const auto& h = e->header;
+    if (ctx < 2) { err = "context size must be at least 2"; return false; }
+    kv_kv_dim = (size_t)h.n_head_kv * h.head_dim;
+    const uint64_t layer_elems = (uint64_t)ctx * kv_kv_dim * 2ull;
+    if (layer_elems > std::numeric_limits<uint64_t>::max() / std::max(1u, h.n_layer) / sizeof(float)) {
+        err = "context size is too large for host KV allocation"; return false;
+    }
+    kv_layer_elems = (size_t)layer_elems;
+    const uint64_t kv_elems = layer_elems * h.n_layer;
+    const uint32_t pair_count = h.head_dim / 2;
+    try {
+        kv.resize((size_t)kv_elems);
+        hidden.resize(h.n_embd); residual.resize(h.n_embd); norm.resize(h.n_embd); tmp.resize(h.n_embd);
+        q.resize(h.n_head * h.head_dim); k.resize(h.n_head_kv * h.head_dim);
+        v.resize(h.n_head_kv * h.head_dim); gate.resize(h.n_head * h.head_dim);
+        attn.resize(h.n_head * h.head_dim);
+        ffn_gate.resize(h.n_ffn); ffn_up.resize(h.n_ffn); ffn_act.resize(h.n_ffn); ffn_down.resize(h.n_ffn);
+        logits.resize(h.n_vocab);
+        cos_tab.resize(pair_count); sin_tab.resize(pair_count); inv_freq.resize(pair_count);
+        head_tmp.resize(std::max(h.head_dim, h.n_embd));
+        qx.resize(std::max(h.n_embd, h.n_ffn));
+        xsum.resize(std::max(h.n_embd, h.n_ffn) / 256 + 1);
+    } catch (const std::bad_alloc&) {
+        err = "out of memory allocating session buffers/KV";
+        return false;
+    }
+    for (uint32_t i = 0; i < pair_count; ++i) {
+        const float exponent = -2.0f * (float)i / (float)h.head_dim;
+        inv_freq[i] = std::pow(h.rope_theta, exponent);
+    }
+    tokens.clear();
+    n_past = 0;
+    last_logits_count = 0;
+    total_prompt_tokens = total_decode_tokens = 0;
+    total_prompt_seconds = total_decode_seconds = last_eval_seconds = 0.0;
+    return true;
+}
+
+void Session::reset() {
+    n_past = 0;
+    tokens.clear();
+    last_logits_count = 0;
+}
+
+bool Session::rewind(uint32_t keep) {
+    if (keep > n_past) return false;
+    n_past = keep;
+    tokens.resize(keep);
+    return true;
+}
+
+void Session::rmsnorm(const float* x, const float* weight, uint32_t n, float eps, float* y) {
+    double sum = 0.0;
+    for (uint32_t i = 0; i < n; ++i) sum += (double)x[i] * (double)x[i];
+    const float inv = 1.0f / std::sqrt((float)(sum / (double)n) + eps);
+    if (weight) {
+        for (uint32_t i = 0; i < n; ++i) y[i] = x[i] * inv * weight[i];
+    } else {
+        for (uint32_t i = 0; i < n; ++i) y[i] = x[i] * inv;
+    }
+}
+
+void Session::quantize_input(const float* x, uint32_t n) {
+    float amax = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) amax = std::max(amax, std::fabs(x[i]));
+    float scale = half_round(std::max(amax / 127.0f, 1.0f / 16777216.0f));
+    if (!(scale > 0.0f)) scale = 1.0f / 16777216.0f;
+    act_scale = scale;
+    const uint32_t groups = n / 256;
+    for (uint32_t g = 0; g < groups; ++g) {
+        int32_t sum = 0;
+        const uint32_t base = g * 256;
+        for (uint32_t i = 0; i < 256; ++i) {
+            float v = std::nearbyintf(x[base + i] / scale);
+            v = std::max(-127.0f, std::min(127.0f, v));
+            int8_t q = (int8_t)(int)v;
+            qx[base + i] = q;
+            sum += q;
+        }
+        xsum[g] = sum;
+    }
+}
+
+void Session::linear_w4a8(const QuantTensor& w, const float* x, float* y) {
+    if (w.cols != (uint32_t)(w.groups * 256)) throw std::runtime_error("bad linear tensor groups");
+    quantize_input(x, w.cols);
+    const float scale_x = act_scale;
+    const uint64_t rows = w.rows;
+    const uint32_t cols = w.cols;
+    const uint32_t groups = w.groups;
+    const int nthreads = (int)engine->threads;
+    const uint8_t* codes = w.codes;
+    const float* scales = w.scales;
+    const float* biases = w.biases;
+    const int8_t* qxv = qx.data();
+    const int32_t* xsumv = xsum.data();
+    const uint64_t row_code_bytes = cols / 2;
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 1) num_threads(nthreads)
+#endif
+    for (int64_t r = 0; r < (int64_t)rows; ++r) {
+        const uint8_t* row_codes = codes + (uint64_t)r * row_code_bytes;
+        const float* row_scales = scales + (uint64_t)r * groups;
+        const float* row_biases = biases + (uint64_t)r * groups;
+        float acc = 0.0f;
+        for (uint32_t g = 0; g < groups; ++g) {
+            int32_t dot = 0;
+            const uint8_t* gc = row_codes + (uint64_t)g * 128;
+            const int8_t* gx = qxv + (uint64_t)g * 256;
+            for (uint32_t c = 0; c < 4; ++c) {
+                const uint8_t* pc = gc + c * 32;
+                const int8_t* px = gx + c * 64;
+                for (uint32_t l = 0; l < 32; ++l) {
+                    dot += (int32_t)(pc[l] & 0x0fu) * (int32_t)px[l];
+                    dot += (int32_t)(pc[l] >> 4) * (int32_t)px[l + 32];
+                }
+            }
+            acc += row_scales[g] * (float)dot + row_biases[g] * (float)xsumv[g];
+        }
+        y[r] = scale_x * acc;
+    }
+}
+
+void Session::apply_qknorm(float* x, uint32_t n_heads, const float* weight, uint32_t head_dim) {
+    for (uint32_t h = 0; h < n_heads; ++h) {
+        float* xh = x + (uint64_t)h * head_dim;
+        rmsnorm(xh, weight, head_dim, engine->header.rms_eps, tmp.data());
+        std::memcpy(xh, tmp.data(), (size_t)head_dim * sizeof(float));
+    }
+}
+
+void Session::apply_rope(float* x, uint32_t n_heads, uint32_t head_dim) {
+    const uint32_t half = head_dim / 2;
+    if (engine->debug_rope == 2) return;
+    for (uint32_t h = 0; h < n_heads; ++h) {
+        float* xh = x + (uint64_t)h * head_dim;
+        if (engine->debug_rope == 1) {
+            for (uint32_t i = 0; i < half; ++i) {
+                const float a = xh[2 * i];
+                const float b = xh[2 * i + 1];
+                const float c = cos_tab[i];
+                const float s = sin_tab[i];
+                xh[2 * i] = a * c - b * s;
+                xh[2 * i + 1] = b * c + a * s;
+            }
+        } else {
+            for (uint32_t i = 0; i < half; ++i) {
+                const float a = xh[i];
+                const float b = xh[i + half];
+                const float c = cos_tab[i];
+                const float s = sin_tab[i];
+                xh[i] = a * c - b * s;
+                xh[i + half] = b * c + a * s;
+            }
+        }
+    }
+}
+
+bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err) {
+    Engine& e = *engine;
+    const auto& h = e.header;
+    if (token >= h.n_vocab) { err = "token id out of vocabulary"; return false; }
+    const uint32_t pos = n_past;
+    const uint32_t n_embd = h.n_embd;
+    const uint32_t n_ffn = h.n_ffn;
+    const uint32_t n_head = h.n_head;
+    const uint32_t n_kv = h.n_head_kv;
+    const uint32_t head_dim = h.head_dim;
+    const uint32_t nd = n_head * head_dim;
+    const uint32_t kv_dim = n_kv * head_dim;
+    const uint32_t gqa = n_head / n_kv;
+
+    try {
+        const QuantTensor emb = e.get_quant("token_embd.weight");
+        if (emb.rows <= token || emb.cols != n_embd) { err = "embedding shape mismatch"; return false; }
+        const uint8_t* emb_codes = emb.codes + (uint64_t)token * (n_embd / 2);
+        const float* emb_scales = emb.scales + (uint64_t)token * emb.groups;
+        const float* emb_biases = emb.biases + (uint64_t)token * emb.groups;
+        for (uint32_t g = 0; g < emb.groups; ++g) {
+            const uint8_t* gc = emb_codes + (uint64_t)g * 128;
+            const uint32_t base = g * 256;
+            for (uint32_t c = 0; c < 4; ++c) {
+                const uint8_t* pc = gc + c * 32;
+                for (uint32_t l = 0; l < 32; ++l) {
+                    hidden[base + c * 64 + l] = emb_scales[g] * (float)(pc[l] & 0x0fu) + emb_biases[g];
+                    hidden[base + c * 64 + 32 + l] = emb_scales[g] * (float)(pc[l] >> 4) + emb_biases[g];
+                }
+            }
+        }
+        // One weightless RMSNorm directly after token embeddings.
+        rmsnorm(hidden.data(), nullptr, n_embd, h.rms_eps, norm.data());
+        std::memcpy(hidden.data(), norm.data(), (size_t)n_embd * sizeof(float));
+
+        for (uint32_t i = 0; i < head_dim / 2; ++i) {
+            const float angle = (float)pos * inv_freq[i];
+            cos_tab[i] = std::cos(angle);
+            sin_tab[i] = std::sin(angle);
+        }
+
+        const uint32_t window_start = (pos + 1 > h.n_swa) ? (pos + 1 - h.n_swa) : 0u;
+        const float attn_scale = 1.0f / std::sqrt((float)head_dim);
+        for (uint32_t il = 0; il < h.n_layer; ++il) {
+            const bool is_local = is_local_layer(il);
+            const std::string attn_norm_name = layer_tensor("attn_norm", il);
+            const std::string attn_q_name = layer_tensor("attn_q", il);
+            const std::string attn_k_name = layer_tensor("attn_k", il);
+            const std::string attn_v_name = layer_tensor("attn_v", il);
+            const std::string attn_gate_name = layer_tensor("attn_gate", il);
+            const std::string attn_qn_name = layer_tensor("attn_q_norm", il);
+            const std::string attn_kn_name = layer_tensor("attn_k_norm", il);
+            const std::string attn_o_name = layer_tensor("attn_output", il);
+            const std::string post_attn_name = layer_tensor("post_attention_norm", il);
+            const std::string ffn_norm_name = layer_tensor("ffn_norm", il);
+            const std::string ffn_gate_name = layer_tensor("ffn_gate", il);
+            const std::string ffn_up_name = layer_tensor("ffn_up", il);
+            const std::string ffn_down_name = layer_tensor("ffn_down", il);
+            const std::string post_ffw_name = layer_tensor("post_ffw_norm", il);
+
+            const float* attn_norm_w = e.get_f32(attn_norm_name);
+            const float* q_norm_w = e.get_f32(attn_qn_name);
+            const float* k_norm_w = e.get_f32(attn_kn_name);
+            const float* post_attn_w = e.get_f32(post_attn_name);
+            const float* ffn_norm_w = e.get_f32(ffn_norm_name);
+            const float* post_ffw_w = e.get_f32(post_ffw_name);
+            const QuantTensor wq = e.get_quant(attn_q_name);
+            const QuantTensor wk = e.get_quant(attn_k_name);
+            const QuantTensor wv = e.get_quant(attn_v_name);
+            const QuantTensor wg = e.get_quant(attn_gate_name);
+            const QuantTensor wo = e.get_quant(attn_o_name);
+            const QuantTensor wfg = e.get_quant(ffn_gate_name);
+            const QuantTensor wfu = e.get_quant(ffn_up_name);
+            const QuantTensor wfd = e.get_quant(ffn_down_name);
+            if (wq.rows != nd || wk.rows != kv_dim || wv.rows != kv_dim || wg.rows != nd ||
+                wo.rows != n_embd || wfg.rows != n_ffn || wfu.rows != n_ffn || wfd.rows != n_embd) {
+                err = "layer tensor shape mismatch at layer " + std::to_string(il);
+                return false;
+            }
+            std::memcpy(residual.data(), hidden.data(), (size_t)n_embd * sizeof(float));
+            rmsnorm(hidden.data(), attn_norm_w, n_embd, h.rms_eps, norm.data());
+            linear_w4a8(wq, norm.data(), q.data());
+            linear_w4a8(wk, norm.data(), k.data());
+            linear_w4a8(wv, norm.data(), v.data());
+            linear_w4a8(wg, e.debug_gate ? residual.data() : norm.data(), gate.data());
+            apply_qknorm(q.data(), n_head, q_norm_w, head_dim);
+            apply_qknorm(k.data(), n_kv, k_norm_w, head_dim);
+            if (is_local) {
+                apply_rope(q.data(), n_head, head_dim);
+                apply_rope(k.data(), n_kv, head_dim);
+            }
+
+            float* kv_layer = kv.data() + (size_t)il * kv_layer_elems;
+            float* k_cache = kv_layer;
+            float* v_cache = kv_layer + (size_t)ctx * kv_dim;
+            std::memcpy(k_cache + (size_t)pos * kv_dim, k.data(), (size_t)kv_dim * sizeof(float));
+            std::memcpy(v_cache + (size_t)pos * kv_dim, v.data(), (size_t)kv_dim * sizeof(float));
+
+            const uint32_t start = is_local ? window_start : 0u;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads((int)e.threads)
+#endif
+            for (int64_t qh_i = 0; qh_i < (int64_t)n_head; ++qh_i) {
+                const uint32_t qh = (uint32_t)qh_i;
+                const float* qrow = q.data() + (uint64_t)qh * head_dim;
+                const uint32_t kvh = qh / gqa;
+                float m = -std::numeric_limits<float>::infinity();
+                float l = 0.0f;
+                for (uint32_t d = 0; d < head_dim; ++d) attn[qh * head_dim + d] = 0.0f;
+                float* arow = attn.data() + (uint64_t)qh * head_dim;
+                for (uint32_t j = start; j <= pos; ++j) {
+                    const float* krow = k_cache + (uint64_t)j * kv_dim + (uint64_t)kvh * head_dim;
+                    const float* vrow = v_cache + (uint64_t)j * kv_dim + (uint64_t)kvh * head_dim;
+                    float dot = 0.0f;
+                    for (uint32_t d = 0; d < head_dim; ++d) dot += qrow[d] * krow[d];
+                    const float score = dot * attn_scale;
+                    if (score > m) {
+                        const float alpha = std::exp(m - score);
+                        l = l * alpha + 1.0f;
+                        for (uint32_t d = 0; d < head_dim; ++d) arow[d] = arow[d] * alpha + vrow[d];
+                        m = score;
+                    } else {
+                        const float p = std::exp(score - m);
+                        l += p;
+                        for (uint32_t d = 0; d < head_dim; ++d) arow[d] += p * vrow[d];
+                    }
+                }
+                const float inv_l = 1.0f / l;
+                for (uint32_t d = 0; d < head_dim; ++d) arow[d] *= inv_l;
+            }
+            for (uint32_t i = 0; i < nd; ++i) attn[i] *= sigmoid(gate[i]);
+            linear_w4a8(wo, attn.data(), tmp.data());
+            rmsnorm(tmp.data(), nullptr, n_embd, h.post_eps, norm.data());
+            for (uint32_t i = 0; i < n_embd; ++i) hidden[i] = residual[i] + norm[i] * post_attn_w[i];
+
+            rmsnorm(hidden.data(), ffn_norm_w, n_embd, h.rms_eps, norm.data());
+            linear_w4a8(wfg, norm.data(), ffn_gate.data());
+            linear_w4a8(wfu, norm.data(), ffn_up.data());
+            if (e.debug_ffn) {
+                for (uint32_t i = 0; i < n_ffn; ++i) ffn_act[i] = silu(ffn_up[i]) * ffn_gate[i];
+            } else {
+                for (uint32_t i = 0; i < n_ffn; ++i) ffn_act[i] = silu(ffn_gate[i]) * ffn_up[i];
+            }
+            linear_w4a8(wfd, ffn_act.data(), ffn_down.data());
+            rmsnorm(ffn_down.data(), nullptr, n_embd, h.post_eps, norm.data());
+            for (uint32_t i = 0; i < n_embd; ++i) hidden[i] = hidden[i] + norm[i] * post_ffw_w[i];
+        }
+
+        if (compute_logits) {
+            const float* out_norm_w = e.get_f32("output_norm.weight");
+            rmsnorm(hidden.data(), out_norm_w, n_embd, h.rms_eps, norm.data());
+            const QuantTensor wout = e.get_quant("output.weight");
+            if (wout.rows != h.n_vocab || wout.cols != n_embd) { err = "lm_head shape mismatch"; return false; }
+            linear_w4a8(wout, norm.data(), logits.data());
+            const float softcap = h.logit_softcap;
+            const float mul = h.output_multiplier;
+            if (softcap > 0.0f) {
+                const float inv = 1.0f / softcap;
+                for (uint32_t i = 0; i < h.n_vocab; ++i) {
+                    const float v = logits[i] * mul;
+                    logits[i] = softcap * std::tanh(v * inv);
+                }
+            } else {
+                for (uint32_t i = 0; i < h.n_vocab; ++i) logits[i] *= mul;
+            }
+            last_logits_count = h.n_vocab;
+        }
+    } catch (const std::exception& ex) {
+        err = ex.what();
+        return false;
+    }
+    ++n_past;
+    tokens.push_back(token);
+    return true;
+}
+
+bool Session::eval(const std::vector<uint32_t>& input, std::string& err) {
+    if (!engine) { err = "session has no engine"; return false; }
+    if (input.empty()) { err = "eval called with zero tokens"; return false; }
+    if ((uint64_t)n_past + input.size() > ctx) {
+        err = "context is full (n_past=" + std::to_string(n_past) + ", add=" + std::to_string(input.size()) +
+              ", ctx=" + std::to_string(ctx) + ")";
+        return false;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    for (size_t i = 0; i < input.size(); ++i) {
+        const bool last = (i + 1 == input.size());
+        if (!eval_one(input[i], last, err)) return false;
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double secs = std::chrono::duration<double>(t1 - t0).count();
+    last_eval_seconds = secs;
+    if (input.size() == 1) {
+        ++total_decode_tokens;
+        total_decode_seconds += secs;
+    } else {
+        total_prompt_tokens += input.size();
+        total_prompt_seconds += secs;
+    }
+    return true;
+}
+
+std::string Session::stats_json() const {
+    char buf[1024];
+    const double ptps = total_prompt_seconds > 0 ? (double)total_prompt_tokens / total_prompt_seconds : 0.0;
+    const double dtps = total_decode_seconds > 0 ? (double)total_decode_tokens / total_decode_seconds : 0.0;
+    std::snprintf(
+        buf, sizeof(buf),
+        "{\"n_past\":%u,\"ctx\":%u,\"prompt_tokens\":%llu,\"decode_tokens\":%llu,"
+        "\"prompt_seconds\":%.6f,\"decode_seconds\":%.6f,\"prompt_tok_s\":%.4f,"
+        "\"decode_tok_s\":%.4f,\"last_eval_seconds\":%.6f}",
+        n_past, ctx, (unsigned long long)total_prompt_tokens, (unsigned long long)total_decode_tokens,
+        total_prompt_seconds, total_decode_seconds, ptps, dtps, last_eval_seconds);
+    return std::string(buf);
+}
+
+}  // namespace lnr

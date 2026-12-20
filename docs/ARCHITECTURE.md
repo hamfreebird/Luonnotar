@@ -55,7 +55,7 @@ GGUF 中 `attn_norm` 与 `ffn_norm` 已包含模型定义里的 `weight + 1` 预
 2. `Q = Linear(h; attn_q)` → reshape 32 头、每头 128 维；`K = Linear(h; attn_k)` → 2 个 KV 头；
    `V = Linear(h; attn_v)`；`G = Linear(h; attn_gate)`。
 3. 对每个 Q 头做 RMSNorm（乘 3.87）；对每个 K 头做 RMSNorm（乘 1.0）。
-4. 局部层：Q/K 应用 **NEOX 风格半对半 RoPE**，theta=500000。全局层：跳过 RoPE。
+4. 局部层：Q/K 应用 **相邻维成对（interleaved：`(2i, 2i+1)`）的 RoPE**，theta=500000。全局层：跳过 RoPE。
 5. 因果注意力；局部层只允许当前 token 及其之前至多 window 内（2048 个位置，含自身）的 key；
    全局层看全部前缀。GQA：Q 头 h 使用 KV 头 `h / 16`。
    注意力输出 `A = softmax(q·k / sqrt(128)) · v`。
@@ -68,6 +68,11 @@ GGUF 中 `attn_norm` 与 `ffn_norm` 已包含模型定义里的 `weight + 1` 预
 初始 token embedding 之后有一次性无权重 RMSNorm（eps=1e-5）；最终输出有带 `output_norm` 权重的
 RMSNorm（eps=1e-5）。这些“无权重/带权重 + 残差前 post norm”的组合由官方文档与 GGUF 权重统计共同确定；
 实现后必须用数值单元测试固定。
+
+RoPE 配对布局说明：GGUF 的 Q/K 行布局保留了官方 INT4 检查点的行顺序（首层 q_proj 第 0 行已逐 code
+核对）。以“相邻维成对”方式应用 RoPE 后，模型在 “The capital of France is Paris. The capital of Germany is”
+上给出正确的 ` Berlin` 并继续连贯续写；半对半配对则退化为重复 token。因此本实现的 GGUF 路径以实验和
+输出质量确认采用相邻维配对。该结论必须由后续 logits 对照/更多端到端样例继续验证。
 
 ### 2.3 Q4_K 布局与无损 group-256 重打包（LNF1）
 

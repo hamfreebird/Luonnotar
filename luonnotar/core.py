@@ -1,0 +1,286 @@
+"""ctypes binding for the native Luonnotar core DLL."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import threading
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+
+class CoreError(RuntimeError):
+    pass
+
+
+_load_lock = threading.Lock()
+_dll: ctypes.CDLL | None = None
+_dll_dir_handles: list[Any] = []
+
+
+def find_core_dll() -> Path:
+    override = os.environ.get("LUONNOTAR_CORE_DLL")
+    candidates: list[Path] = []
+    if override:
+        candidates.append(Path(override))
+    root = Path(__file__).resolve().parents[1]
+    candidates.extend(
+        [
+            root / "core" / "build" / "bin" / "luonnotar_core.dll",
+            Path(__file__).resolve().parent / "luonnotar_core.dll",
+        ]
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise CoreError(
+        "luonnotar_core.dll not found; build it with scripts/build_core.bat "
+        "or set LUONNOTAR_CORE_DLL"
+    )
+
+
+def _load_dll() -> ctypes.CDLL:
+    global _dll
+    with _load_lock:
+        if _dll is not None:
+            return _dll
+        path = find_core_dll()
+        search_dirs = [str(path.parent)]
+        oneapi_bin = Path(r"C:\Program Files (x86)\Intel\oneAPI\compiler\latest\bin")
+        if oneapi_bin.is_dir():
+            search_dirs.append(str(oneapi_bin))
+        if hasattr(os, "add_dll_directory"):
+            for d in search_dirs:
+                try:
+                    _dll_dir_handles.append(os.add_dll_directory(d))
+                except OSError:
+                    pass
+        lib = ctypes.CDLL(str(path))
+        lib.lnr_version.argtypes = []
+        lib.lnr_version.restype = ctypes.c_char_p
+        lib.lnr_prepare.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        lib.lnr_prepare.restype = ctypes.c_int
+        lib.lnr_engine_create.argtypes = [
+            ctypes.c_char_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.lnr_engine_create.restype = ctypes.c_int
+        lib.lnr_engine_destroy.argtypes = [ctypes.c_void_p]
+        lib.lnr_engine_destroy.restype = None
+        lib.lnr_engine_info.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+        lib.lnr_engine_info.restype = ctypes.c_int
+        lib.lnr_session_create.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.lnr_session_create.restype = ctypes.c_int
+        lib.lnr_session_destroy.argtypes = [ctypes.c_void_p]
+        lib.lnr_session_destroy.restype = None
+        lib.lnr_session_reset.argtypes = [ctypes.c_void_p]
+        lib.lnr_session_reset.restype = ctypes.c_int
+        lib.lnr_session_n_past.argtypes = [ctypes.c_void_p]
+        lib.lnr_session_n_past.restype = ctypes.c_uint32
+        lib.lnr_session_tokens.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        lib.lnr_session_tokens.restype = ctypes.c_int
+        lib.lnr_session_rewind.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        lib.lnr_session_rewind.restype = ctypes.c_int
+        lib.lnr_session_eval.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
+            ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.lnr_session_eval.restype = ctypes.c_int
+        lib.lnr_session_last_logits.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        lib.lnr_session_last_logits.restype = ctypes.c_int
+        lib.lnr_session_stats.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+        lib.lnr_session_stats.restype = ctypes.c_int
+        _dll = lib
+        return lib
+
+
+def core_version() -> str:
+    lib = _load_dll()
+    value = lib.lnr_version()
+    return value.decode("utf-8") if value else ""
+
+
+def _error_text(lib: ctypes.CDLL, buf: ctypes.Array[ctypes.c_char], code: int) -> str:
+    msg = bytes(buf.value).decode("utf-8", errors="replace").strip()
+    if not msg:
+        msg = "unknown Luonnotar core error"
+    return f"{msg} (code {code})"
+
+
+def prepare_model(gguf_path: str | os.PathLike[str], cache_dir: str | os.PathLike[str]) -> Path:
+    """Run the native lossless GGUF -> LNF1 prepacker."""
+
+    lib = _load_dll()
+    cache = Path(cache_dir)
+    cache.mkdir(parents=True, exist_ok=True)
+    err = ctypes.create_string_buffer(4096)
+    code = lib.lnr_prepare(
+        os.fsencode(str(Path(gguf_path).resolve())),
+        os.fsencode(str(cache.resolve())),
+        err,
+        len(err),
+    )
+    if code != 0:
+        raise CoreError(_error_text(lib, err, code))
+    return cache / "weights.lnf"
+
+
+def default_cache_dir(gguf_path: str | os.PathLike[str]) -> Path:
+    gguf = Path(gguf_path).resolve()
+    return gguf.parent / "luonnotar-cache" / gguf.stem
+
+
+def ensure_prepared(
+    gguf_path: str | os.PathLike[str],
+    cache_dir: str | os.PathLike[str] | None = None,
+    *,
+    force: bool = False,
+) -> Path:
+    gguf = Path(gguf_path).resolve()
+    if not gguf.is_file():
+        raise CoreError(f"GGUF file not found: {gguf}")
+    cache = Path(cache_dir).resolve() if cache_dir else default_cache_dir(gguf)
+    lnf = cache / "weights.lnf"
+    if not force and lnf.is_file() and lnf.stat().st_mtime >= gguf.stat().st_mtime:
+        return lnf
+    return prepare_model(gguf, cache)
+
+
+class CoreEngine:
+    def __init__(self, handle: int | ctypes.c_void_p, lib: ctypes.CDLL):
+        self._handle = ctypes.c_void_p(handle) if isinstance(handle, int) else handle
+        self._lib = lib
+        self._closed = False
+
+    @classmethod
+    def open(cls, lnf_path: str | os.PathLike[str], threads: int = 0) -> "CoreEngine":
+        lib = _load_dll()
+        err = ctypes.create_string_buffer(4096)
+        handle = ctypes.c_void_p()
+        code = lib.lnr_engine_create(
+            os.fsencode(str(Path(lnf_path).resolve())), int(threads), ctypes.byref(handle), err, len(err)
+        )
+        if code != 0:
+            raise CoreError(_error_text(lib, err, code))
+        return cls(handle, lib)
+
+    def info(self) -> dict[str, Any]:
+        buf = ctypes.create_string_buffer(8192)
+        code = self._lib.lnr_engine_info(self._handle, buf, len(buf))
+        if code != 0:
+            raise CoreError("failed to query engine info")
+        return json.loads(buf.value.decode("utf-8"))
+
+    def session(self, ctx_size: int) -> "CoreSession":
+        if self._closed:
+            raise CoreError("engine is closed")
+        lib = self._lib
+        err = ctypes.create_string_buffer(4096)
+        handle = ctypes.c_void_p()
+        code = lib.lnr_session_create(self._handle, int(ctx_size), ctypes.byref(handle), err, len(err))
+        if code != 0:
+            raise CoreError(_error_text(lib, err, code))
+        return CoreSession(handle, lib)
+
+    def close(self) -> None:
+        if not self._closed:
+            self._lib.lnr_engine_destroy(self._handle)
+            self._closed = True
+
+    def __del__(self) -> None:  # pragma: no cover - best-effort cleanup
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+class CoreSession:
+    def __init__(self, handle: ctypes.c_void_p, lib: ctypes.CDLL):
+        self._handle = handle
+        self._lib = lib
+        self._closed = False
+
+    @property
+    def n_past(self) -> int:
+        return int(self._lib.lnr_session_n_past(self._handle))
+
+    def tokens(self) -> list[int]:
+        lib = self._lib
+        count = ctypes.c_uint32(0)
+        code = lib.lnr_session_tokens(self._handle, None, 0, ctypes.byref(count))
+        if code != 0:
+            raise CoreError("failed to query token count")
+        n = int(count.value)
+        if n == 0:
+            return []
+        arr = (ctypes.c_uint32 * n)()
+        code = lib.lnr_session_tokens(self._handle, arr, n, ctypes.byref(count))
+        if code != 0:
+            raise CoreError("failed to read token history")
+        return [int(arr[i]) for i in range(n)]
+
+    def rewind(self, keep: int) -> None:
+        code = self._lib.lnr_session_rewind(self._handle, int(keep))
+        if code != 0:
+            raise CoreError(f"rewind({keep}) failed")
+
+    def reset(self) -> None:
+        code = self._lib.lnr_session_reset(self._handle)
+        if code != 0:
+            raise CoreError("session reset failed")
+
+    def eval(self, tokens: list[int] | tuple[int, ...]) -> None:
+        if not tokens:
+            raise CoreError("eval requires at least one token")
+        arr = (ctypes.c_uint32 * len(tokens))(*[int(t) for t in tokens])
+        err = ctypes.create_string_buffer(4096)
+        code = self._lib.lnr_session_eval(self._handle, arr, len(tokens), err, len(err))
+        if code != 0:
+            raise CoreError(_error_text(self._lib, err, code))
+
+    def last_logits(self) -> np.ndarray:
+        lib = self._lib
+        count = ctypes.c_uint32(0)
+        code = lib.lnr_session_last_logits(self._handle, None, 0, ctypes.byref(count))
+        if code != 0 or count.value == 0:
+            raise CoreError("no logits available; evaluate at least one token first")
+        out = np.empty(int(count.value), dtype=np.float32)
+        code = lib.lnr_session_last_logits(
+            self._handle,
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            len(out),
+            ctypes.byref(count),
+        )
+        if code != 0:
+            raise CoreError("failed to copy logits from core")
+        return out
+
+    def stats(self) -> dict[str, Any]:
+        buf = ctypes.create_string_buffer(8192)
+        code = self._lib.lnr_session_stats(self._handle, buf, len(buf))
+        if code != 0:
+            raise CoreError("failed to query session stats")
+        return json.loads(buf.value.decode("utf-8"))
+
+    def close(self) -> None:
+        if not self._closed:
+            self._lib.lnr_session_destroy(self._handle)
+            self._closed = True
+
+    def __del__(self) -> None:  # pragma: no cover - best-effort cleanup
+        try:
+            self.close()
+        except Exception:
+            pass

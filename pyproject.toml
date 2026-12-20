@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "luonnotar"
+version = "0.1.0a0"
+description = "From-scratch Windows-native inference engine specialized for Muse Glimmer 1.5 30B INT4 on Intel Arc A750"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "jinja2>=3.1",
+    "numpy>=1.26",
+    "regex>=2024.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "tokenizers>=0.20",
+]
+
+[project.scripts]
+luonnotar = "luonnotar.cli:main"
+
+[tool.setuptools]
+packages = ["luonnotar"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

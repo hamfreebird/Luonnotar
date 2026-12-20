@@ -1,0 +1,85 @@
+#pragma once
+
+#include "lnf.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace lnr {
+
+struct QuantTensor {
+    const uint8_t* codes = nullptr;
+    const float* scales = nullptr;
+    const float* biases = nullptr;
+    uint64_t rows = 0;
+    uint32_t cols = 0;
+    uint32_t groups = 0;
+};
+
+struct Engine {
+    LNFHeader header{};
+    std::vector<LNFTensorEntry> entries;
+    std::unordered_map<std::string, size_t> index;
+    uint8_t* data = nullptr;
+    size_t data_size = 0;
+    uint32_t threads = 0;
+    void* file_handle = nullptr;
+    void* map_handle = nullptr;
+    void* view_base = nullptr;
+    uint32_t debug_rope = 1;   // 0=half-split pairs, 1=interleaved pairs (Muse Glimmer GGUF), 2=none
+    uint32_t debug_gate = 0;   // 0=gate from normalized input, 1=from raw residual
+    uint32_t debug_ffn = 0;    // 0=normal, 1=swap gate/up branches
+
+    Engine() = default;
+    ~Engine();
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    bool load(const std::filesystem::path& path, uint32_t threads_in, std::string& err);
+    QuantTensor get_quant(const std::string& name) const;
+    const float* get_f32(const std::string& name, uint64_t* count_out = nullptr) const;
+    std::string info_json() const;
+};
+
+struct Session {
+    Engine* engine = nullptr;
+    uint32_t ctx = 0;
+    uint32_t n_past = 0;
+    std::vector<uint32_t> tokens;
+    std::vector<float> kv;
+    size_t kv_kv_dim = 0;
+    size_t kv_layer_elems = 0;  // K and V together for one layer
+
+    std::vector<float> hidden, residual, norm, q, k, v, gate, attn, tmp;
+    std::vector<float> ffn_gate, ffn_up, ffn_act, ffn_down, logits;
+    std::vector<float> cos_tab, sin_tab, inv_freq, head_tmp;
+    std::vector<int8_t> qx;
+    std::vector<int32_t> xsum;
+    float act_scale = 1.0f;
+
+    uint64_t last_logits_count = 0;
+    uint64_t total_prompt_tokens = 0;
+    uint64_t total_decode_tokens = 0;
+    double total_prompt_seconds = 0.0;
+    double total_decode_seconds = 0.0;
+    double last_eval_seconds = 0.0;
+
+    bool init(Engine* e, uint32_t ctx_size, std::string& err);
+    void reset();
+    bool rewind(uint32_t keep);
+    bool eval(const std::vector<uint32_t>& input, std::string& err);
+    std::string stats_json() const;
+
+private:
+    bool eval_one(uint32_t token, bool compute_logits, std::string& err);
+    void quantize_input(const float* x, uint32_t n);
+    void linear_w4a8(const QuantTensor& w, const float* x, float* y);
+    void rmsnorm(const float* x, const float* weight, uint32_t n, float eps, float* y);
+    void apply_rope(float* x, uint32_t n_heads, uint32_t head_dim);
+    void apply_qknorm(float* x, uint32_t n_heads, const float* weight, uint32_t head_dim);
+};
+
+}  // namespace lnr

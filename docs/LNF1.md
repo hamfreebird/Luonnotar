@@ -1,0 +1,78 @@
+# LNF1 无损预打包格式
+
+`lnr_prepare` 将 GGUF 元数据/张量转换成 `weights.lnf`。它只重排和重存，**不改变 Q4_K 权重的数值**。
+实现文件：`core/src/lnf.hpp`、`core/src/prepare.cpp`、`core/src/engine.cpp`。
+
+## 文件布局
+
+1. `LNFHeader`（136 字节，little-endian，packed）
+2. `tensor_count` 个 `LNFTensorEntry`（每个 152 字节，packed）
+3. 0 填充到 `data_offset`（4096 字节对齐）
+4. 张量数据，各自 256 字节对齐。
+
+### LNFHeader
+
+- `magic = 0x31464E4C`（ASCII `LNF1`）、`version = 1`
+- `header_bytes`、`tensor_count`、`data_offset`
+- 模型维度：`n_layer=52, n_embd=6656, n_ffn=19968, n_head=32, n_head_kv=2, head_dim=128,`
+  `n_vocab=202048, n_ctx_train=1048576, n_swa=2048`
+- 数值超参数：`rms_eps=1e-5, post_eps=1e-8, rope_theta=500000, qk_scale=3.87,`
+  `output_multiplier=0.19611613513818404, logit_softcap=20`
+- `bos_id=200000, eos_id=200001, eom_id=200007, eot_id=200008, pad_id=200018`
+- 保留字段填 0。
+
+### LNFTensorEntry
+
+`name[64]`、`storage_type`、`ndim`、`rows`、`cols`、`group_size`、`offset`（绝对文件偏移）、
+`codes_bytes`、`scales_bytes`、`biases_bytes`、`data_bytes`、保留字段。
+
+`storage_type=1`（`LNF_TENSOR_Q4_GROUP256`）：
+
+- 2D 权重，GGUF 的 `dims=[K,N]` 转成 `rows=N`、`cols=K`，`group_size=256`。
+- `groups = rows * cols / 256`
+- `codes_bytes = groups * 128`；`scales_bytes = groups * 4`；`biases_bytes = groups * 4`。
+- 从 `offset` 起依次为：codes 区、FP32 scales 区、FP32 biases 区。
+- 每个 256 权重组有 128 字节 codes（与 GGUF Q4_K block 的 128 字节 `qs` 完全相同）：
+  4 个 32 字节 chunk；每个 chunk 的低半字节是前 32 个权重、高半字节是后 32 个权重。
+  权重 q∈[0,15]。
+- 每个组一个 FP32 `scale_g` 和 `bias_g`，反量化：
+  `w_i = q_i * scale_g + bias_g`。
+
+`storage_type=2`（`LNF_TENSOR_F32`）：`rows` 个 FP32；`data_bytes=rows*4`。用于 RMSNorm 权重。
+
+## Q4_K → group-256 仿射映射
+
+每个 Q4_K block（144 字节，256 权重）：
+
+```
+d     = fp16(blk[0:2])      // 超块 scale
+dmin  = fp16(blk[2:4])      // 超块 min-scale
+qs    = blk[16:144]         // 128 字节 nibble codes
+scales[0..11] = blk[4:16]   // 8 个 6-bit scale + 8 个 6-bit min
+```
+
+从 `scales` 解码 8 个子块的 `ds[j]`、`ms[j]`：
+
+```
+j=0..3: ds[j] = scales[j] & 63;  ms[j] = scales[j+4] & 63
+j=0..3: ds[j+4] = (scales[j+8] & 15) | ((scales[j]   >> 2) & 0x30)
+       ms[j+4] = (scales[j+8] >> 4) | ((scales[j+4] >> 2) & 0x30)
+```
+
+对每个 block 验证全部 `ds[j] == ds[0]` 且 `ms[j] == ms[0]`；不满足则预打包失败（不静默重舍入）。
+通过后写：
+
+```
+scale_g = float(d)    * ds[0]
+bias_g  = -float(dmin) * ms[0]
+codes   = qs          (128 字节，原样)
+```
+
+`scale_g*q_i + bias_g == (d*ds[j])*q_i - (dmin*ms[j])`，与 Q4_K 的反量化公式等价。全部 418 个
+Q4_K 张量在 2026-12-21 的实际模型中通过验证；q_proj 首层第 0 行 codes 与官方 INT4 打包张量逐项一致。
+
+## 加载方式
+
+`Engine::load` 只读 header/directory，随后以 `CreateFileMappingW(PAGE_READONLY)` + `MapViewOfFile`
+映射整个文件。权重访问不产生 15 GB 私有内存副本，OS 页缓存按访问换入；
+`data_offset` 之后的映射区按 entry 的绝对偏移切片。
