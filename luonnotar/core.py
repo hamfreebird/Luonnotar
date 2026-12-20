@@ -103,6 +103,12 @@ def _load_dll() -> ctypes.CDLL:
             ctypes.c_char_p, ctypes.c_size_t,
         ]
         lib.lnr_session_eval.restype = ctypes.c_int
+        lib.lnr_session_eval_mixed.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.lnr_session_eval_mixed.restype = ctypes.c_int
         lib.lnr_session_eval_capture.argtypes = [
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
             ctypes.POINTER(ctypes.c_float), ctypes.c_char_p, ctypes.c_size_t,
@@ -310,6 +316,32 @@ class CoreSession:
         if code != 0:
             raise CoreError(_error_text(self._lib, err, code))
         return feats
+
+    def eval_mixed(self, tokens: list[int] | tuple[int, ...], embeddings: np.ndarray,
+                   use_embedding: np.ndarray | None = None) -> None:
+        """Evaluate tokens with optional per-position embedding overrides."""
+        if not tokens:
+            raise CoreError("eval_mixed requires at least one token")
+        if self.n_embd is None:
+            raise CoreError("session was created without model dimensions")
+        emb = np.ascontiguousarray(embeddings, dtype=np.float32)
+        if emb.shape != (len(tokens), int(self.n_embd)):
+            raise CoreError(f"eval_mixed embeddings must have shape {(len(tokens), int(self.n_embd))}")
+        arr = (ctypes.c_uint32 * len(tokens))(*[int(t) for t in tokens])
+        if use_embedding is None:
+            mask_arg = None
+        else:
+            mask = np.ascontiguousarray(use_embedding, dtype=np.uint8).reshape(-1)
+            if mask.shape[0] != len(tokens):
+                raise CoreError("eval_mixed use_embedding length mismatch")
+            mask_arg = mask.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+        err = ctypes.create_string_buffer(4096)
+        code = self._lib.lnr_session_eval_mixed(
+            self._handle, arr, len(tokens),
+            emb.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), mask_arg, err, len(err),
+        )
+        if code != 0:
+            raise CoreError(_error_text(self._lib, err, code))
 
     def eval_all(self, tokens: list[int] | tuple[int, ...], return_features: bool = True):
         """Evaluate a block and return (logits [T,vocab], features [T,5,n_embd] or None)."""

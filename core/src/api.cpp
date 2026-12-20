@@ -166,6 +166,27 @@ extern "C" LNR_API int lnr_session_eval(void* session, const uint32_t* tokens, u
     }
 }
 
+extern "C" LNR_API int lnr_session_eval_mixed(void* session, const uint32_t* tokens, uint32_t count,
+                                             const float* embeddings, const uint8_t* use_embedding,
+                                             char* err, size_t err_cap) {
+    if (!session || !tokens || !count || !embeddings) {
+        lnr::store_error(err, err_cap, "session, tokens, count and embeddings are required");
+        return LNR_ERR_INVALID_ARGUMENT;
+    }
+    try {
+        auto* s = as_ptr<lnr::Session>(session);
+        std::string e;
+        if (!s->eval_mixed(std::vector<uint32_t>(tokens, tokens + count), embeddings, use_embedding, e)) {
+            lnr::store_error(err, err_cap, e);
+            return e.find("context is full") != std::string::npos ? LNR_ERR_CONTEXT_FULL : LNR_ERR_INTERNAL;
+        }
+        return LNR_OK;
+    } catch (const std::exception& ex) {
+        lnr::store_error(err, err_cap, ex.what());
+        return LNR_ERR_INTERNAL;
+    }
+}
+
 extern "C" LNR_API int lnr_session_eval_capture(void* session, const uint32_t* tokens,
                                                 uint32_t count, float* features,
                                                 char* err, size_t err_cap) {

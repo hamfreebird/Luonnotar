@@ -85,6 +85,11 @@ struct Session {
     void reset();
     bool rewind(uint32_t keep);
     bool eval(const std::vector<uint32_t>& input, std::string& err);
+    // Evaluate a mixed sequence. For positions where use_embedding[i] is
+    // non-zero, embeddings[i * n_embd ..] replaces the token embedding lookup;
+    // the normal initial weightless RMSNorm and all transformer layers follow.
+    bool eval_mixed(const std::vector<uint32_t>& input, const float* embeddings,
+                    const uint8_t* use_embedding, std::string& err);
     // Evaluate and also return the five tapped residual features for every token.
     // When all_logits is true, logits_all is filled with [input.size()][n_vocab].
     bool eval_capture(const std::vector<uint32_t>& input, bool all_logits,
@@ -97,11 +102,14 @@ struct Session {
 
 private:
     bool eval_one(uint32_t token, bool compute_logits, std::string& err,
-                  std::vector<float>* capture = nullptr);
+                  std::vector<float>* capture = nullptr,
+                  const float* embed_override = nullptr);
     bool eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& err,
                           std::vector<float>* features = nullptr,
                           bool want_all_logits = false,
-                          std::vector<float>* all_logits = nullptr);
+                          std::vector<float>* all_logits = nullptr,
+                          const float* mixed_embeddings = nullptr,
+                          const uint8_t* mixed_mask = nullptr);
     void quantize_input(const float* x, uint32_t n);
     void linear_w4a8(const QuantTensor& w, const float* x, float* y);
     void rmsnorm(const float* x, const float* weight, uint32_t n, float eps, float* y);

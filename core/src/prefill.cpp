@@ -105,7 +105,8 @@ inline void p_dequantize_kv_int4(const uint8_t* entry, float* dst, uint32_t head
 
 bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& err,
                                std::vector<float>* features, bool want_all_logits,
-                               std::vector<float>* all_logits) {
+                               std::vector<float>* all_logits,
+                               const float* mixed_embeddings, const uint8_t* mixed_mask) {
     const bool prof = std::getenv("LUONNOTAR_PROFILE") != nullptr;
     const auto prof_start = std::chrono::steady_clock::now();
     double prof_qu = 0.0, prof_gemm = 0.0, prof_attn = 0.0;
@@ -185,21 +186,28 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
 
         // Embedding lookup for the chunk + the initial weightless RMSNorm.
         try {
-            const QuantTensor emb = e.get_quant("token_embd.weight");
-            if (emb.cols != n_embd) { err = "embedding shape mismatch"; return false; }
             for (uint32_t t = 0; t < Treal; ++t) {
-                const uint32_t tok = input[offset + t];
-                const uint8_t* ec = emb.codes + (uint64_t)tok * (n_embd / 2);
-                const float* es = emb.scales + (uint64_t)tok * emb.groups;
-                const float* eb = emb.biases + (uint64_t)tok * emb.groups;
                 float* dst = hid.data() + (size_t)t * n_embd;
-                for (uint32_t g = 0; g < emb.groups; ++g) {
-                    const uint8_t* gc = ec + (uint64_t)g * 128;
-                    for (uint32_t c = 0; c < 4; ++c) {
-                        const uint8_t* pc = gc + c * 32;
-                        for (uint32_t l = 0; l < 32; ++l) {
-                            dst[g * 256 + c * 64 + l] = es[g] * (float)(pc[l] & 0x0fu) + eb[g];
-                            dst[g * 256 + c * 64 + 32 + l] = es[g] * (float)(pc[l] >> 4) + eb[g];
+                if (mixed_embeddings && (!mixed_mask || mixed_mask[offset + t])) {
+                    std::memcpy(dst, mixed_embeddings + (size_t)(offset + t) * n_embd,
+                                (size_t)n_embd * sizeof(float));
+                } else {
+                    const QuantTensor emb = e.get_quant("token_embd.weight");
+                    if (emb.cols != n_embd || input[offset + t] >= emb.rows) {
+                        err = "embedding shape mismatch"; return false;
+                    }
+                    const uint32_t tok = input[offset + t];
+                    const uint8_t* ec = emb.codes + (uint64_t)tok * (n_embd / 2);
+                    const float* es = emb.scales + (uint64_t)tok * emb.groups;
+                    const float* eb = emb.biases + (uint64_t)tok * emb.groups;
+                    for (uint32_t g = 0; g < emb.groups; ++g) {
+                        const uint8_t* gc = ec + (uint64_t)g * 128;
+                        for (uint32_t c = 0; c < 4; ++c) {
+                            const uint8_t* pc = gc + c * 32;
+                            for (uint32_t l = 0; l < 32; ++l) {
+                                dst[g * 256 + c * 64 + l] = es[g] * (float)(pc[l] & 0x0fu) + eb[g];
+                                dst[g * 256 + c * 64 + 32 + l] = es[g] * (float)(pc[l] >> 4) + eb[g];
+                            }
                         }
                     }
                 }

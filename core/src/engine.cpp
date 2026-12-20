@@ -590,7 +590,7 @@ void Session::apply_rope(float* x, uint32_t n_heads, uint32_t head_dim) {
 }
 
 bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err,
-                       std::vector<float>* capture) {
+                       std::vector<float>* capture, const float* embed_override) {
     Engine& e = *engine;
     const auto& h = e.header;
     if (token >= h.n_vocab) { err = "token id out of vocabulary"; return false; }
@@ -605,19 +605,23 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err,
     const uint32_t gqa = n_head / n_kv;
 
     try {
-        const QuantTensor emb = e.get_quant("token_embd.weight");
-        if (emb.rows <= token || emb.cols != n_embd) { err = "embedding shape mismatch"; return false; }
-        const uint8_t* emb_codes = emb.codes + (uint64_t)token * (n_embd / 2);
-        const float* emb_scales = emb.scales + (uint64_t)token * emb.groups;
-        const float* emb_biases = emb.biases + (uint64_t)token * emb.groups;
-        for (uint32_t g = 0; g < emb.groups; ++g) {
-            const uint8_t* gc = emb_codes + (uint64_t)g * 128;
-            const uint32_t base = g * 256;
-            for (uint32_t c = 0; c < 4; ++c) {
-                const uint8_t* pc = gc + c * 32;
-                for (uint32_t l = 0; l < 32; ++l) {
-                    hidden[base + c * 64 + l] = emb_scales[g] * (float)(pc[l] & 0x0fu) + emb_biases[g];
-                    hidden[base + c * 64 + 32 + l] = emb_scales[g] * (float)(pc[l] >> 4) + emb_biases[g];
+        if (embed_override) {
+            std::memcpy(hidden.data(), embed_override, (size_t)n_embd * sizeof(float));
+        } else {
+            const QuantTensor emb = e.get_quant("token_embd.weight");
+            if (emb.rows <= token || emb.cols != n_embd) { err = "embedding shape mismatch"; return false; }
+            const uint8_t* emb_codes = emb.codes + (uint64_t)token * (n_embd / 2);
+            const float* emb_scales = emb.scales + (uint64_t)token * emb.groups;
+            const float* emb_biases = emb.biases + (uint64_t)token * emb.groups;
+            for (uint32_t g = 0; g < emb.groups; ++g) {
+                const uint8_t* gc = emb_codes + (uint64_t)g * 128;
+                const uint32_t base = g * 256;
+                for (uint32_t c = 0; c < 4; ++c) {
+                    const uint8_t* pc = gc + c * 32;
+                    for (uint32_t l = 0; l < 32; ++l) {
+                        hidden[base + c * 64 + l] = emb_scales[g] * (float)(pc[l] & 0x0fu) + emb_biases[g];
+                        hidden[base + c * 64 + 32 + l] = emb_scales[g] * (float)(pc[l] >> 4) + emb_biases[g];
+                    }
                 }
             }
         }
@@ -881,6 +885,55 @@ bool Session::eval(const std::vector<uint32_t>& input, std::string& err) {
         total_prompt_tokens += input.size();
         total_prompt_seconds += secs;
     }
+    return true;
+}
+
+bool Session::eval_mixed(const std::vector<uint32_t>& input, const float* embeddings,
+                         const uint8_t* use_embedding, std::string& err) {
+    if (!engine) { err = "session has no engine"; return false; }
+    if (input.empty() || !embeddings) { err = "eval_mixed requires tokens and embeddings"; return false; }
+    if ((uint64_t)n_past + input.size() > ctx) {
+        err = "context is full (n_past=" + std::to_string(n_past) + ", add=" + std::to_string(input.size()) +
+              ", ctx=" + std::to_string(ctx) + ")";
+        return false;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    bool used_xmx = false;
+    if (input.size() > 1 && engine->gpu && gpu_xmx_available(engine->gpu)) {
+        const char* env_xmx = std::getenv("LUONNOTAR_XMX_PREFILL");
+        const bool xmx_enabled = !env_xmx || std::atoi(env_xmx) != 0;
+        if (xmx_enabled) {
+            const uint32_t old_n = n_past;
+            const size_t old_tokens = tokens.size();
+            const uint64_t old_logits = last_logits_count;
+            std::string xerr;
+            bool ok = false;
+            try {
+                ok = eval_prefill_xmx(input, xerr, nullptr, false, nullptr, embeddings, use_embedding);
+            } catch (const std::exception& ex) {
+                xerr = ex.what();
+            }
+            if (ok) used_xmx = true;
+            else {
+                n_past = old_n;
+                tokens.resize(old_tokens);
+                last_logits_count = old_logits;
+            }
+        }
+    }
+    if (!used_xmx) {
+        const uint32_t n_embd = engine->header.n_embd;
+        for (size_t i = 0; i < input.size(); ++i) {
+            const bool last = (i + 1 == input.size());
+            const float* ov = (!use_embedding || use_embedding[i]) ? embeddings + i * n_embd : nullptr;
+            if (!eval_one(input[i], last, err, nullptr, ov)) return false;
+        }
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double secs = std::chrono::duration<double>(t1 - t0).count();
+    last_eval_seconds = secs;
+    if (input.size() == 1) { ++total_decode_tokens; total_decode_seconds += secs; }
+    else { total_prompt_tokens += input.size(); total_prompt_seconds += secs; }
     return true;
 }
 

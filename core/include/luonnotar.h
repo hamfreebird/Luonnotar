@@ -59,6 +59,12 @@ LNR_API int lnr_session_rewind(void* session, uint32_t keep);
  * Logits for the final token in the call are retained for last_logits. */
 LNR_API int lnr_session_eval(void* session, const uint32_t* tokens, uint32_t count,
                              char* err, size_t err_cap);
+/* Evaluate a token sequence where use_embedding[i] != 0 replaces the token
+ * embedding at position i with embeddings[i * n_embd ...] (vision injection).
+ * All positions still get the initial weightless RMSNorm and all layers. */
+LNR_API int lnr_session_eval_mixed(void* session, const uint32_t* tokens, uint32_t count,
+                                   const float* embeddings, const uint8_t* use_embedding,
+                                   char* err, size_t err_cap);
 LNR_API int lnr_session_last_logits(void* session, float* out, uint32_t cap,
                                     uint32_t* count_out);
 LNR_API int lnr_session_stats(void* session, char* buf, size_t cap);
