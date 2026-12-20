@@ -98,6 +98,9 @@ struct Session {
     // Apply only the target lm_head (multiplier + softcap included) to an
     // already final-normalized hidden row; does not modify last_logits_count.
     bool lm_head_hidden(const std::vector<float>& hidden, std::vector<float>& out, std::string& err);
+    // CPU W4A8 GEMM: x is [T][cols], y is [T][rows]. Weights are read once per
+    // 16-token block, which is the fast path for prompt/verification batches.
+    void linear_w4a8_batch(const QuantTensor& w, const float* x, uint32_t T, float* y);
     std::string stats_json() const;
 
 private:

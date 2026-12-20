@@ -70,6 +70,10 @@ LNR_API int lnr_session_last_logits(void* session, float* out, uint32_t cap,
 LNR_API int lnr_session_stats(void* session, char* buf, size_t cap);
 LNR_API int lnr_session_lm_head_hidden(void* session, const float* hidden, float* logits,
                                        char* err, size_t err_cap);
+/* CPU W4A8 batch linear on an arbitrary tensor: x [T][cols] -> y [T][rows]. */
+LNR_API int lnr_session_linear_batch(void* session, const char* tensor_name,
+                                     const float* x, uint32_t T, float* y,
+                                     char* err, size_t err_cap);
 
 /* DFlash support: evaluate tokens and return five residual features per token.
  * features has count * 5 * n_embd floats. Only the last token's logits are

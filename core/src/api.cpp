@@ -270,6 +270,24 @@ extern "C" LNR_API int lnr_session_lm_head_hidden(void* session, const float* hi
     }
 }
 
+extern "C" LNR_API int lnr_session_linear_batch(void* session, const char* tensor_name,
+                                               const float* x, uint32_t T, float* y,
+                                               char* err, size_t err_cap) {
+    if (!session || !tensor_name || !x || !T || !y) {
+        lnr::store_error(err, err_cap, "session, tensor_name, x, T and y are required");
+        return LNR_ERR_INVALID_ARGUMENT;
+    }
+    try {
+        auto* s = as_ptr<lnr::Session>(session);
+        const lnr::QuantTensor w = s->engine->get_quant(tensor_name);
+        s->linear_w4a8_batch(w, x, T, y);
+        return LNR_OK;
+    } catch (const std::exception& ex) {
+        lnr::store_error(err, err_cap, ex.what());
+        return LNR_ERR_INTERNAL;
+    }
+}
+
 extern "C" LNR_API int lnr_session_stats(void* session, char* buf, size_t cap) {
     if (!session) return LNR_ERR_INVALID_ARGUMENT;
     return lnr::store_text(buf, cap, as_ptr<lnr::Session>(session)->stats_json());
