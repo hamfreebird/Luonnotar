@@ -1,0 +1,44 @@
+# Model weights and derived runtime artifacts (never commit these)
+*.gguf
+*.gguf.part
+*.gguf.part.chunks
+*.lnfg
+*.lnf
+*.lnmeta.json
+*.lncache
+*.lnrs
+models/
+model/
+cache/
+.cache/
+sessions/
+
+# Build outputs
+build/
+out/
+bin/
+obj/
+*.exe
+*.dll
+*.lib
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv-*/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# IDE / OS
+.idea/
+.vscode/
+Thumbs.db
+desktop.ini
