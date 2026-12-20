@@ -1,6 +1,7 @@
 #include "engine.hpp"
 
 #include "common.hpp"
+#include "gpu.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -90,6 +91,8 @@ inline float half_round(float x) {
 }  // namespace
 
 Engine::~Engine() {
+    gpu_destroy(gpu);
+    gpu = nullptr;
 #ifdef _WIN32
     if (view_base) {
         UnmapViewOfFile(view_base);
@@ -183,6 +186,14 @@ bool Engine::load(const std::filesystem::path& path, uint32_t threads_in, std::s
         done += chunk;
     }
 #endif
+    if (const char* gpu_env = std::getenv("LUONNOTAR_GPU"); !gpu_env || std::atoi(gpu_env) != 0) {
+        std::string gpu_err;
+        gpu = gpu_create(this, gpu_err);
+        if (!gpu) {
+            err = gpu_err.empty() ? "GPU backend initialization failed" : gpu_err;
+            return false;
+        }
+    }
     threads = threads_in ? threads_in : std::min<uint32_t>(std::thread::hardware_concurrency(), 12u);
     if (threads == 0) threads = 1;
     if (const char* v = std::getenv("LNR_DEBUG_ROPE")) debug_rope = (uint32_t)std::atoi(v);
@@ -208,6 +219,7 @@ QuantTensor Engine::get_quant(const std::string& name) const {
     t.rows = e.rows;
     t.cols = (uint32_t)e.cols;
     t.groups = (uint32_t)(e.cols / LNF_Q4_GROUP);
+    t.index = (uint32_t)it->second;
     return t;
 }
 
@@ -226,10 +238,10 @@ std::string Engine::info_json() const {
         buf, sizeof(buf),
         "{\"version\":\"%s\",\"n_layer\":%u,\"n_embd\":%u,\"n_ffn\":%u,\"n_head\":%u,"
         "\"n_head_kv\":%u,\"head_dim\":%u,\"n_vocab\":%u,\"n_swa\":%u,\"ctx_train\":%u,"
-        "\"threads\":%u,\"weights_bytes\":%llu,\"tensors\":%u}",
+        "\"threads\":%u,\"weights_bytes\":%llu,\"tensors\":%u,\"gpu\":\"%s\"}",
         "0.1.0-s1", header.n_layer, header.n_embd, header.n_ffn, header.n_head, header.n_head_kv,
         header.head_dim, header.n_vocab, header.n_swa, header.n_ctx_train, threads,
-        (unsigned long long)data_size, header.tensor_count);
+        (unsigned long long)data_size, header.tensor_count, gpu_desc.c_str());
     return std::string(buf);
 }
 
@@ -333,15 +345,33 @@ void Session::linear_w4a8(const QuantTensor& w, const float* x, float* y) {
     const int8_t* qxv = qx.data();
     const int32_t* xsumv = xsum.data();
     const uint64_t row_code_bytes = cols / 2;
-
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static, 1) num_threads(nthreads)
-#endif
-    for (int64_t r = 0; r < (int64_t)rows; ++r) {
-        const uint8_t* row_codes = codes + (uint64_t)r * row_code_bytes;
-        const float* row_scales = scales + (uint64_t)r * groups;
-        const float* row_biases = biases + (uint64_t)r * groups;
+    auto cpu_row = [&](uint64_t r) -> float {
+        const uint8_t* row_codes = codes + r * row_code_bytes;
+        const float* row_scales = scales + r * groups;
+        const float* row_biases = biases + r * groups;
         float acc = 0.0f;
+#if defined(__AVXVNNI__) && (defined(__x86_64__) || defined(_M_X64))
+        const __m256i mask0f = _mm256_set1_epi8(0x0f);
+        for (uint32_t g = 0; g < groups; ++g) {
+            const uint8_t* gc = row_codes + (uint64_t)g * 128;
+            const int8_t* gx = qxv + (uint64_t)g * 256;
+            __m256i prod = _mm256_setzero_si256();
+            for (uint32_t c = 0; c < 4; ++c) {
+                const __m256i packed = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gc + c * 32));
+                const __m256i lo = _mm256_and_si256(packed, mask0f);
+                const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(packed, 4), mask0f);
+                const __m256i xlo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gx + c * 64));
+                const __m256i xhi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gx + c * 64 + 32));
+                prod = _mm256_dpbusd_epi32(prod, lo, xlo);
+                prod = _mm256_dpbusd_epi32(prod, hi, xhi);
+            }
+            __m128i s = _mm_add_epi32(_mm256_castsi256_si128(prod), _mm256_extracti128_si256(prod, 1));
+            s = _mm_hadd_epi32(s, s);
+            s = _mm_hadd_epi32(s, s);
+            const int32_t dot = _mm_cvtsi128_si32(s);
+            acc += row_scales[g] * (float)dot + row_biases[g] * (float)xsumv[g];
+        }
+#else
         for (uint32_t g = 0; g < groups; ++g) {
             int32_t dot = 0;
             const uint8_t* gc = row_codes + (uint64_t)g * 128;
@@ -356,7 +386,38 @@ void Session::linear_w4a8(const QuantTensor& w, const float* x, float* y) {
             }
             acc += row_scales[g] * (float)dot + row_biases[g] * (float)xsumv[g];
         }
-        y[r] = scale_x * acc;
+#endif
+        return scale_x * acc;
+    };
+    uint32_t gpu_rows = 0;
+    static int gpu_debug_calls = 0;
+    int debug_call = -1;
+    float debug_ref[4] = {0, 0, 0, 0};
+    if (engine->gpu && std::getenv("LNR_GPU_DEBUG")) {
+        debug_call = gpu_debug_calls++;
+        if (debug_call < 6) {
+            const uint32_t nref = (uint32_t)std::min<uint64_t>(4, rows);
+            for (uint32_t r = 0; r < nref; ++r) debug_ref[r] = cpu_row(r);
+        }
+    }
+    if (engine->gpu) {
+        gpu_rows = gpu_linear_begin(engine->gpu, w, qxv, xsumv, scale_x, y);
+    }
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+#endif
+    for (int64_t r = (int64_t)gpu_rows; r < (int64_t)rows; ++r) {
+        y[r] = cpu_row((uint64_t)r);
+    }
+    if (engine->gpu && gpu_rows) {
+        gpu_linear_end(engine->gpu, gpu_rows, y);
+        if (debug_call >= 0 && debug_call < 6) {
+            const uint32_t nref = (uint32_t)std::min<uint64_t>(4, rows);
+            std::fprintf(stderr, "[gpu-debug] call=%d tensor=%u rows=%llu gpu_rows=%u scale_x=%g xsum0=%d ref0=%g out0=%g out1=%g ref1=%g\n",
+                         debug_call, w.index, (unsigned long long)rows, gpu_rows, (double)scale_x,
+                         xsumv[0], (double)debug_ref[0], (double)y[0], (double)y[1], (double)debug_ref[1]);
+        }
     }
 }
 

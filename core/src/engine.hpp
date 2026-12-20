@@ -17,7 +17,10 @@ struct QuantTensor {
     uint64_t rows = 0;
     uint32_t cols = 0;
     uint32_t groups = 0;
+    uint32_t index = 0;  // LNF tensor index (for backend placement)
 };
+
+struct GpuBackend;
 
 struct Engine {
     LNFHeader header{};
@@ -32,6 +35,8 @@ struct Engine {
     uint32_t debug_rope = 1;   // 0=half-split pairs, 1=interleaved pairs (Muse Glimmer GGUF), 2=none
     uint32_t debug_gate = 0;   // 0=gate from normalized input, 1=from raw residual
     uint32_t debug_ffn = 0;    // 0=normal, 1=swap gate/up branches
+    GpuBackend* gpu = nullptr;
+    std::string gpu_desc;
 
     Engine() = default;
     ~Engine();

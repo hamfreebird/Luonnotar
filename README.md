@@ -9,19 +9,68 @@
 
 ## 当前状态
 
-2026-12-21：环境审计、需求确认与架构设计已完成（见下方文档）。**CPU 参考路径已打通**：
+2026-12-21：环境审计、需求确认、架构设计、**CPU + SYCL GPU 可运行路径**、**CLI** 和
+**OpenAI 兼容本地服务**均已打通。当前仓库是可用但仍在继续优化的开发版，**128K 混合 KV 与
+XMX prefill 尚未完成**。
 
 - 主 GGUF 已下载完成（15,686,273,440 字节，SHA-256 与 Ollama 清单一致）。
 - `lnr_prepare` 将 731 个张量（418 个 Q4_K + 313 个 F32）无损预打包为 14,802,845,696 字节的
   LNF1 缓存；对全部 Q4_K block 逐块验证了 group-256 scale/min 一致性，耗时约 19–23 秒。
 - Python tokenizer 与官方 tokenizer.json 规则一致；内嵌 GGUF 聊天模板通过 Jinja2 渲染，黄金测试通过。
-- C++20 CPU 参考核心（12 线程、W4A8 动态 INT8 激活、mmap 权重）完成真实推理：
-  - 157-token 聊天模板 prefill：99.4 秒 → 1.58 tok/s；
-  - 后续贪心 decode：约 0.61 秒/token → 1.56 tok/s；
-  - 模型按模板正确生成 `to=self` 推理，再在 `to=user` 通道回复 `OK`。
+- C++20 推理核心（LNF1 + mmap 权重 + W4A8 动态 INT8 激活）：
+  - **AVX-VNNI CPU GEMV**：12 线程贪心 decode 约 0.37 s/token（**2.72 tok/s**），
+    raw prefill 约 2.15 tok/s；
+  - **SYCL/Level Zero GPU W4A8 GEMV**：把整层权重与 `lm_head` 驻留显存，CPU 与 GPU 各自处理
+    所属整矩阵/整层，当前 9 层 + output（2.82 GiB 驻留，3 GiB 预算）约 **2.97 tok/s**（+9%）；
+  - 模型按模板正确生成 `to=self` 推理，再在 `to=user` 通道回复 `OK`；157-token 模板 prompt
+    的 prefill 约 55 秒，decode 约 2.6–3.0 tok/s（上例的贪心测试同时使用 `lm_head` GPU）。
+- 应用层：
+  - CLI：`doctor`、`prepare`、`tokens`、`run`、`chat`、`bench`、`serve`；
+  - 最小 OpenAI 兼容服务：`GET /health`、`GET /v1/models`、`POST /v1/chat/completions`
+    （SSE 流式 + 非流式）；**单请求串行**，不实现连续批处理；
+  - 流式解析模型原生 `self`/`user`/`commentary`/工具通道，提取 `reasoning_content`、正文与
+    `tool_calls`；支持 `tools` 输入与模板要求的工具调用格式；
+  - 采样：temperature、top-k、top-p、seed、stop、max_tokens；
+  - 多轮 KV 前缀缓存（最长公共前缀复用；实测第二轮 14-token prompt 复用 9 tokens，仅 prefill 5 个新 token）。
 
-这些只是*未优化 CPU 基线与正确性闭环*。GPU/SYCL 内核、混合 KV（128K）、CLI、OpenAI 兼容服务、
-前缀缓存和性能主路线仍在开发中，**当前还不是可发布版本**。
+### 仍待完成/未支持
+
+- **64K–128K 上下文**：当前仍使用主机 FP32 KV（`--context` 默认 8192），128K 需要先实现并验证
+  局部 FP16 环形 + 全局 INT4(g32) 的混合 KV；在此之前不要把它当作 128K 可用版本。
+- XMX int8 批量 prefill、GPU attention、GPU/PCIe/CPU 真正并发的合作式 GEMV；当前 GPU 策略是
+  整层/整矩阵驻留的阶段性版本，收益仍有限。
+- 会话 KV 快照保存/恢复；OpenAI 的错误/用量细节只实现了最小集；多请求并发、视觉、DFlash 不做。
+
+## 快速开始（本机）
+
+前置：D: 盘已有主 GGUF；已用 `scripts/build_core.bat` 编译 `core/build/bin/luonnotar_core.dll`
+（需要 VS 2026 MSVC + Intel oneAPI 2026.2；脚本会调用 vcvars64/setvars）。
+
+```powershell
+# 在 Luonnotar 目录运行（Python 3.12，依赖见 pyproject.toml）
+python -m luonnotar doctor --no-load
+python -m luonnotar prepare --gguf ..\model-ded20b3bb3e9.gguf
+
+# 单次原始续写（跳过聊天模板，贪心）
+python -m luonnotar run --raw --prompt "The capital of France is Paris. The capital of Germany is" `
+  --max-tokens 8 --temperature 0 --gpu-budget-mb 3072
+
+# 使用原生聊天模板 + 流式输出；--show-reasoning 可把思考通道输出到 stderr
+python -m luonnotar run --prompt "Reply with exactly: OK" --reasoning-effort low `
+  --max-tokens 40 --temperature 0 --gpu-budget-mb 3072
+
+# 交互式多轮聊天（前缀缓存自动复用）
+python -m luonnotar chat --gpu-budget-mb 3072
+
+# 本地 OpenAI 兼容服务（单请求串行）
+python -m luonnotar serve --host 127.0.0.1 --port 8080 --context 2048 --gpu-budget-mb 3072
+```
+
+`--cpu-only` 可禁用 GPU；`--gpu-policy rows` 可切换为按行合作的实验策略（当前较慢）。
+VRAM 紧张时程序会自动缩小显存驻留；预算过大或分配失败不会导致错误退出。
+
+Windows 上直接使用 oneAPI SYCL 运行时需要 `C:\Program Files (x86)\Intel\oneAPI\compiler\latest\bin`
+在 PATH/依赖搜索路径中；`luonnotar/core.py` 会在加载核心 DLL 时自动把它加入 PATH。
 
 ## 文档
 

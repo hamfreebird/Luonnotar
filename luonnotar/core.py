@@ -52,6 +52,9 @@ def _load_dll() -> ctypes.CDLL:
         oneapi_bin = Path(r"C:\Program Files (x86)\Intel\oneAPI\compiler\latest\bin")
         if oneapi_bin.is_dir():
             search_dirs.append(str(oneapi_bin))
+            # ctypes DLL dependency resolution follows PATH for transitive loads
+            # (sycl9.dll -> UR proxy loader -> Level Zero adapter).
+            os.environ["PATH"] = str(oneapi_bin) + os.pathsep + os.environ.get("PATH", "")
         if hasattr(os, "add_dll_directory"):
             for d in search_dirs:
                 try:
