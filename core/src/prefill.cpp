@@ -1,0 +1,366 @@
+#include "engine.hpp"
+
+#include "gpu.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+namespace lnr {
+namespace {
+
+inline float p_silu(float x) { return x / (1.0f + std::exp(-x)); }
+inline float p_sigmoid(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+
+inline float p_half_bits_to_float(uint16_t h) {
+    uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+    uint32_t exp = (h >> 10) & 0x1fu;
+    uint32_t mant = h & 0x3ffu;
+    uint32_t bits = 0;
+    if (exp == 0) {
+        if (mant == 0) bits = sign;
+        else {
+            int e = -14;
+            while ((mant & 0x400u) == 0) { mant <<= 1; --e; }
+            mant &= 0x3ffu;
+            bits = sign | ((uint32_t)(e + 127) << 23) | (mant << 13);
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7f800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float f;
+    std::memcpy(&f, &bits, 4);
+    return f;
+}
+
+inline uint16_t p_float_to_half_bits(float x) {
+    uint32_t bits;
+    std::memcpy(&bits, &x, 4);
+    uint16_t sign = (uint16_t)((bits >> 16) & 0x8000u);
+    int exp = (int)((bits >> 23) & 0xffu) - 127 + 15;
+    uint32_t mant = bits & 0x7fffffu;
+    if ((bits & 0x7fffffffu) == 0) return sign;
+    if (exp <= 0) { if (exp < -10) return sign; return (uint16_t)(sign | ((mant | 0x800000u) >> (1 - exp + 13))); }
+    if (exp >= 31) return (uint16_t)(sign | 0x7c00u | (mant ? 0x0200u : 0u));
+    mant += 0xfffu + ((mant >> 13) & 1u);
+    if (mant & 0x800000u) { mant = 0; ++exp; }
+    if (exp >= 31) return (uint16_t)(sign | 0x7c00u);
+    return (uint16_t)(sign | ((uint32_t)exp << 10) | (mant >> 13));
+}
+
+inline void p_quantize_kv_int4(const float* src, uint8_t* entry, uint32_t head_dim) {
+    const uint32_t groups = head_dim / 32;
+    for (uint32_t g = 0; g < groups; ++g) {
+        const float* s = src + g * 32;
+        float lo = s[0], hi = s[0];
+        for (uint32_t i = 1; i < 32; ++i) { lo = std::min(lo, s[i]); hi = std::max(hi, s[i]); }
+        const float span = (hi - lo > 0.0f) ? (hi - lo) : std::fabs(hi);
+        const uint16_t sc_bits = p_float_to_half_bits(std::max(span / 15.0f, 5.960464477539063e-8f));
+        const float scale = p_half_bits_to_float(sc_bits);
+        const uint16_t of_bits = p_float_to_half_bits(lo / scale);
+        const float offset = p_half_bits_to_float(of_bits);
+        std::memcpy(entry + head_dim / 2 + g * 4, &sc_bits, 2);
+        std::memcpy(entry + head_dim / 2 + g * 4 + 2, &of_bits, 2);
+        for (uint32_t i = 0; i < 16; ++i) {
+            float q0 = std::nearbyintf(s[2 * i] / scale - offset);
+            float q1 = std::nearbyintf(s[2 * i + 1] / scale - offset);
+            q0 = std::max(0.0f, std::min(15.0f, q0));
+            q1 = std::max(0.0f, std::min(15.0f, q1));
+            entry[g * 16 + i] = (uint8_t)((int)q0 | ((int)q1 << 4));
+        }
+    }
+}
+
+inline void p_dequantize_kv_int4(const uint8_t* entry, float* dst, uint32_t head_dim) {
+    const uint32_t groups = head_dim / 32;
+    for (uint32_t g = 0; g < groups; ++g) {
+        uint16_t sc_bits, of_bits;
+        std::memcpy(&sc_bits, entry + head_dim / 2 + g * 4, 2);
+        std::memcpy(&of_bits, entry + head_dim / 2 + g * 4 + 2, 2);
+        const float scale = p_half_bits_to_float(sc_bits);
+        const float offset = p_half_bits_to_float(of_bits);
+        for (uint32_t i = 0; i < 16; ++i) {
+            const uint8_t b = entry[g * 16 + i];
+            dst[g * 32 + 2 * i] = ((float)(b & 0x0f) + offset) * scale;
+            dst[g * 32 + 2 * i + 1] = ((float)(b >> 4) + offset) * scale;
+        }
+    }
+}
+
+}  // namespace
+
+bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& err) {
+    Engine& e = *engine;
+    const auto& h = e.header;
+    if (!e.gpu || !gpu_xmx_available(e.gpu)) { err = "XMX prefill backend unavailable"; return false; }
+    const uint32_t Tmax = gpu_xmx_max_tokens(e.gpu);
+    if (Tmax < 8) { err = "invalid XMX prefill batch capacity"; return false; }
+    if ((uint64_t)n_past + input.size() > ctx) { err = "context is full"; return false; }
+    for (uint32_t tok : input) if (tok >= h.n_vocab) { err = "token id out of vocabulary"; return false; }
+
+    const uint32_t n_embd = h.n_embd, n_ffn = h.n_ffn, n_head = h.n_head, n_kv = h.n_head_kv;
+    const uint32_t head_dim = h.head_dim, nd = n_head * head_dim, kv_dim = n_kv * head_dim;
+    const uint32_t gqa = n_head / n_kv;
+    const float attn_scale = 1.0f / std::sqrt((float)head_dim);
+    const uint32_t kmax = std::max(n_embd, n_ffn);
+    const uint32_t groups_max = kmax / 256;
+
+    std::vector<float> hid, hnorm, hq, hk, hv, hgate, hattn, htmp;
+    std::vector<float> hfg, hfu, hfa;
+    std::vector<int8_t> bqx((size_t)Tmax * kmax);
+    std::vector<int32_t> bxsum((size_t)Tmax * groups_max);
+    std::vector<float> bxscale(Tmax);
+    try {
+        hid.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * n_embd);
+        hnorm.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * n_embd);
+        hq.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * nd);
+        hk.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * kv_dim);
+        hv.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * kv_dim);
+        hgate.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * nd);
+        hattn.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * nd);
+        htmp.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * n_embd);
+        hfg.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * n_ffn);
+        hfu.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * n_ffn);
+        hfa.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * n_ffn);
+    } catch (const std::bad_alloc&) {
+        err = "out of memory allocating XMX prefill buffers"; return false;
+    }
+
+    auto quantize_upload = [&](const std::vector<float>& src, uint32_t Treal, uint32_t Tpad, uint32_t cols) {
+        const uint32_t groups = cols / 256;
+        for (uint32_t t = 0; t < Treal; ++t) {
+            quantize_input(src.data() + (size_t)t * cols, cols);
+            std::memcpy(bqx.data() + (size_t)t * cols, qx.data(), cols);
+            std::memcpy(bxsum.data() + (size_t)t * groups, xsum.data(), (size_t)groups * 4);
+            bxscale[t] = act_scale;
+        }
+        for (uint32_t t = Treal; t < Tpad; ++t) {
+            std::memset(bqx.data() + (size_t)t * cols, 0, cols);
+            std::memset(bxsum.data() + (size_t)t * groups, 0, (size_t)groups * 4);
+            bxscale[t] = 0.0f;
+        }
+        gpu_xmx_upload(e.gpu, bqx.data(), bxsum.data(), bxscale.data(), Tpad, Treal, cols);
+    };
+    auto getq = [&](const char* suffix, uint32_t il) -> QuantTensor {
+        char name[96];
+        std::snprintf(name, sizeof(name), "blk.%u.%s.weight", il, suffix);
+        return e.get_quant(name);
+    };
+
+    uint32_t offset = 0;
+    while (offset < input.size()) {
+        const uint32_t Treal = std::min<uint32_t>(Tmax, (uint32_t)input.size() - offset);
+        const uint32_t Tpad = (Treal + 31) / 32 * 32;
+        const uint32_t base = n_past;
+
+        // Embedding lookup for the chunk + the initial weightless RMSNorm.
+        try {
+            const QuantTensor emb = e.get_quant("token_embd.weight");
+            if (emb.cols != n_embd) { err = "embedding shape mismatch"; return false; }
+            for (uint32_t t = 0; t < Treal; ++t) {
+                const uint32_t tok = input[offset + t];
+                const uint8_t* ec = emb.codes + (uint64_t)tok * (n_embd / 2);
+                const float* es = emb.scales + (uint64_t)tok * emb.groups;
+                const float* eb = emb.biases + (uint64_t)tok * emb.groups;
+                float* dst = hid.data() + (size_t)t * n_embd;
+                for (uint32_t g = 0; g < emb.groups; ++g) {
+                    const uint8_t* gc = ec + (uint64_t)g * 128;
+                    for (uint32_t c = 0; c < 4; ++c) {
+                        const uint8_t* pc = gc + c * 32;
+                        for (uint32_t l = 0; l < 32; ++l) {
+                            dst[g * 256 + c * 64 + l] = es[g] * (float)(pc[l] & 0x0fu) + eb[g];
+                            dst[g * 256 + c * 64 + 32 + l] = es[g] * (float)(pc[l] >> 4) + eb[g];
+                        }
+                    }
+                }
+                rmsnorm(dst, nullptr, n_embd, h.rms_eps, hnorm.data());
+                std::memcpy(dst, hnorm.data(), (size_t)n_embd * sizeof(float));
+            }
+        } catch (const std::exception& ex) { err = ex.what(); return false; }
+
+        for (uint32_t il = 0; il < h.n_layer; ++il) {
+            const bool is_local = (il % 4u) != 3u;
+            try {
+                const float* attn_norm_w = e.get_f32("blk." + std::to_string(il) + ".attn_norm.weight");
+                const float* q_norm_w = e.get_f32("blk." + std::to_string(il) + ".attn_q_norm.weight");
+                const float* k_norm_w = e.get_f32("blk." + std::to_string(il) + ".attn_k_norm.weight");
+                const float* post_attn_w = e.get_f32("blk." + std::to_string(il) + ".post_attention_norm.weight");
+                const float* ffn_norm_w = e.get_f32("blk." + std::to_string(il) + ".ffn_norm.weight");
+                const float* post_ffw_w = e.get_f32("blk." + std::to_string(il) + ".post_ffw_norm.weight");
+                const QuantTensor wq = getq("attn_q", il), wk = getq("attn_k", il), wv = getq("attn_v", il);
+                const QuantTensor wg = getq("attn_gate", il), wo = getq("attn_output", il);
+                const QuantTensor wfg = getq("ffn_gate", il), wfu = getq("ffn_up", il), wfd = getq("ffn_down", il);
+
+                // Pre-attention RMSNorm over the chunk, then one shared W4A8 activation quantization.
+                for (uint32_t t = 0; t < Treal; ++t)
+                    rmsnorm(hid.data() + (size_t)t * n_embd, attn_norm_w, n_embd, h.rms_eps, hnorm.data() + (size_t)t * n_embd);
+                quantize_upload(hnorm, Treal, Tpad, n_embd);
+                gpu_xmx_gemm(e.gpu, wq, Tpad, Treal, hq.data());
+                gpu_xmx_gemm(e.gpu, wk, Tpad, Treal, hk.data());
+                gpu_xmx_gemm(e.gpu, wv, Tpad, Treal, hv.data());
+                gpu_xmx_gemm(e.gpu, wg, Tpad, Treal, hgate.data());
+
+                for (uint32_t t = 0; t < Treal; ++t) {
+                    const uint32_t pos = base + t;
+                    for (uint32_t i = 0; i < head_dim / 2; ++i) {
+                        const float angle = (float)pos * inv_freq[i];
+                        cos_tab[i] = std::cos(angle); sin_tab[i] = std::sin(angle);
+                    }
+                    float* qrow_t = hq.data() + (size_t)t * nd;
+                    float* krow_t = hk.data() + (size_t)t * kv_dim;
+                    apply_qknorm(qrow_t, n_head, q_norm_w, head_dim);
+                    apply_qknorm(krow_t, n_kv, k_norm_w, head_dim);
+                    if (is_local) {
+                        apply_rope(qrow_t, n_head, head_dim);
+                        apply_rope(krow_t, n_kv, head_dim);
+                    }
+                    if (is_local) {
+                        const uint32_t slot = pos % ring;
+                        for (uint32_t kvh = 0; kvh < n_kv; ++kvh) {
+                            uint16_t* kp = local_kv.data() + ((((size_t)il * 2 + 0) * n_kv + kvh) * ring + slot) * head_dim;
+                            uint16_t* vp = local_kv.data() + ((((size_t)il * 2 + 1) * n_kv + kvh) * ring + slot) * head_dim;
+                            for (uint32_t d = 0; d < head_dim; ++d) {
+                                kp[d] = p_float_to_half_bits(krow_t[kvh * head_dim + d]);
+                                vp[d] = p_float_to_half_bits(hv[(size_t)t * kv_dim + kvh * head_dim + d]);
+                            }
+                        }
+                    } else {
+                        const uint32_t gidx = il / 4;
+                        for (uint32_t kvh = 0; kvh < n_kv; ++kvh) {
+                            uint8_t* ke = global_kv.data() + ((((size_t)gidx * 2 + 0) * n_kv + kvh) * ctx + pos) * 80;
+                            uint8_t* ve = global_kv.data() + ((((size_t)gidx * 2 + 1) * n_kv + kvh) * ctx + pos) * 80;
+                            p_quantize_kv_int4(krow_t + kvh * head_dim, ke, head_dim);
+                            p_quantize_kv_int4(hv.data() + (size_t)t * kv_dim + kvh * head_dim, ve, head_dim);
+                        }
+                    }
+                    const uint32_t start = is_local
+                        ? ((pos + 1 > h.n_swa) ? pos + 1 - h.n_swa : 0u) : 0u;
+                    float* attn_t = hattn.data() + (size_t)t * nd;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads((int)e.threads)
+#endif
+                    for (int64_t qh_i = 0; qh_i < (int64_t)n_head; ++qh_i) {
+                        const uint32_t qh = (uint32_t)qh_i;
+                        const float* qrow = qrow_t + (uint64_t)qh * head_dim;
+                        const uint32_t kvh = qh / gqa;
+                        float m = -std::numeric_limits<float>::infinity(), l = 0.0f;
+                        float* arow = attn_t + (uint64_t)qh * head_dim;
+                        for (uint32_t d = 0; d < head_dim; ++d) arow[d] = 0.0f;
+                        float kbuf[256], vbuf[256];
+                        if (is_local) {
+                            for (uint32_t j = start; j <= pos; ++j) {
+                                const uint32_t slot = j % ring;
+                                const uint16_t* kp = local_kv.data() + ((((size_t)il * 2 + 0) * n_kv + kvh) * ring + slot) * head_dim;
+                                const uint16_t* vp = local_kv.data() + ((((size_t)il * 2 + 1) * n_kv + kvh) * ring + slot) * head_dim;
+                                float dot = 0.0f;
+                                for (uint32_t d = 0; d < head_dim; ++d) {
+                                    kbuf[d] = p_half_bits_to_float(kp[d]);
+                                    vbuf[d] = p_half_bits_to_float(vp[d]);
+                                    dot += qrow[d] * kbuf[d];
+                                }
+                                const float score = dot * attn_scale;
+                                if (score > m) {
+                                    const float alpha = std::exp(m - score);
+                                    l = l * alpha + 1.0f;
+                                    for (uint32_t d = 0; d < head_dim; ++d) arow[d] = arow[d] * alpha + vbuf[d];
+                                    m = score;
+                                } else {
+                                    const float p = std::exp(score - m);
+                                    l += p;
+                                    for (uint32_t d = 0; d < head_dim; ++d) arow[d] += p * vbuf[d];
+                                }
+                            }
+                        } else {
+                            const uint32_t gidx = il / 4;
+                            for (uint32_t j = start; j <= pos; ++j) {
+                                const uint8_t* ke = global_kv.data() + ((((size_t)gidx * 2 + 0) * n_kv + kvh) * ctx + j) * 80;
+                                const uint8_t* ve = global_kv.data() + ((((size_t)gidx * 2 + 1) * n_kv + kvh) * ctx + j) * 80;
+                                p_dequantize_kv_int4(ke, kbuf, head_dim);
+                                p_dequantize_kv_int4(ve, vbuf, head_dim);
+                                float dot = 0.0f;
+                                for (uint32_t d = 0; d < head_dim; ++d) dot += qrow[d] * kbuf[d];
+                                const float score = dot * attn_scale;
+                                if (score > m) {
+                                    const float alpha = std::exp(m - score);
+                                    l = l * alpha + 1.0f;
+                                    for (uint32_t d = 0; d < head_dim; ++d) arow[d] = arow[d] * alpha + vbuf[d];
+                                    m = score;
+                                } else {
+                                    const float p = std::exp(score - m);
+                                    l += p;
+                                    for (uint32_t d = 0; d < head_dim; ++d) arow[d] += p * vbuf[d];
+                                }
+                            }
+                        }
+                        const float inv_l = 1.0f / l;
+                        for (uint32_t d = 0; d < head_dim; ++d) arow[d] *= inv_l;
+                    }
+                }
+                for (size_t i = 0; i < (size_t)Treal * nd; ++i) hattn[i] *= p_sigmoid(hgate[i]);
+                quantize_upload(hattn, Treal, Tpad, nd);
+                gpu_xmx_gemm(e.gpu, wo, Tpad, Treal, htmp.data());
+                for (uint32_t t = 0; t < Treal; ++t) {
+                    rmsnorm(htmp.data() + (size_t)t * n_embd, nullptr, n_embd, h.post_eps, hnorm.data());
+                    for (uint32_t i = 0; i < n_embd; ++i) hid[(size_t)t * n_embd + i] += hnorm[i] * post_attn_w[i];
+                }
+                for (uint32_t t = 0; t < Treal; ++t)
+                    rmsnorm(hid.data() + (size_t)t * n_embd, ffn_norm_w, n_embd, h.rms_eps, hnorm.data() + (size_t)t * n_embd);
+                quantize_upload(hnorm, Treal, Tpad, n_embd);
+                gpu_xmx_gemm(e.gpu, wfg, Tpad, Treal, hfg.data());
+                gpu_xmx_gemm(e.gpu, wfu, Tpad, Treal, hfu.data());
+                for (size_t i = 0; i < (size_t)Treal * n_ffn; ++i) hfa[i] = p_silu(hfg[i]) * hfu[i];
+                quantize_upload(hfa, Treal, Tpad, n_ffn);
+                gpu_xmx_gemm(e.gpu, wfd, Tpad, Treal, htmp.data());
+                for (uint32_t t = 0; t < Treal; ++t) {
+                    rmsnorm(htmp.data() + (size_t)t * n_embd, nullptr, n_embd, h.post_eps, hnorm.data());
+                    for (uint32_t i = 0; i < n_embd; ++i) hid[(size_t)t * n_embd + i] += hnorm[i] * post_ffw_w[i];
+                }
+            } catch (const std::exception& ex) {
+                err = std::string("XMX prefill layer ") + std::to_string(il) + ": " + ex.what();
+                return false;
+            }
+        }
+
+        // Commit the chunk's token history only after all layers succeeded.
+        n_past += Treal;
+        tokens.insert(tokens.end(), input.begin() + offset, input.begin() + offset + Treal);
+
+        // Final norm + lm_head only for the final token of the final chunk.
+        if (offset + Treal == input.size()) {
+            try {
+                const float* out_norm_w = e.get_f32("output_norm.weight");
+                rmsnorm(hid.data() + (size_t)(Treal - 1) * n_embd, out_norm_w, n_embd, h.rms_eps, hnorm.data());
+                const QuantTensor wout = e.get_quant("output.weight");
+                linear_w4a8(wout, hnorm.data(), logits.data());
+                const float softcap = h.logit_softcap;
+                const float mul = h.output_multiplier;
+                if (softcap > 0.0f) {
+                    for (uint32_t i = 0; i < h.n_vocab; ++i) logits[i] = softcap * std::tanh(logits[i] * mul / softcap);
+                } else {
+                    for (uint32_t i = 0; i < h.n_vocab; ++i) logits[i] *= mul;
+                }
+                last_logits_count = h.n_vocab;
+            } catch (const std::exception& ex) {
+                err = std::string("XMX prefill final logits: ") + ex.what();
+                return false;
+            }
+        }
+        offset += Treal;
+    }
+    return true;
+}
+
+}  // namespace lnr

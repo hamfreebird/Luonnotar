@@ -10,8 +10,8 @@
 ## 当前状态
 
 2026-12-21：环境审计、需求确认、架构设计、**CPU + SYCL GPU 可运行路径**、**CLI** 和
-**OpenAI 兼容本地服务**均已打通。当前仓库是可用但仍在继续优化的开发版，**128K 混合 KV 与
-XMX prefill 尚未完成**。
+**OpenAI 兼容本地服务**均已打通。混合 KV、XMX W4A8 批量 prefill 和紧凑会话快照已实现；
+仍是继续优化的开发版，长上下文全量 prefill 尚未完成端到端验收。
 
 - 主 GGUF 已下载完成（15,686,273,440 字节，SHA-256 与 Ollama 清单一致）。
 - `lnr_prepare` 将 731 个张量（418 个 Q4_K + 313 个 F32）无损预打包为 14,802,845,696 字节的
@@ -21,9 +21,16 @@ XMX prefill 尚未完成**。
   - **AVX-VNNI CPU GEMV**：12 线程贪心 decode 约 0.37 s/token（**2.72 tok/s**），
     raw prefill 约 2.15 tok/s；
   - **SYCL/Level Zero GPU W4A8 GEMV**：把整层权重与 `lm_head` 驻留显存，CPU 与 GPU 各自处理
-    所属整矩阵/整层，当前 9 层 + output（2.82 GiB 驻留，3 GiB 预算）约 **2.97 tok/s**（+9%）；
+    所属整矩阵/整层，当前 9 层 + output（2.82 GiB 驻留，3 GiB 预算）约 **2.8–3.0 tok/s**；
+  - **XMX W4A8 批量 prefill（初版）**：自研 int8 `joint_matrix` 8×8×32 内核（32-token M 复用），
+    非驻留权重按矩阵经 PCIe 暂存；157-token 聊天模板 prompt 的 prefill 从约 55 秒降到
+    **10.15 秒（15.47 tok/s）**，186-token raw prompt 约 14 秒（13.2 tok/s）。6-token 这种
+    很短的 prompt 上经暂存区的 XMX 路径反而更慢，可用 `LUONNOTAR_XMX_PREFILL=0` 强制关闭；
   - 模型按模板正确生成 `to=self` 推理，再在 `to=user` 通道回复 `OK`；157-token 模板 prompt
-    的 prefill 约 55 秒，decode 约 2.6–3.0 tok/s（上例的贪心测试同时使用 `lm_head` GPU）。
+    decode 约 2.6–3.0 tok/s（上例的贪心测试同时使用 `lm_head` GPU）。
+  - **混合 KV / 会话**：128K 上下文分配 654,311,424 字节（局部 FP16 环 2048 + 全局 INT4 g32）；
+    `lnr_session_save/load` 保存紧凑 KV 快照；`chat --session <prefix>` 自动恢复/保存
+    `<prefix>.messages.json` 与 `<prefix>.lnrs`。
 - 应用层：
   - CLI：`doctor`、`prepare`、`tokens`、`run`、`chat`、`bench`、`serve`；
   - 最小 OpenAI 兼容服务：`GET /health`、`GET /v1/models`、`POST /v1/chat/completions`
@@ -35,12 +42,20 @@ XMX prefill 尚未完成**。
 
 ### 仍待完成/未支持
 
-- **64K–128K 上下文**：混合 KV 已实现（局部 FP16 环形 + 全局 INT4(g32)，128K 分配 654,311,424 字节），
-  `--context` 默认 131072；但 128K 全量 prefill 的 GPU 加速/端到端长上下文验收仍未完成，
-  长对话实测会明显慢于短上下文，不要把它当作已完成性能优化的 128K 版本。
-- XMX int8 批量 prefill、GPU attention、GPU/PCIe/CPU 真正并发的合作式 GEMV；当前 GPU 策略是
-  整层/整矩阵驻留的阶段性版本，收益仍有限。
-- 会话 KV 快照保存/恢复；OpenAI 的错误/用量细节只实现了最小集；多请求并发、视觉、DFlash 不做。
+- **64K–128K 上下文**：混合 KV 已实现，128K 会话初始化实测成功；但 128K 全量 prefill 的端到端验收
+  与性能优化仍未完成。当前 prefill 的 attention 仍是 CPU 单 query 扫描，长上下文成本会显著上升，
+  不要把它当作已完成性能优化的 128K 版本。
+- XMX prefill 尚未融合进 GPU attention/全部逐元素算子，也还没有双缓冲/PCIe 与计算重叠；
+  GPU 驻留 decode 仍只是整层/整矩阵的阶段性合作策略，CPU 与 GPU 的 GEMV 并发收益有限。
+- OpenAI 的错误/用量细节只实现了最小集；多请求并发、视觉、DFlash 不做。
+
+### 数值说明
+
+CPU AVX-VNNI、SYCL GEMV 与 XMX 批量 GEMM 使用相同的 W4A8 数学定义（同一组 scale/bias 与
+同一种激活量化），但 FP32 累加/FMA 顺序不同，不同后端的 logits 不保证逐位一致。短 prompt
+实测 CPU 顺序路径与 GPU 路径的平均绝对 logit 差约 0.4（logit 范围约 ±20），已测样例的
+贪心 top-1 一致；接近并列的采样结果可能有差异。XMX GEMM 对 CPU 标量参考在 `blk.0/1/2/3/20/51`
+的 8 种线性层形状、随机激活上的逐元素最大误差约 `4.3e-6`。本实现没有重新量化原始 Q4 权重。
 
 ## 快速开始（本机）
 
@@ -63,11 +78,15 @@ python -m luonnotar run --prompt "Reply with exactly: OK" --reasoning-effort low
 # 交互式多轮聊天（前缀缓存自动复用）
 python -m luonnotar chat --gpu-budget-mb 3072
 
+# 会话续聊：退出后下次自动恢复消息与 KV 快照（前缀不在上下文时回退为重新 prefill）
+python -m luonnotar chat --gpu-budget-mb 3072 --session .\chat-demo
+
 # 本地 OpenAI 兼容服务（单请求串行）
 python -m luonnotar serve --host 127.0.0.1 --port 8080 --context 131072 --gpu-budget-mb 3072
 ```
 
-`--cpu-only` 可禁用 GPU；`--gpu-policy rows` 可切换为按行合作的实验策略（当前较慢）。
+`--cpu-only` 可禁用 GPU；`--gpu-policy rows` 可切换为按行合作的实验策略（当前较慢）；
+`LUONNOTAR_XMX_PREFILL=0` 可关闭 XMX 批量 prefill（失败时也会自动回退到顺序路径）。
 VRAM 紧张时程序会自动缩小显存驻留；预算过大或分配失败不会导致错误退出。
 
 Windows 上直接使用 oneAPI SYCL 运行时需要 `C:\Program Files (x86)\Intel\oneAPI\compiler\latest\bin`

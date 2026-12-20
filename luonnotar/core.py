@@ -105,6 +105,10 @@ def _load_dll() -> ctypes.CDLL:
         lib.lnr_session_last_logits.restype = ctypes.c_int
         lib.lnr_session_stats.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
         lib.lnr_session_stats.restype = ctypes.c_int
+        lib.lnr_session_save.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        lib.lnr_session_save.restype = ctypes.c_int
+        lib.lnr_session_load.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        lib.lnr_session_load.restype = ctypes.c_int
         _dll = lib
         return lib
 
@@ -276,6 +280,21 @@ class CoreSession:
         if code != 0:
             raise CoreError("failed to query session stats")
         return json.loads(buf.value.decode("utf-8"))
+
+    def save(self, path: str | os.PathLike[str]) -> None:
+        p = Path(path).expanduser().resolve()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        err = ctypes.create_string_buffer(4096)
+        code = self._lib.lnr_session_save(self._handle, os.fsencode(str(p)), err, len(err))
+        if code != 0:
+            raise CoreError(_error_text(self._lib, err, code))
+
+    def load(self, path: str | os.PathLike[str]) -> None:
+        p = Path(path).expanduser().resolve()
+        err = ctypes.create_string_buffer(4096)
+        code = self._lib.lnr_session_load(self._handle, os.fsencode(str(p)), err, len(err))
+        if code != 0:
+            raise CoreError(_error_text(self._lib, err, code))
 
     def close(self) -> None:
         if not self._closed:

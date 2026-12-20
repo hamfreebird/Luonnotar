@@ -61,6 +61,11 @@ LNR_API int lnr_session_last_logits(void* session, float* out, uint32_t cap,
                                     uint32_t* count_out);
 LNR_API int lnr_session_stats(void* session, char* buf, size_t cap);
 
+/* Compact session snapshot: token history + the active KV cache state. The
+ * snapshot is tied to the session's context size and architecture. */
+LNR_API int lnr_session_save(void* session, const char* path, char* err, size_t err_cap);
+LNR_API int lnr_session_load(void* session, const char* path, char* err, size_t err_cap);
+
 #ifdef __cplusplus
 }
 #endif

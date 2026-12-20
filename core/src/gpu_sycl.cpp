@@ -3,6 +3,7 @@
 #include "engine.hpp"
 
 #include <sycl/sycl.hpp>
+#include <sycl/ext/oneapi/matrix/matrix.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +17,7 @@
 #include <vector>
 
 namespace lnr {
+using namespace sycl::ext::oneapi::experimental::matrix;
 namespace {
 
 struct GpuSlice {
@@ -28,6 +30,7 @@ struct GpuSlice {
 };
 
 struct GemvW4A8Kernel;
+struct XmxW4A8GemmKernel;
 
 }  // namespace
 
@@ -46,6 +49,18 @@ struct GpuBackend {
     uint64_t resident_bytes = 0;
     float fraction = 0.0f;
     std::string description;
+    bool xmx_ok = false;
+    uint32_t xmx_tmax = 256;
+    uint32_t xmx_kmax = 0;
+    uint32_t xmx_nmax = 0;
+    int8_t* xmx_qx = nullptr;
+    int32_t* xmx_xsum = nullptr;
+    float* xmx_scale = nullptr;
+    float* xmx_y = nullptr;
+    uint8_t* xmx_stage = nullptr;
+    size_t xmx_stage_bytes = 0;
+    size_t xmx_stage_scale_off = 0;
+    size_t xmx_stage_bias_off = 0;
 };
 
 namespace {
@@ -281,6 +296,35 @@ GpuBackend* gpu_create(Engine* engine, std::string& err) {
         backend->dev_xsum = sycl::malloc_device<int32_t>(max_n / 256 + 2, q);
         backend->dev_scale = sycl::malloc_device<float>(1, q);
         backend->dev_out = sycl::malloc_device<float>(max_rows, q);
+        // Extra device buffers for the XMX W4A8 batched prefill path.
+        try {
+            backend->xmx_kmax = std::max(h.n_embd, h.n_ffn);
+            backend->xmx_nmax = std::max({h.n_embd, h.n_ffn, h.n_head * h.head_dim});
+            const uint64_t qx_b = (uint64_t)backend->xmx_tmax * backend->xmx_kmax;
+            const uint64_t xs_b = (uint64_t)backend->xmx_tmax * (backend->xmx_kmax / 256);
+            const uint64_t y_b = (uint64_t)backend->xmx_tmax * backend->xmx_nmax * sizeof(float);
+            size_t max_stage = 0;
+            for (size_t i = 0; i < engine->entries.size(); ++i) {
+                const auto& e = engine->entries[i];
+                if (e.storage_type != LNF_TENSOR_Q4_GROUP256) continue;
+                if (std::strncmp(e.name, "blk.", 4) != 0) continue;
+                const uint64_t codes_b = e.rows * e.cols / 2;
+                const size_t sc_off = (size_t)((codes_b + 255) / 256 * 256);
+                const size_t total = sc_off + (size_t)(e.rows * ((e.cols / 256)) * 8);
+                max_stage = std::max(max_stage, total);
+            }
+            backend->xmx_qx = sycl::malloc_device<int8_t>((size_t)qx_b, q);
+            backend->xmx_xsum = sycl::malloc_device<int32_t>((size_t)xs_b, q);
+            backend->xmx_scale = sycl::malloc_device<float>(backend->xmx_tmax, q);
+            backend->xmx_y = sycl::malloc_device<float>((size_t)(y_b / 4), q);
+            // Reserve 256-byte slack at the start so scale/bias regions align.
+            backend->xmx_stage_bytes = max_stage + 512;
+            backend->xmx_stage = sycl::malloc_device<uint8_t>(backend->xmx_stage_bytes, q);
+            backend->xmx_ok = true;
+        } catch (const std::exception&) {
+            backend->xmx_ok = false;
+        }
+        backend->description += backend->xmx_ok ? " | xmx_prefill=T<=256" : " | xmx_prefill=off";
         engine->gpu_desc = backend->description;
         return backend.release();
     } catch (const std::exception& ex) {
@@ -294,6 +338,11 @@ void gpu_destroy(GpuBackend* gpu) {
     try {
         auto& q = *gpu->queue;
         if (gpu->dev_out) sycl::free(gpu->dev_out, q);
+        if (gpu->xmx_stage) sycl::free(gpu->xmx_stage, q);
+        if (gpu->xmx_y) sycl::free(gpu->xmx_y, q);
+        if (gpu->xmx_scale) sycl::free(gpu->xmx_scale, q);
+        if (gpu->xmx_xsum) sycl::free(gpu->xmx_xsum, q);
+        if (gpu->xmx_qx) sycl::free(gpu->xmx_qx, q);
         if (gpu->dev_scale) sycl::free(gpu->dev_scale, q);
         if (gpu->dev_xsum) sycl::free(gpu->dev_xsum, q);
         if (gpu->dev_qx) sycl::free(gpu->dev_qx, q);
@@ -367,6 +416,155 @@ void gpu_linear_end(GpuBackend* gpu, uint32_t gpu_rows, float* y) {
     if (!gpu || !gpu_rows) return;
     gpu->queue->wait();
     (void)y;
+}
+
+bool gpu_xmx_available(const GpuBackend* gpu) {
+    return gpu && gpu->xmx_ok;
+}
+
+uint32_t gpu_xmx_max_tokens(const GpuBackend* gpu) {
+    return gpu ? gpu->xmx_tmax : 0;
+}
+
+void gpu_xmx_upload(GpuBackend* gpu, const int8_t* qx, const int32_t* xsum,
+                    const float* xscale, uint32_t tpad, uint32_t treal, uint32_t cols) {
+    if (!gpu_xmx_available(gpu)) throw std::runtime_error("XMX prefill backend is not available");
+    if (tpad > gpu->xmx_tmax || cols > gpu->xmx_kmax) throw std::runtime_error("XMX prefill batch dimensions exceed capacity");
+    const uint32_t groups = cols / 256;
+    auto& q = *gpu->queue;
+    q.memcpy(gpu->xmx_qx, qx, (size_t)tpad * cols * sizeof(int8_t));
+    q.memcpy(gpu->xmx_xsum, xsum, (size_t)tpad * groups * sizeof(int32_t));
+    q.memcpy(gpu->xmx_scale, xscale, (size_t)tpad * sizeof(float));
+    (void)treal;
+}
+
+void gpu_xmx_gemm(GpuBackend* gpu, const QuantTensor& w, uint32_t tpad, uint32_t treal, float* y_host) {
+    if (!gpu_xmx_available(gpu)) throw std::runtime_error("XMX prefill backend is not available");
+    if (tpad > gpu->xmx_tmax || treal > tpad || w.cols > gpu->xmx_kmax || w.rows > gpu->xmx_nmax) {
+        throw std::runtime_error("XMX prefill GEMM shape exceeds capacity");
+    }
+    if ((w.cols % 256) != 0 || (w.rows % 8) != 0 || (w.rows == 0) || (w.cols == 0)) {
+        throw std::runtime_error("XMX prefill GEMM requires cols%256==0 and rows%8==0");
+    }
+    const uint32_t K = w.cols;
+    const uint32_t N = (uint32_t)w.rows;
+    const uint32_t GROUPS = w.groups;
+    auto& q = *gpu->queue;
+    const GpuSlice& s = gpu->slices[w.index];
+    const uint8_t* d_codes = nullptr;
+    const float* d_scales = nullptr;
+    const float* d_biases = nullptr;
+    if (s.rows == w.rows) {
+        d_codes = s.codes;
+        d_scales = s.scales;
+        d_biases = s.biases;
+    } else {
+        const uint64_t codes_b = (uint64_t)N * (K / 2);
+        const size_t sc_off = (size_t)((codes_b + 255) / 256 * 256);
+        const size_t bi_off = sc_off + (size_t)N * GROUPS * 4;
+        if (bi_off + (size_t)N * GROUPS * 4 > gpu->xmx_stage_bytes) {
+            throw std::runtime_error("XMX staging buffer is too small for a weight matrix");
+        }
+        uint8_t* stage = gpu->xmx_stage;
+        q.memcpy(stage, w.codes, (size_t)codes_b);
+        q.memcpy(stage + sc_off, w.scales, (size_t)N * GROUPS * sizeof(float));
+        q.memcpy(stage + bi_off, w.biases, (size_t)N * GROUPS * sizeof(float));
+        d_codes = stage;
+        d_scales = reinterpret_cast<const float*>(stage + sc_off);
+        d_biases = reinterpret_cast<const float*>(stage + bi_off);
+    }
+    constexpr int kMaxSGSlots = 16;  // WG=128, observed joint-matrix sub-group size is 8 on A750
+    constexpr int kWorkgroup = 128;
+    constexpr int kMSub = 4;        // 4 M-tiles of 8 rows share one unpacked B tile (32 tokens/job)
+    const uint32_t jobs_m = (tpad + 31) / 32;
+    const uint32_t jobs_n = (N + 7) / 8;
+    const uint32_t total_jobs = jobs_m * jobs_n;
+    const uint32_t blocks = std::max<uint32_t>(1, (total_jobs + kMaxSGSlots - 1) / kMaxSGSlots);
+    const int8_t* d_qx = gpu->xmx_qx;
+    const int32_t* d_xsum = gpu->xmx_xsum;
+    const float* d_xscale = gpu->xmx_scale;
+    float* d_y = gpu->xmx_y;
+    q.submit([&](sycl::handler& h) {
+        sycl::local_accessor<int8_t, 1> sbuf(sycl::range<1>(kMaxSGSlots * 256), h);
+        sycl::local_accessor<int32_t, 1> cbuf(sycl::range<1>(kMaxSGSlots * 256), h);
+        sycl::local_accessor<float, 1> abuf(sycl::range<1>(kMaxSGSlots * 256), h);
+        h.parallel_for<XmxW4A8GemmKernel>(
+            sycl::nd_range<1>((size_t)blocks * kWorkgroup, kWorkgroup),
+            [=](sycl::nd_item<1> it) {
+                auto sg = it.get_sub_group();
+                const int sg_size = (int)sg.get_local_range().size();
+                const int lane = (int)sg.get_local_linear_id();
+                const int groups_per_wg = kWorkgroup / sg_size;
+                const int sg_in_wg = (int)(it.get_local_linear_id() / sg_size);
+                if (sg_size < 8 || groups_per_wg > kMaxSGSlots) return;
+                const int total_sg = (int)blocks * groups_per_wg;
+                const int slot = sg_in_wg;
+                auto bptr = sbuf.get_multi_ptr<sycl::access::decorated::no>() + slot * 256;
+                auto pC_local = cbuf.get_multi_ptr<sycl::access::decorated::no>() + slot * 256;
+                auto pB_local = sbuf.get_multi_ptr<sycl::access::decorated::no>() + slot * 256;
+                joint_matrix<sycl::sub_group, int8_t, use::a, 8, 32, layout::row_major> sub_a[kMSub];
+                joint_matrix<sycl::sub_group, int8_t, use::b, 32, 8, layout::col_major> sub_b;
+                joint_matrix<sycl::sub_group, int32_t, use::accumulator, 8, 8> sub_c[kMSub];
+                for (int job = (int)it.get_group(0) * groups_per_wg + sg_in_wg; job < (int)total_jobs; job += total_sg) {
+                    const int jm = job / (int)jobs_n;
+                    const int jn = job % (int)jobs_n;
+                    const int m0 = jm * 8 * kMSub;
+                    const int n0 = jn * 8;
+                    if (m0 >= (int)treal || n0 >= (int)N) continue;
+                    for (int idx = lane; idx < 256; idx += sg_size) abuf[slot * 256 + idx] = 0.0f;
+                    sycl::group_barrier(sg);
+                    for (uint32_t g = 0; g < GROUPS; ++g) {
+                        for (int s = 0; s < kMSub; ++s) joint_matrix_fill(sg, sub_c[s], 0);
+                        for (int kt = 0; kt < 8; ++kt) {
+                            for (int idx = lane; idx < 256; idx += sg_size) {
+                                const int nl = idx >> 5;
+                                const int kl = idx & 31;
+                                const uint8_t byte = d_codes[(size_t)(n0 + nl) * (K / 2) + (size_t)g * 128 + (kt >> 1) * 32 + kl];
+                                bptr[idx] = (int8_t)((kt & 1) ? (byte >> 4) : (byte & 15));
+                            }
+                            sycl::group_barrier(sg);
+                            joint_matrix_load(sg, sub_b, pB_local, 32);
+                            for (int s = 0; s < kMSub; ++s) {
+                                auto pA = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
+                                    d_qx + (size_t)(m0 + s * 8) * K + (size_t)g * 256 + kt * 32);
+                                joint_matrix_load(sg, sub_a[s], pA, K);
+                            }
+                            for (int s = 0; s < kMSub; ++s)
+                                joint_matrix_mad(sg, sub_c[s], sub_a[s], sub_b, sub_c[s]);
+                            sycl::group_barrier(sg);
+                        }
+                        for (int s = 0; s < kMSub; ++s)
+                            joint_matrix_store(sg, sub_c[s], pC_local + s * 64, 8, layout::row_major);
+                        sycl::group_barrier(sg);
+                        for (int idx = lane; idx < 256; idx += sg_size) {
+                            const int st = idx >> 6;
+                            const int rem = idx & 63;
+                            const int tl = rem >> 3;
+                            const int nl = rem & 7;
+                            const int t = m0 + st * 8 + tl;
+                            if (t < (int)treal) {
+                                const size_t wn = (size_t)(n0 + nl) * GROUPS + g;
+                                abuf[slot * 256 + idx] +=
+                                    d_scales[wn] * (float)cbuf[slot * 256 + idx] +
+                                    d_biases[wn] * (float)d_xsum[(size_t)t * GROUPS + g];
+                            }
+                        }
+                        sycl::group_barrier(sg);
+                    }
+                    for (int idx = lane; idx < 256; idx += sg_size) {
+                        const int st = idx >> 6;
+                        const int rem = idx & 63;
+                        const int tl = rem >> 3;
+                        const int nl = rem & 7;
+                        const int t = m0 + st * 8 + tl;
+                        if (t < (int)treal) d_y[(size_t)t * N + n0 + nl] = d_xscale[t] * abuf[slot * 256 + idx];
+                    }
+                    sycl::group_barrier(sg);
+                }
+            });
+    });
+    q.memcpy(y_host, d_y, (size_t)treal * N * sizeof(float));
+    q.wait();
 }
 
 }  // namespace lnr

@@ -149,8 +149,10 @@ K 在 QK-norm（全局层无 RoPE）之后量化，V 在 v_proj 之后量化。�
 （109,051,904 局部 + 545,259,520 全局）。注意这里的 80 字节条目把 scale/offset 按组交错，
 与早期“先 scales 后 offsets”的草案不同；量化/反量化公式保持一致。
 
-注意力采用分块在线 softmax（decode：单 query 流式扫描 KV；prefill：查询块×KV 块，避免物化 T×T
-分数矩阵）。局部层利用环形窗口，全局层利用压缩 KV 分块反量化。
+实现注记（S4 初版）：当前 decode 与 XMX prefill 的注意力仍是**单 query 逐个扫描 KV**的 CPU
+在线 softmax（未物化分数矩阵）。设计中的“查询块×KV 块”GPU/分块 prefill 注意力尚未实现，
+因此长上下文 prefill 的 attention 成本仍然偏高；局部层利用环形窗口，全局层在扫描时对压缩
+KV 逐条反量化。
 
 ### 2.6 采样、模板与服务
 
@@ -168,6 +170,9 @@ K 在 QK-norm（全局层无 RoPE）之后量化，V 在 v_proj 之后量化。�
 - 前缀缓存：核心持有一个 token 历史与 KV；新 prompt 时求最长公共前缀，设置 `n_past` 并只评估新增
   tokens。由于局部层环形缓存和因果掩码，顺序覆写比前缀更长的新 token 不会污染未来位置；全局层
   追加/覆写同样正确。会话保存/恢复保存 token 历史与 KV 快照（大文件，置于 cache 目录，不入库）。
+  实现：C ABI `lnr_session_save/load` 写入头、token 列表、局部层已用环槽和每个全局层头的
+  `n_past` 前缀（紧凑文件；ctx=131072 且短会话时远小于完整 KV），要求同 ctx/模型；
+  CLI `chat --session <prefix>` 自动管理 `<prefix>.messages.json` 与 `<prefix>.lnrs`。
 
 ## 3. 显存/内存布局与“合作式 GEMV”
 
@@ -216,6 +221,25 @@ K 在 QK-norm（全局层无 RoPE）之后量化，V 在 v_proj 之后量化。�
 
 不要求 prefill 与 decode 共用同一内核：decode 用合作式 GEMV（内存受限，利用多条带宽），
 prefill 用 XMX GEMM（算力受限，流式权重复用整个查询块）。可根据 TTFT/吞吐调 chunk 大小。
+
+实现注记（S4 初版，`core/src/prefill.cpp` + `gpu_xmx_gemm`）：
+
+- 输入 token 以 256 为最大块处理；每块经 embedding、52 层、最终 norm 与 `output.weight`
+  （只算最后位置 logits）。8 个线性投影使用 int8 XMX `joint_matrix` 8×8×32（A row_major，
+  B col_major；每个 job 复用 4 个 M 子块 = 32 tokens 的 B tile），先按 32-token 子块计算
+  int32 dot，再逐 group-256 做 scale/bias 累加，最后乘激活 scale。在该 A750/oneAPI 2026.2
+  上显式 `reqd_sub_group_size(32)` 会触发 IGC ICE；内核实际观察到 subgroup size=8，工作簿
+  按运行时 subgroup size 映射 job。B 用 row_major 也会被 Xe-HPG 拒绝。
+- 已整层驻留的权重直接用显存副本；其余矩阵用约 70 MiB 显存暂存区经 PCIe 复制（每个矩阵
+  GEMM 后同步取回输出）。最大批量默认 256 tokens（`xmx_tmax`），并额外占用约 100 MiB
+  显存缓冲；显存不足时 XMX 自动关闭。
+- 当前只有线性投影在 GPU XMX；激活量化在 CPU 逐 token 完成并按批上传，QK-norm/RoPE/KV
+  写入/attention/门控/SwiGLU 仍在 CPU。GPU 与 host 的同步、双缓冲预取、GPU attention 与
+  分块优化仍待完成。
+- 若 XMX 路径返回失败，`Session::eval` 会恢复逻辑状态并回退到原有顺序路径；
+  `LUONNOTAR_XMX_PREFILL=0` 可显式禁用。实测：157-token 聊天 prompt prefill 约 10.15s
+  （15.47 tok/s；旧顺序路径约 55s），186-token raw prompt 约 14.1s（13.2 tok/s）；
+  6-token 短 prompt 的 XMX 路径反而更慢。
 
 ### 3.4 内核工具链路线
 

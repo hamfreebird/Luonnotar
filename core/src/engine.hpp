@@ -84,6 +84,7 @@ struct Session {
 
 private:
     bool eval_one(uint32_t token, bool compute_logits, std::string& err);
+    bool eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& err);
     void quantize_input(const float* x, uint32_t n);
     void linear_w4a8(const QuantTensor& w, const float* x, float* y);
     void rmsnorm(const float* x, const float* weight, uint32_t n, float eps, float* y);

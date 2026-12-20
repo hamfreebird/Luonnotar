@@ -794,9 +794,42 @@ bool Session::eval(const std::vector<uint32_t>& input, std::string& err) {
         return false;
     }
     const auto t0 = std::chrono::steady_clock::now();
-    for (size_t i = 0; i < input.size(); ++i) {
-        const bool last = (i + 1 == input.size());
-        if (!eval_one(input[i], last, err)) return false;
+    bool used_xmx = false;
+    if (input.size() > 1 && engine->gpu && gpu_xmx_available(engine->gpu)) {
+        const char* env_xmx = std::getenv("LUONNOTAR_XMX_PREFILL");
+        const bool xmx_enabled = !env_xmx || std::atoi(env_xmx) != 0;
+        if (xmx_enabled) {
+            const uint32_t old_n = n_past;
+            const size_t old_tokens = tokens.size();
+            const uint64_t old_logits = last_logits_count;
+            std::string xerr;
+            bool ok = false;
+            std::string exmsg;
+            try {
+                ok = eval_prefill_xmx(input, xerr);
+            } catch (const std::exception& ex) {
+                exmsg = ex.what();
+            }
+            if (ok) {
+                used_xmx = true;
+            } else {
+                if (std::getenv("LUONNOTAR_DEBUG")) {
+                    std::fprintf(stderr, "[xmx] prefill failed (%s); falling back to sequential path\n",
+                                 (!xerr.empty() ? xerr : exmsg).c_str());
+                }
+                // Restore the logical state. KV slots from the failed attempt are
+                // stale but will be overwritten by the sequential pass from old_n.
+                n_past = old_n;
+                tokens.resize(old_tokens);
+                last_logits_count = old_logits;
+            }
+        }
+    }
+    if (!used_xmx) {
+        for (size_t i = 0; i < input.size(); ++i) {
+            const bool last = (i + 1 == input.size());
+            if (!eval_one(input[i], last, err)) return false;
+        }
     }
     const auto t1 = std::chrono::steady_clock::now();
     const double secs = std::chrono::duration<double>(t1 - t0).count();

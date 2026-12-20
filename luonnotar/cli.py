@@ -215,6 +215,39 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_chat(args: argparse.Namespace) -> int:
     runtime = _make_runtime(args)
     messages: list[dict[str, Any]] = []
+    session_base = Path(args.session).expanduser() if getattr(args, "session", None) else None
+    messages_file = Path(str(session_base) + ".messages.json") if session_base else None
+    kv_file = Path(str(session_base) + ".lnrs") if session_base else None
+    if messages_file and messages_file.is_file():
+        try:
+            loaded = json.loads(messages_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                messages = loaded
+                print(f"[luonnotar] loaded {len(messages)} messages from {messages_file}", file=sys.stderr)
+        except Exception as exc:
+            print(f"[luonnotar] warning: cannot read {messages_file}: {exc}", file=sys.stderr)
+    if kv_file and kv_file.is_file():
+        try:
+            runtime.session.load(kv_file)
+            print(f"[luonnotar] restored KV snapshot: n_past={runtime.session.n_past} ({kv_file})", file=sys.stderr)
+        except Exception as exc:
+            print(f"[luonnotar] warning: cannot restore KV snapshot ({exc}); will prefill from messages", file=sys.stderr)
+            runtime.session.reset()
+
+    def persist_session() -> None:
+        if not session_base:
+            return
+        try:
+            assert messages_file is not None and kv_file is not None
+            messages_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = messages_file.with_name(messages_file.name + ".tmp")
+            tmp.write_text(json.dumps(messages, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, messages_file)
+            runtime.session.save(kv_file)
+            print(f"[luonnotar] session saved: {kv_file} ({kv_file.stat().st_size} bytes)", file=sys.stderr)
+        except Exception as exc:
+            print(f"[luonnotar] warning: session save failed: {exc}", file=sys.stderr)
+
     print(f"Luonnotar chat (ctx={runtime.context_size}). Commands: /exit /reset /effort <low|medium|high|xhigh>",
           file=sys.stderr)
     effort = args.reasoning_effort
@@ -231,6 +264,10 @@ def cmd_chat(args: argparse.Namespace) -> int:
             if text.strip() == "/reset":
                 runtime.session.reset()
                 messages.clear()
+                if messages_file and messages_file.exists():
+                    messages_file.unlink()
+                if kv_file and kv_file.exists():
+                    kv_file.unlink()
                 print("[luonnotar] session reset", file=sys.stderr)
                 continue
             if text.strip().startswith("/effort "):
@@ -274,6 +311,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 messages.append(result.assistant_message())
+                persist_session()
             except (ChatTemplateError, CoreError, ValueError) as exc:
                 print(f"\n[luonnotar error] {exc}", file=sys.stderr)
                 if messages and messages[-1].get("role") == "user":
@@ -375,6 +413,8 @@ def build_parser() -> argparse.ArgumentParser:
                 p.add_argument("--raw", action="store_true", help="do not apply the chat template")
         if name == "bench":
             p.set_defaults(raw=True)
+        if name == "chat":
+            p.add_argument("--session", help="session file prefix; saves <prefix>.messages.json and <prefix>.lnrs after each turn")
         p.set_defaults(func=func)
 
     p = sub.add_parser("serve", help="minimal OpenAI-compatible local HTTP server")
