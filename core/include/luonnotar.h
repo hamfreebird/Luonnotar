@@ -43,6 +43,8 @@ LNR_API int lnr_engine_create(const char* lnf_path, uint32_t threads,
                               void** engine_out, char* err, size_t err_cap);
 LNR_API void lnr_engine_destroy(void* engine);
 LNR_API int lnr_engine_info(void* engine, char* buf, size_t cap);
+LNR_API int lnr_engine_embedding_row(void* engine, uint32_t token, float* out,
+                                     char* err, size_t err_cap);
 
 LNR_API int lnr_session_create(void* engine, uint32_t ctx_size,
                                void** session_out, char* err, size_t err_cap);
@@ -60,6 +62,8 @@ LNR_API int lnr_session_eval(void* session, const uint32_t* tokens, uint32_t cou
 LNR_API int lnr_session_last_logits(void* session, float* out, uint32_t cap,
                                     uint32_t* count_out);
 LNR_API int lnr_session_stats(void* session, char* buf, size_t cap);
+LNR_API int lnr_session_lm_head_hidden(void* session, const float* hidden, float* logits,
+                                       char* err, size_t err_cap);
 
 /* DFlash support: evaluate tokens and return five residual features per token.
  * features has count * 5 * n_embd floats. Only the last token's logits are

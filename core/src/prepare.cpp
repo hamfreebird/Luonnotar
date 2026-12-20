@@ -71,37 +71,52 @@ bool prepare_impl(const std::string& gguf_path, const std::string& cache_dir, st
     GGUFReader reader;
     if (!reader.open(in_path, err)) return false;
     const std::string arch = reader.get_string("general.architecture", "");
-    if (arch != "muse-glimmer") {
-        err = "unsupported GGUF architecture '" + arch + "' (expected muse-glimmer)";
+    const bool is_main = (arch == "muse-glimmer");
+    const bool is_dflash = (arch == "dflash");
+    if (!is_main && !is_dflash) {
+        err = "unsupported GGUF architecture '" + arch + "' (expected muse-glimmer or dflash)";
         return false;
     }
-
     LNFHeader h{};
     h.magic = LNF_MAGIC;
     h.version = LNF_VERSION;
-    h.n_layer = (uint32_t)reader.get_u64("muse-glimmer.block_count", 0);
-    h.n_embd = (uint32_t)reader.get_u64("muse-glimmer.embedding_length", 0);
-    h.n_ffn = (uint32_t)reader.get_u64("muse-glimmer.feed_forward_length", 0);
-    h.n_head = (uint32_t)reader.get_u64("muse-glimmer.attention.head_count", 0);
-    h.n_head_kv = (uint32_t)reader.get_u64("muse-glimmer.attention.head_count_kv", 0);
-    h.head_dim = (uint32_t)reader.get_u64("muse-glimmer.attention.key_length", 0);
-    h.n_vocab = (uint32_t)reader.get_u64("muse-glimmer.vocab_size", 0);
-    h.n_ctx_train = (uint32_t)reader.get_u64("muse-glimmer.context_length", 0);
-    h.n_swa = (uint32_t)reader.get_u64("muse-glimmer.attention.sliding_window", 2048);
-    h.rms_eps = (float)reader.get_f64("muse-glimmer.attention.layer_norm_rms_epsilon", 1e-5);
-    h.post_eps = 1e-8f;
-    h.rope_theta = (float)reader.get_f64("muse-glimmer.rope.freq_base", 500000.0);
-    h.qk_scale = 3.87f;
-    h.output_multiplier = (float)reader.get_f64("muse-glimmer.logit_scale", 0.19611613513818404);
-    h.logit_softcap = (float)reader.get_f64("muse-glimmer.final_logit_softcapping", 20.0);
-    h.bos_id = (uint32_t)reader.get_u64("tokenizer.ggml.bos_token_id", 200000);
-    h.eos_id = (uint32_t)reader.get_u64("tokenizer.ggml.eos_token_id", 200001);
-    h.eom_id = (uint32_t)reader.get_u64("tokenizer.ggml.eom_token_id", 0);
-    h.eot_id = (uint32_t)reader.get_u64("tokenizer.ggml.eot_token_id", 0);
-    h.pad_id = (uint32_t)reader.get_u64("tokenizer.ggml.padding_token_id", 0);
+    if (is_main) {
+        h.n_layer = (uint32_t)reader.get_u64("muse-glimmer.block_count", 0);
+        h.n_embd = (uint32_t)reader.get_u64("muse-glimmer.embedding_length", 0);
+        h.n_ffn = (uint32_t)reader.get_u64("muse-glimmer.feed_forward_length", 0);
+        h.n_head = (uint32_t)reader.get_u64("muse-glimmer.attention.head_count", 0);
+        h.n_head_kv = (uint32_t)reader.get_u64("muse-glimmer.attention.head_count_kv", 0);
+        h.head_dim = (uint32_t)reader.get_u64("muse-glimmer.attention.key_length", 0);
+        h.n_vocab = (uint32_t)reader.get_u64("muse-glimmer.vocab_size", 0);
+        h.n_ctx_train = (uint32_t)reader.get_u64("muse-glimmer.context_length", 0);
+        h.n_swa = (uint32_t)reader.get_u64("muse-glimmer.attention.sliding_window", 2048);
+        h.rms_eps = (float)reader.get_f64("muse-glimmer.attention.layer_norm_rms_epsilon", 1e-5);
+        h.post_eps = 1e-8f;
+        h.rope_theta = (float)reader.get_f64("muse-glimmer.rope.freq_base", 500000.0);
+        h.qk_scale = 3.87f;
+        h.output_multiplier = (float)reader.get_f64("muse-glimmer.logit_scale", 0.19611613513818404);
+        h.logit_softcap = (float)reader.get_f64("muse-glimmer.final_logit_softcapping", 20.0);
+        h.bos_id = (uint32_t)reader.get_u64("tokenizer.ggml.bos_token_id", 200000);
+        h.eos_id = (uint32_t)reader.get_u64("tokenizer.ggml.eos_token_id", 200001);
+        h.eom_id = (uint32_t)reader.get_u64("tokenizer.ggml.eom_token_id", 0);
+        h.eot_id = (uint32_t)reader.get_u64("tokenizer.ggml.eot_token_id", 0);
+        h.pad_id = (uint32_t)reader.get_u64("tokenizer.ggml.padding_token_id", 0);
+    } else {
+        h.n_layer = (uint32_t)reader.get_u64("dflash.block_count", 0);
+        h.n_embd = (uint32_t)reader.get_u64("dflash.embedding_length", 0);
+        h.n_ffn = (uint32_t)reader.get_u64("dflash.feed_forward_length", 0);
+        h.n_head = (uint32_t)reader.get_u64("dflash.attention.head_count", 0);
+        h.n_head_kv = (uint32_t)reader.get_u64("dflash.attention.head_count_kv", 0);
+        h.head_dim = (uint32_t)reader.get_u64("dflash.attention.key_length", 0);
+        h.n_vocab = 0;  // derived from selector codebook rows by the aux loader
+        h.n_ctx_train = (uint32_t)reader.get_u64("dflash.context_length", 0);
+        h.n_swa = (uint32_t)reader.get_u64("dflash.attention.sliding_window", 2048);
+        h.rms_eps = (float)reader.get_f64("dflash.attention.layer_norm_rms_epsilon", 1e-5);
+        h.rope_theta = (float)reader.get_f64("dflash.rope.freq_base", 500000.0);
+    }
 
     if (h.n_layer == 0 || h.n_embd == 0 || h.n_ffn == 0 || h.n_head == 0 ||
-        h.n_head_kv == 0 || h.head_dim == 0 || h.n_vocab == 0 || h.n_swa == 0) {
+        h.n_head_kv == 0 || h.head_dim == 0 || h.n_swa == 0 || (is_main && h.n_vocab == 0)) {
         err = "GGUF is missing required muse-glimmer dimensions";
         return false;
     }
@@ -162,6 +177,16 @@ bool prepare_impl(const std::string& gguf_path, const std::string& cache_dir, st
                 err = "unexpected F32 tensor size for " + t.name;
                 return false;
             }
+        } else if (t.type == 30) {  // BF16 (raw words, used by the dflash drafter)
+            o.e.storage_type = LNF_TENSOR_BF16;
+            o.e.rows = t.n_elements;
+            o.e.cols = 1;
+            o.e.group_size = 0;
+            o.e.data_bytes = t.n_elements * 2;
+            if (o.e.data_bytes != t.byte_size) {
+                err = "unexpected BF16 tensor size for " + t.name;
+                return false;
+            }
         } else {
             err = "unsupported GGML tensor type " + std::to_string(t.type) + " for " + t.name;
             return false;
@@ -215,13 +240,13 @@ bool prepare_impl(const std::string& gguf_path, const std::string& cache_dir, st
 
         if (_fseeki64(out, (__int64)o.e.offset, SEEK_SET) != 0) return fail("failed seeking output for " + t.name);
 
-        if (o.e.storage_type == LNF_TENSOR_F32) {
+        if (o.e.storage_type != LNF_TENSOR_Q4_GROUP256) {
             uint64_t remaining = o.e.data_bytes;
             while (remaining > 0) {
                 size_t chunk = (size_t)std::min<uint64_t>(remaining, io_buf.size());
                 src.read(reinterpret_cast<char*>(io_buf.data()), (std::streamsize)chunk);
-                if (src.gcount() != (std::streamsize)chunk) return fail("short read in F32 tensor " + t.name);
-                if (std::fwrite(io_buf.data(), 1, chunk, out) != chunk) return fail("short write in F32 tensor " + t.name);
+                if (src.gcount() != (std::streamsize)chunk) return fail("short read in raw tensor " + t.name);
+                if (std::fwrite(io_buf.data(), 1, chunk, out) != chunk) return fail("short write in raw tensor " + t.name);
                 remaining -= chunk;
             }
             continue;

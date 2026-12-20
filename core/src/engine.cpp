@@ -327,6 +327,35 @@ const float* Engine::get_f32(const std::string& name, uint64_t* count_out) const
     return reinterpret_cast<const float*>(data + (e.offset - header.data_offset));
 }
 
+bool Engine::embedding_row(uint32_t token, std::vector<float>& out, std::string& err) const {
+    try {
+        const QuantTensor emb = get_quant("token_embd.weight");
+        if (token >= emb.rows || emb.cols != header.n_embd) {
+            err = "embedding token or shape mismatch";
+            return false;
+        }
+        const uint32_t n_embd = header.n_embd;
+        out.resize(n_embd);
+        const uint8_t* ec = emb.codes + (uint64_t)token * (n_embd / 2);
+        const float* es = emb.scales + (uint64_t)token * emb.groups;
+        const float* eb = emb.biases + (uint64_t)token * emb.groups;
+        for (uint32_t g = 0; g < emb.groups; ++g) {
+            const uint8_t* gc = ec + (uint64_t)g * 128;
+            for (uint32_t c = 0; c < 4; ++c) {
+                const uint8_t* pc = gc + c * 32;
+                for (uint32_t l = 0; l < 32; ++l) {
+                    out[g * 256 + c * 64 + l] = es[g] * (float)(pc[l] & 0x0fu) + eb[g];
+                    out[g * 256 + c * 64 + 32 + l] = es[g] * (float)(pc[l] >> 4) + eb[g];
+                }
+            }
+        }
+        return true;
+    } catch (const std::exception& ex) {
+        err = ex.what();
+        return false;
+    }
+}
+
 std::string Engine::info_json() const {
     char buf[1024];
     std::snprintf(
@@ -924,6 +953,29 @@ bool Session::eval_capture(const std::vector<uint32_t>& input, bool all_logits,
         total_prompt_seconds += secs;
     }
     return true;
+}
+
+bool Session::lm_head_hidden(const std::vector<float>& hidden, std::vector<float>& out, std::string& err) {
+    const auto& h = engine->header;
+    if (hidden.size() != h.n_embd) { err = "lm_head_hidden: bad hidden size"; return false; }
+    try {
+        const QuantTensor wout = engine->get_quant("output.weight");
+        if (wout.rows != h.n_vocab || wout.cols != h.n_embd) { err = "lm_head shape mismatch"; return false; }
+        std::vector<float> tmp((size_t)h.n_vocab);
+        linear_w4a8(wout, hidden.data(), tmp.data());
+        const float softcap = h.logit_softcap;
+        const float mul = h.output_multiplier;
+        if (softcap > 0.0f) {
+            for (uint32_t i = 0; i < h.n_vocab; ++i) tmp[i] = softcap * std::tanh(tmp[i] * mul / softcap);
+        } else {
+            for (uint32_t i = 0; i < h.n_vocab; ++i) tmp[i] *= mul;
+        }
+        out = std::move(tmp);
+        return true;
+    } catch (const std::exception& ex) {
+        err = ex.what();
+        return false;
+    }
 }
 
 std::string Session::stats_json() const {

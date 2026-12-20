@@ -118,6 +118,7 @@ uint64_t ggml_type_size_bytes(uint32_t type, uint64_t n_elements, bool& ok) {
     switch (type) {
         case 0: return n_elements * 4;  // F32
         case 1: return n_elements * 2;  // F16
+        case 30: return n_elements * 2; // BF16
         case 12: {                      // Q4_K
             if (n_elements % 256 != 0) { ok = false; return 0; }
             return (n_elements / 256) * 144;

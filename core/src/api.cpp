@@ -63,6 +63,28 @@ extern "C" LNR_API int lnr_engine_info(void* engine, char* buf, size_t cap) {
     }
 }
 
+extern "C" LNR_API int lnr_engine_embedding_row(void* engine, uint32_t token, float* out,
+                                               char* err, size_t err_cap) {
+    if (!engine || !out) {
+        lnr::store_error(err, err_cap, "engine and out are required");
+        return LNR_ERR_INVALID_ARGUMENT;
+    }
+    try {
+        auto* e = as_ptr<lnr::Engine>(engine);
+        std::vector<float> row;
+        std::string msg;
+        if (!e->embedding_row(token, row, msg)) {
+            lnr::store_error(err, err_cap, msg);
+            return LNR_ERR_INVALID_ARGUMENT;
+        }
+        std::memcpy(out, row.data(), row.size() * sizeof(float));
+        return LNR_OK;
+    } catch (const std::exception& ex) {
+        lnr::store_error(err, err_cap, ex.what());
+        return LNR_ERR_INTERNAL;
+    }
+}
+
 extern "C" LNR_API int lnr_session_create(void* engine, uint32_t ctx_size,
                                           void** session_out, char* err, size_t err_cap) {
     if (!engine || !session_out) {
@@ -201,6 +223,30 @@ extern "C" LNR_API int lnr_session_last_logits(void* session, float* out, uint32
     if (cap < s->last_logits_count) return LNR_ERR_INVALID_ARGUMENT;
     for (uint64_t i = 0; i < s->last_logits_count; ++i) out[i] = s->logits[(size_t)i];
     return LNR_OK;
+}
+
+extern "C" LNR_API int lnr_session_lm_head_hidden(void* session, const float* hidden,
+                                                 float* logits, char* err, size_t err_cap) {
+    if (!session || !hidden || !logits) {
+        lnr::store_error(err, err_cap, "session, hidden and logits are required");
+        return LNR_ERR_INVALID_ARGUMENT;
+    }
+    try {
+        auto* s = as_ptr<lnr::Session>(session);
+        const auto& h = s->engine->header;
+        std::vector<float> in(hidden, hidden + h.n_embd);
+        std::vector<float> out;
+        std::string msg;
+        if (!s->lm_head_hidden(in, out, msg)) {
+            lnr::store_error(err, err_cap, msg);
+            return LNR_ERR_INTERNAL;
+        }
+        std::memcpy(logits, out.data(), out.size() * sizeof(float));
+        return LNR_OK;
+    } catch (const std::exception& ex) {
+        lnr::store_error(err, err_cap, ex.what());
+        return LNR_ERR_INTERNAL;
+    }
 }
 
 extern "C" LNR_API int lnr_session_stats(void* session, char* buf, size_t cap) {

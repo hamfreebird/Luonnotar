@@ -75,6 +75,11 @@ def _load_dll() -> ctypes.CDLL:
         lib.lnr_engine_destroy.restype = None
         lib.lnr_engine_info.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
         lib.lnr_engine_info.restype = ctypes.c_int
+        lib.lnr_engine_embedding_row.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_float),
+            ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.lnr_engine_embedding_row.restype = ctypes.c_int
         lib.lnr_session_create.argtypes = [
             ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
             ctypes.c_char_p, ctypes.c_size_t,
@@ -114,6 +119,11 @@ def _load_dll() -> ctypes.CDLL:
             ctypes.POINTER(ctypes.c_uint32),
         ]
         lib.lnr_session_last_logits.restype = ctypes.c_int
+        lib.lnr_session_lm_head_hidden.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
+            ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.lnr_session_lm_head_hidden.restype = ctypes.c_int
         lib.lnr_session_stats.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
         lib.lnr_session_stats.restype = ctypes.c_int
         lib.lnr_session_save.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
@@ -200,6 +210,18 @@ class CoreEngine:
         if code != 0:
             raise CoreError("failed to query engine info")
         return json.loads(buf.value.decode("utf-8"))
+
+    def embedding_row(self, token: int) -> np.ndarray:
+        """Dequantize one raw token_embd row (used by the DFlash drafter)."""
+        info = self.info()
+        out = np.empty(int(info["n_embd"]), dtype=np.float32)
+        err = ctypes.create_string_buffer(4096)
+        code = self._lib.lnr_engine_embedding_row(
+            self._handle, int(token), out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), err, len(err)
+        )
+        if code != 0:
+            raise CoreError(_error_text(self._lib, err, code))
+        return out
 
     def session(self, ctx_size: int) -> "CoreSession":
         if self._closed:
@@ -324,6 +346,23 @@ class CoreSession:
         )
         if code != 0:
             raise CoreError("failed to copy logits from core")
+        return out
+
+    def lm_head_hidden(self, hidden: np.ndarray) -> np.ndarray:
+        """Apply only the target LM head (multiplier+softcap) to a normalized hidden row."""
+        if self.n_vocab is None:
+            raise CoreError("session was created without model dimensions")
+        h = np.ascontiguousarray(hidden, dtype=np.float32)
+        out = np.empty(int(self.n_vocab), dtype=np.float32)
+        err = ctypes.create_string_buffer(4096)
+        code = self._lib.lnr_session_lm_head_hidden(
+            self._handle,
+            h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            err, len(err),
+        )
+        if code != 0:
+            raise CoreError(_error_text(self._lib, err, code))
         return out
 
     def stats(self) -> dict[str, Any]:

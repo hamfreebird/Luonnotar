@@ -8,6 +8,7 @@ constexpr uint32_t LNF_MAGIC = 0x31464E4Cu;  // little-endian bytes "LNF1"
 constexpr uint32_t LNF_VERSION = 1;
 constexpr uint32_t LNF_TENSOR_Q4_GROUP256 = 1;
 constexpr uint32_t LNF_TENSOR_F32 = 2;
+constexpr uint32_t LNF_TENSOR_BF16 = 3;  // raw bfloat16 words (used by auxiliary models)
 constexpr char LNF_FILE_NAME[] = "weights.lnf";
 constexpr uint32_t LNF_NAME_BYTES = 64;
 constexpr uint32_t LNF_Q4_GROUP = 256;

@@ -50,6 +50,7 @@ struct Engine {
     bool load(const std::filesystem::path& path, uint32_t threads_in, std::string& err);
     QuantTensor get_quant(const std::string& name) const;
     const float* get_f32(const std::string& name, uint64_t* count_out = nullptr) const;
+    bool embedding_row(uint32_t token, std::vector<float>& out, std::string& err) const;
     std::string info_json() const;
 };
 
@@ -89,6 +90,9 @@ struct Session {
     bool eval_capture(const std::vector<uint32_t>& input, bool all_logits,
                       std::vector<float>& features, std::vector<float>* logits_all,
                       std::string& err);
+    // Apply only the target lm_head (multiplier + softcap included) to an
+    // already final-normalized hidden row; does not modify last_logits_count.
+    bool lm_head_hidden(const std::vector<float>& hidden, std::vector<float>& out, std::string& err);
     std::string stats_json() const;
 
 private:
