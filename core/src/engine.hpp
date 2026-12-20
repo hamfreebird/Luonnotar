@@ -22,6 +22,10 @@ struct QuantTensor {
 
 struct GpuBackend;
 
+// Residual block outputs tapped by the DFlash-2 drafter.
+inline constexpr uint32_t kCaptureLayerCount = 5;
+inline constexpr uint32_t kCaptureLayers[kCaptureLayerCount] = {2u, 14u, 26u, 38u, 50u};
+
 struct Engine {
     LNFHeader header{};
     std::vector<LNFTensorEntry> entries;
@@ -80,11 +84,20 @@ struct Session {
     void reset();
     bool rewind(uint32_t keep);
     bool eval(const std::vector<uint32_t>& input, std::string& err);
+    // Evaluate and also return the five tapped residual features for every token.
+    // When all_logits is true, logits_all is filled with [input.size()][n_vocab].
+    bool eval_capture(const std::vector<uint32_t>& input, bool all_logits,
+                      std::vector<float>& features, std::vector<float>* logits_all,
+                      std::string& err);
     std::string stats_json() const;
 
 private:
-    bool eval_one(uint32_t token, bool compute_logits, std::string& err);
-    bool eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& err);
+    bool eval_one(uint32_t token, bool compute_logits, std::string& err,
+                  std::vector<float>* capture = nullptr);
+    bool eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& err,
+                          std::vector<float>* features = nullptr,
+                          bool want_all_logits = false,
+                          std::vector<float>* all_logits = nullptr);
     void quantize_input(const float* x, uint32_t n);
     void linear_w4a8(const QuantTensor& w, const float* x, float* y);
     void rmsnorm(const float* x, const float* weight, uint32_t n, float eps, float* y);

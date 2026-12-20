@@ -3,6 +3,7 @@
 #include "gpu.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -102,10 +103,19 @@ inline void p_dequantize_kv_int4(const uint8_t* entry, float* dst, uint32_t head
 
 }  // namespace
 
-bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& err) {
+bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& err,
+                               std::vector<float>* features, bool want_all_logits,
+                               std::vector<float>* all_logits) {
+    const bool prof = std::getenv("LUONNOTAR_PROFILE") != nullptr;
+    const auto prof_start = std::chrono::steady_clock::now();
+    double prof_qu = 0.0, prof_gemm = 0.0, prof_attn = 0.0;
+    auto secs_since = [](std::chrono::steady_clock::time_point t) {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+    };
     Engine& e = *engine;
     const auto& h = e.header;
     if (!e.gpu || !gpu_xmx_available(e.gpu)) { err = "XMX prefill backend unavailable"; return false; }
+    if (want_all_logits && !all_logits) { err = "all_logits output buffer is missing"; return false; }
     const uint32_t Tmax = gpu_xmx_max_tokens(e.gpu);
     if (Tmax < 8) { err = "invalid XMX prefill batch capacity"; return false; }
     if ((uint64_t)n_past + input.size() > ctx) { err = "context is full"; return false; }
@@ -140,6 +150,7 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
     }
 
     auto quantize_upload = [&](const std::vector<float>& src, uint32_t Treal, uint32_t Tpad, uint32_t cols) {
+        const auto qstart = std::chrono::steady_clock::now();
         const uint32_t groups = cols / 256;
         for (uint32_t t = 0; t < Treal; ++t) {
             quantize_input(src.data() + (size_t)t * cols, cols);
@@ -153,6 +164,7 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
             bxscale[t] = 0.0f;
         }
         gpu_xmx_upload(e.gpu, bqx.data(), bxsum.data(), bxscale.data(), Tpad, Treal, cols);
+        if (prof) prof_qu += secs_since(qstart);
     };
     auto getq = [&](const char* suffix, uint32_t il) -> QuantTensor {
         char name[96];
@@ -165,6 +177,11 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
         const uint32_t Treal = std::min<uint32_t>(Tmax, (uint32_t)input.size() - offset);
         const uint32_t Tpad = (Treal + 31) / 32 * 32;
         const uint32_t base = n_past;
+        auto gemm_prof = [&](const QuantTensor& w, float* y) {
+            const auto gstart = std::chrono::steady_clock::now();
+            gpu_xmx_gemm(e.gpu, w, Tpad, Treal, y);
+            if (prof) prof_gemm += secs_since(gstart);
+        };
 
         // Embedding lookup for the chunk + the initial weightless RMSNorm.
         try {
@@ -208,11 +225,12 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                 for (uint32_t t = 0; t < Treal; ++t)
                     rmsnorm(hid.data() + (size_t)t * n_embd, attn_norm_w, n_embd, h.rms_eps, hnorm.data() + (size_t)t * n_embd);
                 quantize_upload(hnorm, Treal, Tpad, n_embd);
-                gpu_xmx_gemm(e.gpu, wq, Tpad, Treal, hq.data());
-                gpu_xmx_gemm(e.gpu, wk, Tpad, Treal, hk.data());
-                gpu_xmx_gemm(e.gpu, wv, Tpad, Treal, hv.data());
-                gpu_xmx_gemm(e.gpu, wg, Tpad, Treal, hgate.data());
+                gemm_prof(wq, hq.data());
+                gemm_prof(wk, hk.data());
+                gemm_prof(wv, hv.data());
+                gemm_prof(wg, hgate.data());
 
+                const auto attn_start = std::chrono::steady_clock::now();
                 for (uint32_t t = 0; t < Treal; ++t) {
                     const uint32_t pos = base + t;
                     for (uint32_t i = 0; i < head_dim / 2; ++i) {
@@ -309,9 +327,10 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                         for (uint32_t d = 0; d < head_dim; ++d) arow[d] *= inv_l;
                     }
                 }
+                if (prof) prof_attn += secs_since(attn_start);
                 for (size_t i = 0; i < (size_t)Treal * nd; ++i) hattn[i] *= p_sigmoid(hgate[i]);
                 quantize_upload(hattn, Treal, Tpad, nd);
-                gpu_xmx_gemm(e.gpu, wo, Tpad, Treal, htmp.data());
+                gemm_prof(wo, htmp.data());
                 for (uint32_t t = 0; t < Treal; ++t) {
                     rmsnorm(htmp.data() + (size_t)t * n_embd, nullptr, n_embd, h.post_eps, hnorm.data());
                     for (uint32_t i = 0; i < n_embd; ++i) hid[(size_t)t * n_embd + i] += hnorm[i] * post_attn_w[i];
@@ -319,14 +338,23 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                 for (uint32_t t = 0; t < Treal; ++t)
                     rmsnorm(hid.data() + (size_t)t * n_embd, ffn_norm_w, n_embd, h.rms_eps, hnorm.data() + (size_t)t * n_embd);
                 quantize_upload(hnorm, Treal, Tpad, n_embd);
-                gpu_xmx_gemm(e.gpu, wfg, Tpad, Treal, hfg.data());
-                gpu_xmx_gemm(e.gpu, wfu, Tpad, Treal, hfu.data());
+                gemm_prof(wfg, hfg.data());
+                gemm_prof(wfu, hfu.data());
                 for (size_t i = 0; i < (size_t)Treal * n_ffn; ++i) hfa[i] = p_silu(hfg[i]) * hfu[i];
                 quantize_upload(hfa, Treal, Tpad, n_ffn);
-                gpu_xmx_gemm(e.gpu, wfd, Tpad, Treal, htmp.data());
+                gemm_prof(wfd, htmp.data());
                 for (uint32_t t = 0; t < Treal; ++t) {
                     rmsnorm(htmp.data() + (size_t)t * n_embd, nullptr, n_embd, h.post_eps, hnorm.data());
                     for (uint32_t i = 0; i < n_embd; ++i) hid[(size_t)t * n_embd + i] += hnorm[i] * post_ffw_w[i];
+                }
+                if (features) {
+                    for (uint32_t c = 0; c < kCaptureLayerCount; ++c) {
+                        if (il != kCaptureLayers[c]) continue;
+                        for (uint32_t t = 0; t < Treal; ++t) {
+                            std::memcpy(features->data() + ((size_t)(offset + t) * kCaptureLayerCount + c) * n_embd,
+                                        hid.data() + (size_t)t * n_embd, (size_t)n_embd * sizeof(float));
+                        }
+                    }
                 }
             } catch (const std::exception& ex) {
                 err = std::string("XMX prefill layer ") + std::to_string(il) + ": " + ex.what();
@@ -338,19 +366,26 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
         n_past += Treal;
         tokens.insert(tokens.end(), input.begin() + offset, input.begin() + offset + Treal);
 
-        // Final norm + lm_head only for the final token of the final chunk.
-        if (offset + Treal == input.size()) {
+        // Final norm + lm_head: last token by default, or every token for verification.
+        if (want_all_logits || offset + Treal == input.size()) {
             try {
                 const float* out_norm_w = e.get_f32("output_norm.weight");
-                rmsnorm(hid.data() + (size_t)(Treal - 1) * n_embd, out_norm_w, n_embd, h.rms_eps, hnorm.data());
                 const QuantTensor wout = e.get_quant("output.weight");
-                linear_w4a8(wout, hnorm.data(), logits.data());
                 const float softcap = h.logit_softcap;
                 const float mul = h.output_multiplier;
-                if (softcap > 0.0f) {
-                    for (uint32_t i = 0; i < h.n_vocab; ++i) logits[i] = softcap * std::tanh(logits[i] * mul / softcap);
-                } else {
-                    for (uint32_t i = 0; i < h.n_vocab; ++i) logits[i] *= mul;
+                const uint32_t first_t = want_all_logits ? 0u : Treal - 1;
+                for (uint32_t t = first_t; t < Treal; ++t) {
+                    rmsnorm(hid.data() + (size_t)t * n_embd, out_norm_w, n_embd, h.rms_eps, hnorm.data());
+                    linear_w4a8(wout, hnorm.data(), logits.data());
+                    if (softcap > 0.0f) {
+                        for (uint32_t i = 0; i < h.n_vocab; ++i) logits[i] = softcap * std::tanh(logits[i] * mul / softcap);
+                    } else {
+                        for (uint32_t i = 0; i < h.n_vocab; ++i) logits[i] *= mul;
+                    }
+                    if (want_all_logits) {
+                        std::memcpy(all_logits->data() + (size_t)(offset + t) * h.n_vocab, logits.data(),
+                                    (size_t)h.n_vocab * sizeof(float));
+                    }
                 }
                 last_logits_count = h.n_vocab;
             } catch (const std::exception& ex) {
@@ -359,6 +394,11 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
             }
         }
         offset += Treal;
+    }
+    if (prof) {
+        std::fprintf(stderr, "[xmx-profile] tokens=%zu total=%.3fs gemm=%.3fs quant+upload=%.3fs attn=%.3fs other=%.3fs\n",
+                     input.size(), secs_since(prof_start), prof_gemm, prof_qu, prof_attn,
+                     secs_since(prof_start) - prof_gemm - prof_qu - prof_attn);
     }
     return true;
 }

@@ -6,6 +6,7 @@
 #include <sycl/ext/oneapi/matrix/matrix.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
@@ -449,6 +450,8 @@ void gpu_xmx_gemm(GpuBackend* gpu, const QuantTensor& w, uint32_t tpad, uint32_t
     const uint32_t K = w.cols;
     const uint32_t N = (uint32_t)w.rows;
     const uint32_t GROUPS = w.groups;
+    const bool gemm_prof = std::getenv("LUONNOTAR_PROFILE_GEMM") != nullptr;
+    const auto gemm_start = std::chrono::steady_clock::now();
     auto& q = *gpu->queue;
     const GpuSlice& s = gpu->slices[w.index];
     const uint8_t* d_codes = nullptr;
@@ -485,7 +488,7 @@ void gpu_xmx_gemm(GpuBackend* gpu, const QuantTensor& w, uint32_t tpad, uint32_t
     const float* d_xscale = gpu->xmx_scale;
     float* d_y = gpu->xmx_y;
     q.submit([&](sycl::handler& h) {
-        sycl::local_accessor<int8_t, 1> sbuf(sycl::range<1>(kMaxSGSlots * 256), h);
+        sycl::local_accessor<int8_t, 1> sbuf(sycl::range<1>(kMaxSGSlots * 512), h);
         sycl::local_accessor<int32_t, 1> cbuf(sycl::range<1>(kMaxSGSlots * 256), h);
         sycl::local_accessor<float, 1> abuf(sycl::range<1>(kMaxSGSlots * 256), h);
         h.parallel_for<XmxW4A8GemmKernel>(
@@ -494,14 +497,17 @@ void gpu_xmx_gemm(GpuBackend* gpu, const QuantTensor& w, uint32_t tpad, uint32_t
                 auto sg = it.get_sub_group();
                 const int sg_size = (int)sg.get_local_range().size();
                 const int lane = (int)sg.get_local_linear_id();
-                const int groups_per_wg = kWorkgroup / sg_size;
-                const int sg_in_wg = (int)(it.get_local_linear_id() / sg_size);
-                if (sg_size < 8 || groups_per_wg > kMaxSGSlots) return;
+                // joint_matrix int8 8x8x32 compiles to an 8-lane sub-group on this Arc target.
+                // Work with a compile-time width for the unpacking/index loops.
+                if (sg_size != 8) return;
+                constexpr int kSg = 8;
+                const int groups_per_wg = kWorkgroup / kSg;
+                const int sg_in_wg = (int)(it.get_local_linear_id() / kSg);
+                if (groups_per_wg > kMaxSGSlots) return;
                 const int total_sg = (int)blocks * groups_per_wg;
                 const int slot = sg_in_wg;
-                auto bptr = sbuf.get_multi_ptr<sycl::access::decorated::no>() + slot * 256;
+                auto bptr = sbuf.get_multi_ptr<sycl::access::decorated::no>() + slot * 512;
                 auto pC_local = cbuf.get_multi_ptr<sycl::access::decorated::no>() + slot * 256;
-                auto pB_local = sbuf.get_multi_ptr<sycl::access::decorated::no>() + slot * 256;
                 joint_matrix<sycl::sub_group, int8_t, use::a, 8, 32, layout::row_major> sub_a[kMSub];
                 joint_matrix<sycl::sub_group, int8_t, use::b, 32, 8, layout::col_major> sub_b;
                 joint_matrix<sycl::sub_group, int32_t, use::accumulator, 8, 8> sub_c[kMSub];
@@ -511,19 +517,21 @@ void gpu_xmx_gemm(GpuBackend* gpu, const QuantTensor& w, uint32_t tpad, uint32_t
                     const int m0 = jm * 8 * kMSub;
                     const int n0 = jn * 8;
                     if (m0 >= (int)treal || n0 >= (int)N) continue;
-                    for (int idx = lane; idx < 256; idx += sg_size) abuf[slot * 256 + idx] = 0.0f;
+                    for (int idx = lane; idx < 256; idx += kSg) abuf[slot * 256 + idx] = 0.0f;
                     sycl::group_barrier(sg);
                     for (uint32_t g = 0; g < GROUPS; ++g) {
                         for (int s = 0; s < kMSub; ++s) joint_matrix_fill(sg, sub_c[s], 0);
                         for (int kt = 0; kt < 8; ++kt) {
-                            for (int idx = lane; idx < 256; idx += sg_size) {
-                                const int nl = idx >> 5;
-                                const int kl = idx & 31;
-                                const uint8_t byte = d_codes[(size_t)(n0 + nl) * (K / 2) + (size_t)g * 128 + (kt >> 1) * 32 + kl];
-                                bptr[idx] = (int8_t)((kt & 1) ? (byte >> 4) : (byte & 15));
+                            {
+                                // Lane == output row inside the 8-row B tile: one contiguous
+                                // 32-byte code run per lane, unpacked into the local tile.
+                                const uint8_t* src = d_codes + (size_t)(n0 + lane) * (K / 2) + (size_t)g * 128 + (kt >> 1) * 32;
+                                const int shift = (kt & 1) ? 4 : 0;
+                                for (int i = 0; i < 32; ++i)
+                                    bptr[(kt & 1) * 256 + lane * 32 + i] = (int8_t)((src[i] >> shift) & 0x0f);
                             }
                             sycl::group_barrier(sg);
-                            joint_matrix_load(sg, sub_b, pB_local, 32);
+                            joint_matrix_load(sg, sub_b, bptr + (kt & 1) * 256, 32);
                             for (int s = 0; s < kMSub; ++s) {
                                 auto pA = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
                                     d_qx + (size_t)(m0 + s * 8) * K + (size_t)g * 256 + kt * 32);
@@ -531,12 +539,11 @@ void gpu_xmx_gemm(GpuBackend* gpu, const QuantTensor& w, uint32_t tpad, uint32_t
                             }
                             for (int s = 0; s < kMSub; ++s)
                                 joint_matrix_mad(sg, sub_c[s], sub_a[s], sub_b, sub_c[s]);
-                            sycl::group_barrier(sg);
                         }
                         for (int s = 0; s < kMSub; ++s)
                             joint_matrix_store(sg, sub_c[s], pC_local + s * 64, 8, layout::row_major);
                         sycl::group_barrier(sg);
-                        for (int idx = lane; idx < 256; idx += sg_size) {
+                        for (int idx = lane; idx < 256; idx += kSg) {
                             const int st = idx >> 6;
                             const int rem = idx & 63;
                             const int tl = rem >> 3;
@@ -551,7 +558,7 @@ void gpu_xmx_gemm(GpuBackend* gpu, const QuantTensor& w, uint32_t tpad, uint32_t
                         }
                         sycl::group_barrier(sg);
                     }
-                    for (int idx = lane; idx < 256; idx += sg_size) {
+                    for (int idx = lane; idx < 256; idx += kSg) {
                         const int st = idx >> 6;
                         const int rem = idx & 63;
                         const int tl = rem >> 3;
@@ -565,6 +572,11 @@ void gpu_xmx_gemm(GpuBackend* gpu, const QuantTensor& w, uint32_t tpad, uint32_t
     });
     q.memcpy(y_host, d_y, (size_t)treal * N * sizeof(float));
     q.wait();
+    if (gemm_prof) {
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - gemm_start).count();
+        std::fprintf(stderr, "[xmx-gemm] T=%u N=%u K=%u resident=%d gemm=%.6fs\n",
+                     treal, N, K, (int)(s.rows == w.rows), secs);
+    }
 }
 
 }  // namespace lnr

@@ -98,6 +98,17 @@ def _load_dll() -> ctypes.CDLL:
             ctypes.c_char_p, ctypes.c_size_t,
         ]
         lib.lnr_session_eval.restype = ctypes.c_int
+        lib.lnr_session_eval_capture.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_float), ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.lnr_session_eval_capture.restype = ctypes.c_int
+        lib.lnr_session_eval_all.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
+            ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.lnr_session_eval_all.restype = ctypes.c_int
         lib.lnr_session_last_logits.argtypes = [
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_uint32,
             ctypes.POINTER(ctypes.c_uint32),
@@ -199,7 +210,8 @@ class CoreEngine:
         code = lib.lnr_session_create(self._handle, int(ctx_size), ctypes.byref(handle), err, len(err))
         if code != 0:
             raise CoreError(_error_text(lib, err, code))
-        return CoreSession(handle, lib)
+        info = self.info()
+        return CoreSession(handle, lib, n_embd=int(info["n_embd"]), n_vocab=int(info["n_vocab"]))
 
     def close(self) -> None:
         if not self._closed:
@@ -214,9 +226,12 @@ class CoreEngine:
 
 
 class CoreSession:
-    def __init__(self, handle: ctypes.c_void_p, lib: ctypes.CDLL):
+    def __init__(self, handle: ctypes.c_void_p, lib: ctypes.CDLL,
+                 n_embd: int | None = None, n_vocab: int | None = None):
         self._handle = handle
         self._lib = lib
+        self.n_embd = n_embd
+        self.n_vocab = n_vocab
         self._closed = False
 
     @property
@@ -256,6 +271,43 @@ class CoreSession:
         code = self._lib.lnr_session_eval(self._handle, arr, len(tokens), err, len(err))
         if code != 0:
             raise CoreError(_error_text(self._lib, err, code))
+
+    def eval_capture(self, tokens: list[int] | tuple[int, ...]) -> np.ndarray:
+        """Evaluate tokens and return the five DFlash target residual taps per token."""
+        if not tokens:
+            raise CoreError("eval_capture requires at least one token")
+        if self.n_embd is None:
+            raise CoreError("session was created without model dimensions")
+        arr = (ctypes.c_uint32 * len(tokens))(*[int(t) for t in tokens])
+        feats = np.empty((len(tokens), 5, int(self.n_embd)), dtype=np.float32)
+        err = ctypes.create_string_buffer(4096)
+        code = self._lib.lnr_session_eval_capture(
+            self._handle, arr, len(tokens),
+            feats.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), err, len(err),
+        )
+        if code != 0:
+            raise CoreError(_error_text(self._lib, err, code))
+        return feats
+
+    def eval_all(self, tokens: list[int] | tuple[int, ...], return_features: bool = True):
+        """Evaluate a block and return (logits [T,vocab], features [T,5,n_embd] or None)."""
+        if not tokens:
+            raise CoreError("eval_all requires at least one token")
+        if self.n_embd is None or self.n_vocab is None:
+            raise CoreError("session was created without model dimensions")
+        arr = (ctypes.c_uint32 * len(tokens))(*[int(t) for t in tokens])
+        logits = np.empty((len(tokens), int(self.n_vocab)), dtype=np.float32)
+        feats = np.empty((len(tokens), 5, int(self.n_embd)), dtype=np.float32) if return_features else None
+        err = ctypes.create_string_buffer(4096)
+        code = self._lib.lnr_session_eval_all(
+            self._handle, arr, len(tokens),
+            logits.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            feats.ctypes.data_as(ctypes.POINTER(ctypes.c_float)) if feats is not None else None,
+            err, len(err),
+        )
+        if code != 0:
+            raise CoreError(_error_text(self._lib, err, code))
+        return logits, feats
 
     def last_logits(self) -> np.ndarray:
         lib = self._lib

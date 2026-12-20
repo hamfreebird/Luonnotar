@@ -560,7 +560,8 @@ void Session::apply_rope(float* x, uint32_t n_heads, uint32_t head_dim) {
     }
 }
 
-bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err) {
+bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err,
+                       std::vector<float>* capture) {
     Engine& e = *engine;
     const auto& h = e.header;
     if (token >= h.n_vocab) { err = "token id out of vocabulary"; return false; }
@@ -757,6 +758,14 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err) {
             linear_w4a8(wfd, ffn_act.data(), ffn_down.data());
             rmsnorm(ffn_down.data(), nullptr, n_embd, h.post_eps, norm.data());
             for (uint32_t i = 0; i < n_embd; ++i) hidden[i] = hidden[i] + norm[i] * post_ffw_w[i];
+            if (capture) {
+                for (uint32_t c = 0; c < kCaptureLayerCount; ++c) {
+                    if (il == kCaptureLayers[c]) {
+                        std::memcpy(capture->data() + (size_t)c * n_embd, hidden.data(),
+                                    (size_t)n_embd * sizeof(float));
+                    }
+                }
+            }
         }
 
         if (compute_logits) {
@@ -831,6 +840,77 @@ bool Session::eval(const std::vector<uint32_t>& input, std::string& err) {
         for (size_t i = 0; i < input.size(); ++i) {
             const bool last = (i + 1 == input.size());
             if (!eval_one(input[i], last, err)) return false;
+        }
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double secs = std::chrono::duration<double>(t1 - t0).count();
+    last_eval_seconds = secs;
+    if (input.size() == 1) {
+        ++total_decode_tokens;
+        total_decode_seconds += secs;
+    } else {
+        total_prompt_tokens += input.size();
+        total_prompt_seconds += secs;
+    }
+    return true;
+}
+
+bool Session::eval_capture(const std::vector<uint32_t>& input, bool all_logits,
+                           std::vector<float>& features, std::vector<float>* logits_all,
+                           std::string& err) {
+    if (!engine) { err = "session has no engine"; return false; }
+    if (input.empty()) { err = "eval called with zero tokens"; return false; }
+    if (all_logits && !logits_all) { err = "logits_all buffer is required"; return false; }
+    const auto& h = engine->header;
+    if ((uint64_t)n_past + input.size() > ctx) {
+        err = "context is full (n_past=" + std::to_string(n_past) + ", add=" + std::to_string(input.size()) +
+              ", ctx=" + std::to_string(ctx) + ")";
+        return false;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    features.assign((size_t)input.size() * kCaptureLayerCount * h.n_embd, 0.0f);
+    if (all_logits) logits_all->assign((size_t)input.size() * h.n_vocab, 0.0f);
+    bool used_xmx = false;
+    if (input.size() > 1 && engine->gpu && gpu_xmx_available(engine->gpu)) {
+        const char* env_xmx = std::getenv("LUONNOTAR_XMX_PREFILL");
+        const bool xmx_enabled = !env_xmx || std::atoi(env_xmx) != 0;
+        if (xmx_enabled) {
+            const uint32_t old_n = n_past;
+            const size_t old_tokens = tokens.size();
+            const uint64_t old_logits = last_logits_count;
+            std::string xerr;
+            bool ok = false;
+            std::string exmsg;
+            try {
+                ok = eval_prefill_xmx(input, xerr, &features, all_logits,
+                                      all_logits ? logits_all : nullptr);
+            } catch (const std::exception& ex) {
+                exmsg = ex.what();
+            }
+            if (ok) {
+                used_xmx = true;
+            } else {
+                if (std::getenv("LUONNOTAR_DEBUG")) {
+                    std::fprintf(stderr, "[xmx] captured prefill failed (%s); falling back to sequential path\n",
+                                 (!xerr.empty() ? xerr : exmsg).c_str());
+                }
+                n_past = old_n;
+                tokens.resize(old_tokens);
+                last_logits_count = old_logits;
+            }
+        }
+    }
+    if (!used_xmx) {
+        std::vector<float> cap((size_t)kCaptureLayerCount * h.n_embd);
+        for (size_t i = 0; i < input.size(); ++i) {
+            const bool last = (i + 1 == input.size());
+            if (!eval_one(input[i], all_logits || last, err, &cap)) return false;
+            std::memcpy(features.data() + i * kCaptureLayerCount * h.n_embd, cap.data(),
+                        (size_t)kCaptureLayerCount * h.n_embd * sizeof(float));
+            if (all_logits) {
+                std::memcpy(logits_all->data() + i * h.n_vocab, logits.data(),
+                            (size_t)h.n_vocab * sizeof(float));
+            }
         }
     }
     const auto t1 = std::chrono::steady_clock::now();

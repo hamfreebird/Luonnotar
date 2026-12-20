@@ -61,6 +61,17 @@ LNR_API int lnr_session_last_logits(void* session, float* out, uint32_t cap,
                                     uint32_t* count_out);
 LNR_API int lnr_session_stats(void* session, char* buf, size_t cap);
 
+/* DFlash support: evaluate tokens and return five residual features per token.
+ * features has count * 5 * n_embd floats. Only the last token's logits are
+ * retained by last_logits. */
+LNR_API int lnr_session_eval_capture(void* session, const uint32_t* tokens, uint32_t count,
+                                     float* features, char* err, size_t err_cap);
+/* Evaluate a verification block, returning logits for every input token
+ * ([count][n_vocab]) and optionally features ([count][5][n_embd]). All tokens
+ * are committed; callers may rewind to retain only an accepted prefix. */
+LNR_API int lnr_session_eval_all(void* session, const uint32_t* tokens, uint32_t count,
+                                 float* logits, float* features, char* err, size_t err_cap);
+
 /* Compact session snapshot: token history + the active KV cache state. The
  * snapshot is tied to the session's context size and architecture. */
 LNR_API int lnr_session_save(void* session, const char* path, char* err, size_t err_cap);
