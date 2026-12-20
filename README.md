@@ -49,7 +49,28 @@
   续写 top-1 为 ` Berlin`，后续 ` The`；完整 128K 全量 prefill 未运行。
 - XMX prefill 尚未融合进 GPU attention/全部逐元素算子，也还没有双缓冲/PCIe 与计算重叠；
   GPU 驻留 decode 仍只是整层/整矩阵的阶段性合作策略，CPU 与 GPU 的 GEMV 并发收益有限。
-- OpenAI 的错误/用量细节只实现了最小集；多请求并发、视觉、DFlash 不做。
+- OpenAI 的错误/用量细节只实现了最小集；多请求并发、视频/音频模态不做。
+
+### 辅助模型集成进展（第二轮）
+
+视觉投影器与 DFlash-2 权重已经下载校验，参考实现位于 `experiments/`：
+
+- **视觉**：`luonnotar/muse_vision_ref.py` 实现静态图像的 50 层视觉塔、
+  2D 位置插值、dim-major 合并、projector 与最终无权重 RMSNorm；
+  每张图在 prompt 中从 `[200080] + N×[200092] + [200081]` 展开，N 个 image token
+  的文本 embedding 由 `eval_mixed` 注入。CLI `run --image a.png --prompt ...`
+  和 OpenAI `image_url` data URL 已接通（单图/多图）；仅静态图像，视频不做。
+  参考实现一次小图视觉编码约 7–23 s，尚未 GPU 优化，也未与 HF 做最终 logits 对拍。
+- **DFlash-2**：`luonnotar/dflash_ref.py` 为 NumPy 参考实现；
+  `--dflash --draft-tokens N` 启用运行时投机解码，默认 K=15，贪心与正温度 coupled
+  采样分支均已跑通。实测 K=2 贪心输出与普通生成一致；K=15 小样本 raw unary 平均接受
+  4.25/15 drafts（并非官方统计）。当前仅作正确性/接入参考：权重热缓存约 1.2 s/轮，
+  目标 16-token 验证约 3.2–3.6 s/轮，远慢于普通 decode，因此**暂未默认开启**；
+  需要迁移到 C++/SYCL 并优化目标批量验证后才会成为默认路径。
+- 需要 `Pillow` 与 `scipy`（`pip install -e ".[vision]"`）；不启用图像功能时仍不需要它们。
+- **20 tok/s 目标尚未达到**：当前短上下文无 draft decode 约 2.99 tok/s，参考 DFlash
+  路径约 1 tok/s。后续首要工作是 XMX 权重预取/流水、批量目标验证加速、C++/GPU DFlash
+  前向与 ≤32K GPU attention；在实测达标前不得宣称达到 20 tok/s。
 
 ### 数值说明
 

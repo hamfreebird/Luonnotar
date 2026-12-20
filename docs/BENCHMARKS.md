@@ -92,3 +92,24 @@ python -m luonnotar chat --gpu-budget-mb 3072 --context 131072 --session .\chat-
 # 单元测试
 python -m pytest tests -q
 ```
+
+## 辅助模型集成进展（第二轮，尚未达到 20 tok/s）
+
+已下载并校验：`mmproj-7b7ccaf0d057.gguf`（1,664,293,760 B，SHA-256
+`7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827`）与
+`dflash-f60ab6dee108.gguf`（1,883,980,192 B，SHA-256
+`f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2`）。
+DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1。
+
+- **视觉参考**：`experiments/muse_vision_ref.py` 对 56×56 图像（4 tokens）的完整 50 层
+  forward + projector 约 7–12 s；56×952（68 tokens）约 20.1 s。通过
+  `experiments/test_muse_vision_ref.py`（默认 10 passed, 1 skipped；全量 11 passed）。
+  CLI `run --image` 和 OpenAI data URL 图像请求已接通；CLI 实跑红色 56×56 图得到
+  “Image is red square. Dominant color red.”；视觉编码 7.25 s、170-token 混合 prompt
+  prefill 9.11 s。视觉参考是 CPU NumPy，未 GPU 化，未与 HF 全精度 logits 对拍。
+- **DFlash-2 参考**：`experiments/dflash_ref.py`；真实目标 `eval_capture`/`eval_all`
+  接口实测有效。K=2、8 个生成 token 的贪心输出与普通生成完全一致。
+  K=15 的 4 轮小样本接受率：raw unary **4.25/15**、scaled 3.75、final 2.0、softcap 0.25。
+  参考 draft 热缓存约 1.2 s/轮；目标 16-token `eval_all` 3.19 s（gemm 2.73 s、量化上传
+  0.27 s、attention 0.05 s、其余 0.14 s）。参考路径有效约 1 tok/s，**20 tok/s 未达到**。
+- 详细验证记录：`experiments/dflash-target-probe.md`、`experiments/vision-ref-notes.md`。

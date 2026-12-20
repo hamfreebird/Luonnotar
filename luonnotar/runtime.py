@@ -30,6 +30,11 @@ class RuntimeOptions:
     cpu_only: bool = False
     gpu_budget_mb: int | None = None
     gpu_policy: str | None = None
+    mmproj_path: str | None = None
+    max_image_tokens: int = 4096
+    dflash_path: str | None = None
+    use_dflash: bool = False
+    dflash_draft_tokens: int = 15
 
 
 class LuonnotarRuntime:
@@ -57,8 +62,13 @@ class LuonnotarRuntime:
             raise ValueError("context_size must be at least 2")
         self.session = self.engine.session(self.context_size)
         self._lock = threading.Lock()
+        self._vision = None
+        self._dflash = None
 
     def close(self) -> None:
+        if getattr(self, "_vision", None) is not None:
+            self._vision.close()
+            self._vision = None
         if getattr(self, "session", None) is not None:
             self.session.close()
             self.session = None
@@ -91,6 +101,70 @@ class LuonnotarRuntime:
         rendered = self.render_chat(messages, **kwargs)
         return self.tokenizer.encode(rendered, add_bos=False)
 
+    def _get_vision(self):
+        if self._vision is not None:
+            return self._vision
+        from .vision import find_mmproj_path
+
+        path = Path(self.options.mmproj_path).expanduser() if self.options.mmproj_path else find_mmproj_path(self.gguf_path)
+        if path is None or not path.is_file():
+            raise RuntimeError(
+                "image input requires an mmproj GGUF; pass --mmproj or set LUONNOTAR_MMPROJ "
+                "(place mmproj-*.gguf next to the main GGUF)"
+            )
+        from .muse_vision_ref import MuseVisionReference
+
+        self._vision = MuseVisionReference(path)
+        return self._vision
+
+    def _get_dflash(self):
+        if self._dflash is not None:
+            return self._dflash
+        from .dflash_runtime import DFlashService, find_dflash_path
+
+        path = Path(self.options.dflash_path).expanduser() if self.options.dflash_path else find_dflash_path(self.gguf_path)
+        if path is None or not path.is_file():
+            raise RuntimeError(
+                "DFlash is enabled but no drafter GGUF was found; pass --dflash-path or set LUONNOTAR_DFLASH"
+            )
+        self._dflash = DFlashService(path, self.engine, self.session)
+        return self._dflash
+
+    def prepare_chat_input(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        reasoning_effort: str = "xhigh",
+        response_format: dict[str, Any] | None = None,
+        max_image_tokens: int | None = None,
+    ) -> tuple[list[int], np.ndarray | None, np.ndarray | None, list[dict[str, Any]]]:
+        """Prepare a text or static-image chat prompt.
+
+        Returns (prompt_ids, embeddings_or_None, use_embedding_or_None, layouts).
+        Text-only prompts use the ordinary encoder and return None for the mixed
+        arrays; image prompts expand <|patch|> and run the lazy vision projector.
+        """
+        from .vision import expand_image_prompt, extract_image_sources
+
+        sources = extract_image_sources(messages)
+        if not sources:
+            return self.encode_chat(
+                messages, tools=tools, reasoning_effort=reasoning_effort, response_format=response_format
+            ), None, None, []
+        rendered = self.render_chat(
+            messages, tools=tools, reasoning_effort=reasoning_effort, response_format=response_format
+        )
+        base_ids = self.tokenizer.encode(rendered, add_bos=False)
+        limit = int(max_image_tokens if max_image_tokens is not None else self.options.max_image_tokens)
+        return expand_image_prompt(
+            base_ids,
+            sources,
+            self._get_vision(),
+            int(self.engine_info["n_embd"]),
+            max_image_tokens=limit,
+        )
+
     def _sync_prefix(self, prompt_ids: list[int]) -> tuple[int, float]:
         """Find the longest reusable KV prefix and evaluate only the suffix.
 
@@ -121,6 +195,8 @@ class LuonnotarRuntime:
         stop: list[str] | None = None,
         tool_mode: bool = False,
         raw: bool = False,
+        mixed_embeddings: np.ndarray | None = None,
+        use_embedding: np.ndarray | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Yield reasoning/content/tool_call delta events followed by one done event.
 
@@ -138,8 +214,22 @@ class LuonnotarRuntime:
                 f"prompt needs {len(prompt_ids)} tokens and context is {self.context_size}"
             )
         max_new = min(params.max_tokens, self.context_size - len(prompt_ids))
+        if self.options.use_dflash and mixed_embeddings is None and max_new > 0:
+            yield from self._generate_spec(
+                prompt_ids, params, stop=stop, tool_mode=tool_mode, raw=raw
+            )
+            return
         started = time.perf_counter()
-        reused, prefill_seconds = self._sync_prefix(prompt_ids)
+        if mixed_embeddings is not None:
+            # Multimodal prompt: rebuild the mixed sequence from scratch so that
+            # placeholder alignment cannot be polluted by a previous text KV.
+            self.session.reset()
+            t_prefill = time.perf_counter()
+            self.session.eval_mixed(prompt_ids, mixed_embeddings, use_embedding)
+            prefill_seconds = time.perf_counter() - t_prefill
+            reused = 0
+        else:
+            reused, prefill_seconds = self._sync_prefix(prompt_ids)
         rng = random.Random(int(params.seed) if params.seed is not None else 0)
         parser = RawStreamParser(self.tokenizer) if raw else ChatStreamParser(self.tokenizer)
         stop_list = [s for s in (stop or []) if s]
@@ -235,6 +325,210 @@ class LuonnotarRuntime:
         else:
             finish_reason = "stop"
         # If a stop hit on the final(max_tokens) token, completion length wins.
+        if generated >= max_new and not parser.finished and max_new > 0:
+            finish_reason = "length"
+        yield {
+            "type": "done",
+            "finish_reason": finish_reason,
+            "prompt_tokens": len(prompt_ids),
+            "completion_tokens": generated,
+            "reused_tokens": reused,
+            "prefill_seconds": prefill_seconds,
+            "decode_seconds": decode_elapsed,
+            "time_to_first_token": first_token_time,
+        }
+
+    def _generate_spec(
+        self,
+        prompt_ids: list[int],
+        params: SamplingParams,
+        *,
+        stop: list[str] | None = None,
+        tool_mode: bool = False,
+        raw: bool = False,
+    ) -> Iterator[dict[str, Any]]:
+        """DFlash reference speculative generation (greedy or coupled sampling).
+
+        Every committed token is a draw/argmax from the same target verification
+        logits. For temperature > 0 the coupled scheme keeps a draft while it
+        equals the target's own decode draw; the first difference commits that
+        target draw, so the target distribution is preserved. The reference
+        NumPy drafter is slow; this path is for correctness and future porting.
+        """
+        if not prompt_ids:
+            raise ValueError("prompt is empty")
+        if len(prompt_ids) >= self.context_size:
+            raise ValueError(f"prompt needs {len(prompt_ids)} tokens and context is {self.context_size}")
+        max_new = min(params.max_tokens, self.context_size - len(prompt_ids))
+        started = time.perf_counter()
+        service = self._get_dflash()
+        self.session.reset()
+        service.reset()
+        t_prefill = time.perf_counter()
+        feats = self.session.eval_capture(prompt_ids)
+        service.update_context(feats)
+        prefill_seconds = time.perf_counter() - t_prefill
+        reused = 0
+        rng = random.Random(int(params.seed) if params.seed is not None else 0)
+        parser = RawStreamParser(self.tokenizer) if raw else ChatStreamParser(self.tokenizer)
+        stop_list = [s for s in (stop or []) if s]
+        max_stop = max((len(s) for s in stop_list), default=0)
+        stop_pending = ""
+        stop_hit = False
+        generated = 0
+        first_token_time: float | None = None
+        decode_elapsed = 0.0
+        too_long = False
+
+        def filter_content_text(text: str) -> Iterator[dict[str, Any]]:
+            nonlocal stop_pending, stop_hit
+            if not text:
+                return
+            if not stop_list:
+                yield {"type": "content", "text": text}
+                return
+            stop_pending += text
+            while True:
+                best_pos = None
+                best_stop = None
+                for s in stop_list:
+                    p = stop_pending.find(s)
+                    if p >= 0 and (best_pos is None or p < best_pos):
+                        best_pos, best_stop = p, s
+                if best_pos is not None:
+                    if best_pos > 0:
+                        yield {"type": "content", "text": stop_pending[:best_pos]}
+                    stop_pending = ""
+                    stop_hit = True
+                    return
+                keep = max(0, len(stop_pending) - max_stop + 1)
+                if keep > 0:
+                    yield {"type": "content", "text": stop_pending[:keep]}
+                    stop_pending = stop_pending[keep:]
+                return
+
+        def emit_token(next_id: int) -> Iterator[dict[str, Any]]:
+            nonlocal generated
+            generated += 1
+            for event in parser.push(int(next_id)):
+                if event["type"] == "content":
+                    for out in filter_content_text(event["text"]):
+                        yield out
+                else:
+                    yield event
+
+        if max_new > 0:
+            anchor = int(
+                sample_token(
+                    self.session.last_logits(),
+                    temperature=params.temperature,
+                    top_k=params.top_k,
+                    top_p=params.top_p,
+                    rng=rng,
+                )
+            )
+            first_token_time = time.perf_counter() - started
+            for event in emit_token(anchor):
+                yield event
+            if stop_hit or parser.finished or generated >= max_new:
+                # Canonicalize the emitted last token as a target input, just as
+                # the ordinary generation loop does before stopping.
+                t_eval = time.perf_counter()
+                self.session.eval([anchor])
+                decode_elapsed += time.perf_counter() - t_eval
+            else:
+                while not stop_hit and not parser.finished and generated < max_new:
+                    old_n = self.session.n_past
+                    remaining = max_new - generated
+                    k = max(1, min(int(self.options.dflash_draft_tokens), remaining))
+                    t_round = time.perf_counter()
+                    drafts = service.propose(anchor, k)
+                    block = [anchor] + list(drafts)
+                    logits_all, feats_block = self.session.eval_all(block, return_features=True)
+                    outputs: list[int] = []
+                    if params.temperature <= 0:
+                        for i in range(k):
+                            target_token = int(np.argmax(logits_all[i]))
+                            if target_token == int(drafts[i]):
+                                outputs.append(target_token)
+                            else:
+                                outputs.append(target_token)
+                                break
+                        else:
+                            outputs.append(int(np.argmax(logits_all[k])))
+                    else:
+                        for i in range(k):
+                            draw = int(
+                                sample_token(
+                                    logits_all[i],
+                                    temperature=params.temperature,
+                                    top_k=params.top_k,
+                                    top_p=params.top_p,
+                                    rng=rng,
+                                )
+                            )
+                            if draw == int(drafts[i]):
+                                outputs.append(draw)
+                            else:
+                                outputs.append(draw)
+                                break
+                        else:
+                            outputs.append(
+                                int(
+                                    sample_token(
+                                        logits_all[k],
+                                        temperature=params.temperature,
+                                        top_k=params.top_k,
+                                        top_p=params.top_p,
+                                        rng=rng,
+                                    )
+                                )
+                            )
+                    published = 0
+                    round_stop = False
+                    for token in outputs:
+                        for event in emit_token(int(token)):
+                            yield event
+                        published += 1
+                        if stop_hit or parser.finished or generated >= max_new:
+                            round_stop = True
+                            break
+                    if published > 0:
+                        new_n = old_n + published
+                        if new_n < self.session.n_past:
+                            self.session.rewind(new_n)
+                        # Committed inputs are anchor + the first published-1 outputs;
+                        # the last published output becomes the next pending anchor.
+                        service.update_context(feats_block[:published])
+                        anchor = int(outputs[published - 1])
+                    decode_elapsed += time.perf_counter() - t_round
+                    if round_stop:
+                        if published > 0:
+                            t_eval = time.perf_counter()
+                            self.session.eval([anchor])
+                            decode_elapsed += time.perf_counter() - t_eval
+                        break
+                    if published == 0:
+                        break
+        if not stop_hit and not parser.finished:
+            for event in parser.finish():
+                if event["type"] == "content":
+                    for out in filter_content_text(event["text"]):
+                        yield out
+                else:
+                    yield event
+            too_long = generated >= max_new
+        if stop_pending and not stop_hit:
+            yield {"type": "content", "text": stop_pending}
+            stop_pending = ""
+        if stop_hit:
+            finish_reason = "stop"
+        elif too_long or generated >= max_new and not parser.finished:
+            finish_reason = "length"
+        elif parser.tool_calls:
+            finish_reason = "tool_calls"
+        else:
+            finish_reason = "stop"
         if generated >= max_new and not parser.finished and max_new > 0:
             finish_reason = "length"
         yield {

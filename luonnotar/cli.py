@@ -27,7 +27,10 @@ def _find_default_gguf() -> Path | None:
     here = Path(__file__).resolve()
     for base in (Path.cwd(), here.parent.parent.parent):
         try:
-            candidates = sorted(base.glob("*.gguf"))
+            candidates = [
+                p for p in sorted(base.glob("*.gguf"))
+                if "mmproj" not in p.name.lower() and "dflash" not in p.name.lower()
+            ]
         except OSError:
             candidates = []
         if len(candidates) == 1:
@@ -44,6 +47,11 @@ def _add_model_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--cpu-only", action="store_true", help="disable the SYCL GPU backend")
     p.add_argument("--gpu-budget-mb", type=int, default=None, help="VRAM budget for resident weights (default: 5600; falls back safely)")
     p.add_argument("--gpu-policy", choices=["layers", "rows"], default=None, help="GPU placement policy: whole layers/tensors (default) or row split")
+    p.add_argument("--mmproj", help="vision projector GGUF (default: auto-detect mmproj-*.gguf next to the main GGUF)")
+    p.add_argument("--image-max-tokens", type=int, default=4096, help="maximum merged visual tokens per image (default: 4096)")
+    p.add_argument("--dflash", action="store_true", help="enable experimental DFlash-2 speculative decoding")
+    p.add_argument("--dflash-path", help="DFlash drafter GGUF (default: auto-detect dflash-*.gguf next to the main GGUF)")
+    p.add_argument("--draft-tokens", type=int, default=15, help="DFlash draft proposals per round (1..15, default 15)")
 
 
 def _make_runtime(args: argparse.Namespace) -> LuonnotarRuntime:
@@ -60,6 +68,11 @@ def _make_runtime(args: argparse.Namespace) -> LuonnotarRuntime:
         cpu_only=args.cpu_only,
         gpu_budget_mb=args.gpu_budget_mb,
         gpu_policy=args.gpu_policy,
+        mmproj_path=getattr(args, "mmproj", None),
+        max_image_tokens=getattr(args, "image_max_tokens", 4096),
+        dflash_path=getattr(args, "dflash_path", None),
+        use_dflash=bool(getattr(args, "dflash", False)),
+        dflash_draft_tokens=int(getattr(args, "draft_tokens", 15)),
     ))
     print(
         f"[luonnotar] loaded in {time.perf_counter()-t0:.2f}s; "
@@ -201,6 +214,22 @@ def cmd_run(args: argparse.Namespace) -> int:
         params = _sampling_from_args(args)
         if args.raw:
             prompt_ids = runtime.tokenizer.encode(prompt, add_bos=True)
+        elif getattr(args, "image", None):
+            images = [Path(x).expanduser().resolve() for x in args.image]
+            for image in images:
+                if not image.is_file():
+                    print(f"image not found: {image}", file=sys.stderr)
+                    return 2
+            content = [{"type": "text", "text": prompt}]
+            content.extend({"type": "image", "image_path": str(image)} for image in images)
+            prompt_ids, emb, mask, layouts = runtime.prepare_chat_input(
+                [{"role": "user", "content": content}], reasoning_effort=args.reasoning_effort
+            )
+            events = runtime.generate(
+                prompt_ids, params, stop=args.stop, raw=False, mixed_embeddings=emb, use_embedding=mask
+            )
+            _consume_stream(runtime, events, args)
+            return 0
         else:
             prompt_ids = runtime.encode_chat(
                 [{"role": "user", "content": prompt}], reasoning_effort=args.reasoning_effort
@@ -413,6 +442,8 @@ def build_parser() -> argparse.ArgumentParser:
                 p.add_argument("--raw", action="store_true", help="do not apply the chat template")
         if name == "bench":
             p.set_defaults(raw=True)
+        if name == "run":
+            p.add_argument("--image", action="append", default=[], help="local image path for image QA (repeatable; chat mode)")
         if name == "chat":
             p.add_argument("--session", help="session file prefix; saves <prefix>.messages.json and <prefix>.lnrs after each turn")
         p.set_defaults(func=func)

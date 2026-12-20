@@ -19,24 +19,31 @@ class RequestError(ValueError):
     pass
 
 
-def _normalize_content_for_text_only(content: Any) -> Any:
+def _normalize_content_for_chat(content: Any) -> Any:
     if content is None:
         return None
     if isinstance(content, str):
         return content
     if isinstance(content, list):
         texts: list[str] = []
+        parts: list[dict[str, Any]] = []
+        has_media = False
         for part in content:
             if not isinstance(part, dict):
                 raise RequestError("message content list entries must be objects")
             ptype = part.get("type", "")
             if ptype in ("text", "input_text", "output_text"):
-                texts.append(str(part.get("text", "")))
-            elif ptype in ("image", "input_image", "image_url", "video", "input_video", "video_url"):
-                raise RequestError("pure-text Luonnotar build: image/video input is not supported")
+                text = str(part.get("text", ""))
+                texts.append(text)
+                parts.append({"type": "text", "text": text})
+            elif ptype in ("image", "input_image", "image_url"):
+                has_media = True
+                parts.append(dict(part))
+            elif ptype in ("video", "input_video", "video_url"):
+                raise RequestError("video input is not supported in this build; static images only")
             else:
                 raise RequestError(f"unsupported content part type: {ptype!r}")
-        return "".join(texts)
+        return parts if has_media else "".join(texts)
     raise RequestError("message content must be a string, list, or null")
 
 
@@ -53,7 +60,7 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
             raise RequestError(f"unsupported message role: {role!r}")
         m = dict(msg)
         if "content" in m:
-            m["content"] = _normalize_content_for_text_only(m.get("content"))
+            m["content"] = _normalize_content_for_chat(m.get("content"))
         if role == "assistant" and not m.get("content") and not m.get("tool_calls") and not m.get("reasoning_content"):
             m["content"] = ""
         normalized.append(m)
@@ -105,13 +112,18 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
         "reasoning_effort": reasoning_effort,
         "response_format": body.get("response_format"),
     }
-    prompt_ids = runtime.encode_chat(normalized, **render_kwargs)
+    prompt_ids, mixed_embeddings, use_embedding, image_layouts = runtime.prepare_chat_input(
+        normalized, **render_kwargs
+    )
     if len(prompt_ids) >= runtime.context_size:
         raise RequestError(
             f"prompt has {len(prompt_ids)} tokens but context size is {runtime.context_size}"
         )
     return {
         "prompt_ids": prompt_ids,
+        "mixed_embeddings": mixed_embeddings,
+        "use_embedding": use_embedding,
+        "image_layouts": image_layouts,
         "params": params,
         "stop": stop_list,
         "stream": bool(body.get("stream", False)),
@@ -213,8 +225,14 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
             created = int(time.time())
             try:
                 with state.lock:
+                    gen_kwargs = {}
+                    if request.get("mixed_embeddings") is not None:
+                        gen_kwargs = {
+                            "mixed_embeddings": request["mixed_embeddings"],
+                            "use_embedding": request["use_embedding"],
+                        }
                     events = state.runtime.generate(
-                        request["prompt_ids"], request["params"], stop=request["stop"]
+                        request["prompt_ids"], request["params"], stop=request["stop"], **gen_kwargs
                     )
                     result = state.runtime.collect_result(events)
                 msg: dict[str, Any] = {
@@ -271,8 +289,14 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(_sse_payload(chunk({"role": "assistant", "content": ""})))
                 self.wfile.flush()
                 with state.lock:
+                    gen_kwargs = {}
+                    if request.get("mixed_embeddings") is not None:
+                        gen_kwargs = {
+                            "mixed_embeddings": request["mixed_embeddings"],
+                            "use_embedding": request["use_embedding"],
+                        }
                     for event in state.runtime.generate(
-                        request["prompt_ids"], request["params"], stop=request["stop"]
+                        request["prompt_ids"], request["params"], stop=request["stop"], **gen_kwargs
                     ):
                         etype = event["type"]
                         if etype == "content" and event.get("text"):

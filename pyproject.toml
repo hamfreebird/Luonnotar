@@ -19,6 +19,10 @@ dev = [
     "pytest>=8",
     "tokenizers>=0.20",
 ]
+vision = [
+    "Pillow>=10",
+    "scipy>=1.10",
+]
 
 [project.scripts]
 luonnotar = "luonnotar.cli:main"
