@@ -35,8 +35,9 @@ XMX prefill 尚未完成**。
 
 ### 仍待完成/未支持
 
-- **64K–128K 上下文**：当前仍使用主机 FP32 KV（`--context` 默认 8192），128K 需要先实现并验证
-  局部 FP16 环形 + 全局 INT4(g32) 的混合 KV；在此之前不要把它当作 128K 可用版本。
+- **64K–128K 上下文**：混合 KV 已实现（局部 FP16 环形 + 全局 INT4(g32)，128K 分配 654,311,424 字节），
+  `--context` 默认 131072；但 128K 全量 prefill 的 GPU 加速/端到端长上下文验收仍未完成，
+  长对话实测会明显慢于短上下文，不要把它当作已完成性能优化的 128K 版本。
 - XMX int8 批量 prefill、GPU attention、GPU/PCIe/CPU 真正并发的合作式 GEMV；当前 GPU 策略是
   整层/整矩阵驻留的阶段性版本，收益仍有限。
 - 会话 KV 快照保存/恢复；OpenAI 的错误/用量细节只实现了最小集；多请求并发、视觉、DFlash 不做。
@@ -63,7 +64,7 @@ python -m luonnotar run --prompt "Reply with exactly: OK" --reasoning-effort low
 python -m luonnotar chat --gpu-budget-mb 3072
 
 # 本地 OpenAI 兼容服务（单请求串行）
-python -m luonnotar serve --host 127.0.0.1 --port 8080 --context 2048 --gpu-budget-mb 3072
+python -m luonnotar serve --host 127.0.0.1 --port 8080 --context 131072 --gpu-budget-mb 3072
 ```
 
 `--cpu-only` 可禁用 GPU；`--gpu-policy rows` 可切换为按行合作的实验策略（当前较慢）。

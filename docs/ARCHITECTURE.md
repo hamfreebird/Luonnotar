@@ -143,6 +143,12 @@ K 在 QK-norm（全局层无 RoPE）之后量化，V 在 v_proj 之后量化。�
 + 4 组×（2 B scale + 2 B offset）= 80 B；每 token 每层 2(K,V)×2 头×80=320 B；
 13×131072×320 B = 545,259,520 B（约 520 MiB）。128K 时 KV 合计约 598 MiB；随上下文线性分配/按需扩展。
 
+实现注记（S2）：`core/src/engine.cpp` 已按此布局落地。局部层 `local_kv` 为 FP16 环形数组
+（层×K/V×KV头×ring×head_dim）；全局层 `global_kv` 每个 K/V 头/位置占 80 字节
+（128 维：64 字节 codes + 4 组 fp16(scale,offset)）。ctx=131072 时实测 kv_bytes=654,311,424
+（109,051,904 局部 + 545,259,520 全局）。注意这里的 80 字节条目把 scale/offset 按组交错，
+与早期“先 scales 后 offsets”的草案不同；量化/反量化公式保持一致。
+
 注意力采用分块在线 softmax（decode：单 query 流式扫描 KV；prefill：查询块×KV 块，避免物化 T×T
 分数矩阵）。局部层利用环形窗口，全局层利用压缩 KV 分块反量化。
 

@@ -88,6 +88,99 @@ inline float half_round(float x) {
 #endif
 }
 
+inline uint16_t float_to_half_bits(float x) {
+#if defined(__F16C__) || defined(_M_AVX2)
+    return (uint16_t)_cvtss_sh(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+#else
+    uint32_t bits;
+    std::memcpy(&bits, &x, 4);
+    uint16_t sign = (uint16_t)((bits >> 16) & 0x8000u);
+    int exp = (int)((bits >> 23) & 0xffu) - 127 + 15;
+    uint32_t mant = bits & 0x7fffffu;
+    if ((bits & 0x7fffffffu) == 0) return sign;
+    if (exp <= 0) {
+        if (exp < -10) return sign;
+        mant = (mant | 0x800000u) >> (1 - exp + 13);
+        return (uint16_t)(sign | mant);
+    }
+    if (exp >= 31) return (uint16_t)(sign | 0x7c00u | (mant ? 0x0200u : 0u));
+    mant += 0xfffu + ((mant >> 13) & 1u);
+    if (mant & 0x800000u) { mant = 0; ++exp; }
+    if (exp >= 31) return (uint16_t)(sign | 0x7c00u);
+    return (uint16_t)(sign | ((uint32_t)exp << 10) | (mant >> 13));
+#endif
+}
+
+inline float half_bits_to_float(uint16_t h) {
+#if defined(__F16C__) || defined(_M_AVX2)
+    return _cvtsh_ss(h);
+#else
+    uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+    uint32_t exp = (h >> 10) & 0x1fu;
+    uint32_t mant = h & 0x3ffu;
+    uint32_t bits = 0;
+    if (exp == 0) {
+        if (mant == 0) bits = sign;
+        else {
+            int e = -14;
+            while ((mant & 0x400u) == 0) { mant <<= 1; --e; }
+            mant &= 0x3ffu;
+            bits = sign | ((uint32_t)(e + 127) << 23) | (mant << 13);
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7f800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float f;
+    std::memcpy(&f, &bits, 4);
+    return f;
+#endif
+}
+
+// Quantize one 128-dim (general: head_dim % 32 == 0) K or V vector to the
+// official asymmetric INT4 group-size-32 format used for Muse Glimmer global
+// KV layers. Entry layout: codes[head_dim/2], then one fp16 (scale, offset)
+// pair per 32-dim group; total 80 bytes for head_dim=128.
+inline void quantize_kv_int4(const float* src, uint8_t* entry, uint32_t head_dim) {
+    const uint32_t groups = head_dim / 32;
+    for (uint32_t g = 0; g < groups; ++g) {
+        const float* s = src + g * 32;
+        float lo = s[0], hi = s[0];
+        for (uint32_t i = 1; i < 32; ++i) { lo = std::min(lo, s[i]); hi = std::max(hi, s[i]); }
+        const float span = (hi - lo > 0.0f) ? (hi - lo) : std::fabs(hi);
+        const float scale = half_bits_to_float(float_to_half_bits(std::max(span / 15.0f, 5.960464477539063e-8f)));
+        const float offset = half_bits_to_float(float_to_half_bits(lo / scale));
+        uint16_t sc_bits = float_to_half_bits(scale);
+        uint16_t of_bits = float_to_half_bits(offset);
+        std::memcpy(entry + head_dim / 2 + g * 4, &sc_bits, 2);
+        std::memcpy(entry + head_dim / 2 + g * 4 + 2, &of_bits, 2);
+        for (uint32_t i = 0; i < 16; ++i) {
+            float q0 = std::nearbyintf(s[2 * i] / scale - offset);
+            float q1 = std::nearbyintf(s[2 * i + 1] / scale - offset);
+            q0 = std::max(0.0f, std::min(15.0f, q0));
+            q1 = std::max(0.0f, std::min(15.0f, q1));
+            entry[g * 16 + i] = (uint8_t)((int)q0 | ((int)q1 << 4));
+        }
+    }
+}
+
+inline void dequantize_kv_int4(const uint8_t* entry, float* dst, uint32_t head_dim) {
+    const uint32_t groups = head_dim / 32;
+    for (uint32_t g = 0; g < groups; ++g) {
+        uint16_t sc_bits, of_bits;
+        std::memcpy(&sc_bits, entry + head_dim / 2 + g * 4, 2);
+        std::memcpy(&of_bits, entry + head_dim / 2 + g * 4 + 2, 2);
+        const float scale = half_bits_to_float(sc_bits);
+        const float offset = half_bits_to_float(of_bits);
+        for (uint32_t i = 0; i < 16; ++i) {
+            const uint8_t b = entry[g * 16 + i];
+            dst[g * 32 + 2 * i] = ((float)(b & 0x0f) + offset) * scale;
+            dst[g * 32 + 2 * i + 1] = ((float)(b >> 4) + offset) * scale;
+        }
+    }
+}
+
 }  // namespace
 
 Engine::~Engine() {
@@ -250,16 +343,25 @@ bool Session::init(Engine* e, uint32_t ctx_size, std::string& err) {
     ctx = ctx_size;
     const auto& h = e->header;
     if (ctx < 2) { err = "context size must be at least 2"; return false; }
-    kv_kv_dim = (size_t)h.n_head_kv * h.head_dim;
-    const uint64_t layer_elems = (uint64_t)ctx * kv_kv_dim * 2ull;
-    if (layer_elems > std::numeric_limits<uint64_t>::max() / std::max(1u, h.n_layer) / sizeof(float)) {
-        err = "context size is too large for host KV allocation"; return false;
+    if (h.head_dim % 32 != 0 || h.head_dim > 256) {
+        err = "hybrid KV requires head_dim divisible by 32 and <= 256";
+        return false;
     }
-    kv_layer_elems = (size_t)layer_elems;
-    const uint64_t kv_elems = layer_elems * h.n_layer;
+    ring = std::min<uint32_t>(ctx, h.n_swa);
+    if (ring == 0) { err = "sliding window size must be non-zero"; return false; }
+    n_global_layers = 0;
+    for (uint32_t il = 0; il < h.n_layer; ++il) if ((il % 4u) == 3u) ++n_global_layers;
+    const uint64_t local_elems = (uint64_t)h.n_layer * 2ull * h.n_head_kv * ring * h.head_dim;
+    const uint64_t global_bytes = (uint64_t)n_global_layers * 2ull * h.n_head_kv * ctx * 80ull;
+    if (local_elems > std::numeric_limits<size_t>::max() / sizeof(uint16_t) ||
+        global_bytes > std::numeric_limits<size_t>::max()) {
+        err = "context size is too large for hybrid KV allocation";
+        return false;
+    }
     const uint32_t pair_count = h.head_dim / 2;
     try {
-        kv.resize((size_t)kv_elems);
+        local_kv.resize((size_t)local_elems);
+        global_kv.resize((size_t)global_bytes);
         hidden.resize(h.n_embd); residual.resize(h.n_embd); norm.resize(h.n_embd); tmp.resize(h.n_embd);
         q.resize(h.n_head * h.head_dim); k.resize(h.n_head_kv * h.head_dim);
         v.resize(h.n_head_kv * h.head_dim); gate.resize(h.n_head * h.head_dim);
@@ -548,11 +650,29 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err) {
                 apply_rope(k.data(), n_kv, head_dim);
             }
 
-            float* kv_layer = kv.data() + (size_t)il * kv_layer_elems;
-            float* k_cache = kv_layer;
-            float* v_cache = kv_layer + (size_t)ctx * kv_dim;
-            std::memcpy(k_cache + (size_t)pos * kv_dim, k.data(), (size_t)kv_dim * sizeof(float));
-            std::memcpy(v_cache + (size_t)pos * kv_dim, v.data(), (size_t)kv_dim * sizeof(float));
+            if (is_local) {
+                const uint32_t slot = pos % ring;
+                for (uint32_t kvh = 0; kvh < n_kv; ++kvh) {
+                    uint16_t* kp = local_kv.data() +
+                        ((((size_t)il * 2 + 0) * n_kv + kvh) * ring + slot) * head_dim;
+                    uint16_t* vp = local_kv.data() +
+                        ((((size_t)il * 2 + 1) * n_kv + kvh) * ring + slot) * head_dim;
+                    for (uint32_t d = 0; d < head_dim; ++d) {
+                        kp[d] = float_to_half_bits(k[kvh * head_dim + d]);
+                        vp[d] = float_to_half_bits(v[kvh * head_dim + d]);
+                    }
+                }
+            } else {
+                const uint32_t gidx = il / 4;
+                for (uint32_t kvh = 0; kvh < n_kv; ++kvh) {
+                    uint8_t* ke = global_kv.data() +
+                        ((((size_t)gidx * 2 + 0) * n_kv + kvh) * ctx + pos) * 80;
+                    uint8_t* ve = global_kv.data() +
+                        ((((size_t)gidx * 2 + 1) * n_kv + kvh) * ctx + pos) * 80;
+                    quantize_kv_int4(k.data() + kvh * head_dim, ke, head_dim);
+                    quantize_kv_int4(v.data() + kvh * head_dim, ve, head_dim);
+                }
+            }
 
             const uint32_t start = is_local ? window_start : 0u;
 #ifdef _OPENMP
@@ -566,21 +686,54 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err) {
                 float l = 0.0f;
                 for (uint32_t d = 0; d < head_dim; ++d) attn[qh * head_dim + d] = 0.0f;
                 float* arow = attn.data() + (uint64_t)qh * head_dim;
-                for (uint32_t j = start; j <= pos; ++j) {
-                    const float* krow = k_cache + (uint64_t)j * kv_dim + (uint64_t)kvh * head_dim;
-                    const float* vrow = v_cache + (uint64_t)j * kv_dim + (uint64_t)kvh * head_dim;
-                    float dot = 0.0f;
-                    for (uint32_t d = 0; d < head_dim; ++d) dot += qrow[d] * krow[d];
-                    const float score = dot * attn_scale;
-                    if (score > m) {
-                        const float alpha = std::exp(m - score);
-                        l = l * alpha + 1.0f;
-                        for (uint32_t d = 0; d < head_dim; ++d) arow[d] = arow[d] * alpha + vrow[d];
-                        m = score;
-                    } else {
-                        const float p = std::exp(score - m);
-                        l += p;
-                        for (uint32_t d = 0; d < head_dim; ++d) arow[d] += p * vrow[d];
+                float kbuf[256], vbuf[256];
+                if (is_local) {
+                    for (uint32_t j = start; j <= pos; ++j) {
+                        const uint32_t slot = j % ring;
+                        const uint16_t* kp = local_kv.data() +
+                            ((((size_t)il * 2 + 0) * n_kv + kvh) * ring + slot) * head_dim;
+                        const uint16_t* vp = local_kv.data() +
+                            ((((size_t)il * 2 + 1) * n_kv + kvh) * ring + slot) * head_dim;
+                        float dot = 0.0f;
+                        for (uint32_t d = 0; d < head_dim; ++d) {
+                            kbuf[d] = half_bits_to_float(kp[d]);
+                            vbuf[d] = half_bits_to_float(vp[d]);
+                            dot += qrow[d] * kbuf[d];
+                        }
+                        const float score = dot * attn_scale;
+                        if (score > m) {
+                            const float alpha = std::exp(m - score);
+                            l = l * alpha + 1.0f;
+                            for (uint32_t d = 0; d < head_dim; ++d) arow[d] = arow[d] * alpha + vbuf[d];
+                            m = score;
+                        } else {
+                            const float p = std::exp(score - m);
+                            l += p;
+                            for (uint32_t d = 0; d < head_dim; ++d) arow[d] += p * vbuf[d];
+                        }
+                    }
+                } else {
+                    const uint32_t gidx = il / 4;
+                    for (uint32_t j = start; j <= pos; ++j) {
+                        const uint8_t* ke = global_kv.data() +
+                            ((((size_t)gidx * 2 + 0) * n_kv + kvh) * ctx + j) * 80;
+                        const uint8_t* ve = global_kv.data() +
+                            ((((size_t)gidx * 2 + 1) * n_kv + kvh) * ctx + j) * 80;
+                        dequantize_kv_int4(ke, kbuf, head_dim);
+                        dequantize_kv_int4(ve, vbuf, head_dim);
+                        float dot = 0.0f;
+                        for (uint32_t d = 0; d < head_dim; ++d) dot += qrow[d] * kbuf[d];
+                        const float score = dot * attn_scale;
+                        if (score > m) {
+                            const float alpha = std::exp(m - score);
+                            l = l * alpha + 1.0f;
+                            for (uint32_t d = 0; d < head_dim; ++d) arow[d] = arow[d] * alpha + vbuf[d];
+                            m = score;
+                        } else {
+                            const float p = std::exp(score - m);
+                            l += p;
+                            for (uint32_t d = 0; d < head_dim; ++d) arow[d] += p * vbuf[d];
+                        }
                     }
                 }
                 const float inv_l = 1.0f / l;
@@ -664,10 +817,11 @@ std::string Session::stats_json() const {
     const double dtps = total_decode_seconds > 0 ? (double)total_decode_tokens / total_decode_seconds : 0.0;
     std::snprintf(
         buf, sizeof(buf),
-        "{\"n_past\":%u,\"ctx\":%u,\"prompt_tokens\":%llu,\"decode_tokens\":%llu,"
+        "{\"n_past\":%u,\"ctx\":%u,\"kv_bytes\":%llu,\"prompt_tokens\":%llu,\"decode_tokens\":%llu,"
         "\"prompt_seconds\":%.6f,\"decode_seconds\":%.6f,\"prompt_tok_s\":%.4f,"
         "\"decode_tok_s\":%.4f,\"last_eval_seconds\":%.6f}",
-        n_past, ctx, (unsigned long long)total_prompt_tokens, (unsigned long long)total_decode_tokens,
+        n_past, ctx, (unsigned long long)(local_kv.size() * sizeof(uint16_t) + global_kv.size()),
+        (unsigned long long)total_prompt_tokens, (unsigned long long)total_decode_tokens,
         total_prompt_seconds, total_decode_seconds, ptps, dtps, last_eval_seconds);
     return std::string(buf);
 }

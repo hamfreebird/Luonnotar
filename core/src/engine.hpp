@@ -54,9 +54,13 @@ struct Session {
     uint32_t ctx = 0;
     uint32_t n_past = 0;
     std::vector<uint32_t> tokens;
-    std::vector<float> kv;
-    size_t kv_kv_dim = 0;
-    size_t kv_layer_elems = 0;  // K and V together for one layer
+    // Hybrid KV cache:
+    //   local (39 layers):  FP16 ring [layer][2 K/V][n_kv][min(ctx, swa)][head_dim]
+    //   global (13 layers): INT4(g32) [global_idx][2 K/V][n_kv][ctx][80 byte entry]
+    uint32_t ring = 0;
+    uint32_t n_global_layers = 0;
+    std::vector<uint16_t> local_kv;
+    std::vector<uint8_t> global_kv;
 
     std::vector<float> hidden, residual, norm, q, k, v, gate, attn, tmp;
     std::vector<float> ffn_gate, ffn_up, ffn_act, ffn_down, logits;

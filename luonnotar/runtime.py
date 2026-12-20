@@ -24,7 +24,7 @@ from .tokenizer import MuseTokenizer
 class RuntimeOptions:
     gguf_path: str
     cache_dir: str | None = None
-    context_size: int = 8192
+    context_size: int = 131072
     threads: int = 0
     force_prepare: bool = False
     cpu_only: bool = False

@@ -38,7 +38,7 @@ def _find_default_gguf() -> Path | None:
 def _add_model_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--gguf", help="Muse Glimmer 1.5 30B INT4 Q4_K GGUF path (default: auto-detect in cwd/model dir, or LUONNOTAR_GGUF)")
     p.add_argument("--cache-dir", help="LNF1 cache directory (default: <gguf dir>/luonnotar-cache/<stem>)")
-    p.add_argument("--context", type=int, default=8192, help="context size (tokens); current host-FP32 KV default is 8192")
+    p.add_argument("--context", type=int, default=131072, help="context size (tokens), default 131072 (128K)")
     p.add_argument("--threads", type=int, default=0, help="CPU worker threads (0 = auto, max 12 on this machine)")
     p.add_argument("--force-prepare", action="store_true", help="rebuild the LNF1 cache even if it already exists")
     p.add_argument("--cpu-only", action="store_true", help="disable the SYCL GPU backend")
