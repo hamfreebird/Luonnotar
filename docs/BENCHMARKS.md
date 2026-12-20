@@ -113,3 +113,9 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   参考 draft 热缓存约 1.2 s/轮；目标 16-token `eval_all` 3.19 s（gemm 2.73 s、量化上传
   0.27 s、attention 0.05 s、其余 0.14 s）。参考路径有效约 1 tok/s，**20 tok/s 未达到**。
 - 详细验证记录：`experiments/dflash-target-probe.md`、`experiments/vision-ref-notes.md`。
+- **第二轮后续加速**：新增自研 CPU AVX-VNNI 批量 W4A8 GEMM；≤16 token 的
+  prompt capture / 目标验证块改用该路径（权重每 16 tokens 读取一次）。
+  实测 16-token `eval_all` 从 **3.19 s 降到 1.63 s**（其中 CPU 批量 GEMM 1.48 s），
+  13-token `eval_capture` 从约 4.6 s 降到 1.95 s。输出 top token 与 XMX 路径一致；
+  该路径仍是 CPU 计算，尚不能单独达到 20 tok/s。环境变量 `LUONNOTAR_NO_CPU_BATCH=1`
+  可关闭该分支。
