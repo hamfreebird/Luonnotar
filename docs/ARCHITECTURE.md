@@ -237,8 +237,8 @@ prefill 用 XMX GEMM（算力受限，流式权重复用整个查询块）。可
   写入/attention/门控/SwiGLU 仍在 CPU。GPU 与 host 的同步、双缓冲预取、GPU attention 与
   分块优化仍待完成。
 - 若 XMX 路径返回失败，`Session::eval` 会恢复逻辑状态并回退到原有顺序路径；
-  `LUONNOTAR_XMX_PREFILL=0` 可显式禁用。实测：157-token 聊天 prompt prefill 约 10.15s
-  （15.47 tok/s；旧顺序路径约 55s），186-token raw prompt 约 14.1s（13.2 tok/s）；
+  `LUONNOTAR_XMX_PREFILL=0` 可显式禁用。实测：157-token 聊天 prompt prefill 约 9.80s
+  （16.02 tok/s，8 线程；旧顺序路径约 55s），186-token raw prompt 约 14.1s（13.2 tok/s）；
   6-token 短 prompt 的 XMX 路径反而更慢。
 
 ### 3.4 内核工具链路线

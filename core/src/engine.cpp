@@ -287,7 +287,9 @@ bool Engine::load(const std::filesystem::path& path, uint32_t threads_in, std::s
             return false;
         }
     }
-    threads = threads_in ? threads_in : std::min<uint32_t>(std::thread::hardware_concurrency(), 12u);
+    // This 6C/12T Alder Lake host is fastest with 8 workers for the AVX-VNNI
+    // memory-bound GEMV (measured 2.89 vs 2.71 tok/s at 12 threads CPU-only).
+    threads = threads_in ? threads_in : std::min<uint32_t>(std::thread::hardware_concurrency(), 8u);
     if (threads == 0) threads = 1;
     if (const char* v = std::getenv("LNR_DEBUG_ROPE")) debug_rope = (uint32_t)std::atoi(v);
     if (const char* v = std::getenv("LNR_DEBUG_GATE")) debug_gate = (uint32_t)std::atoi(v);

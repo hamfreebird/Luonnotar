@@ -18,13 +18,13 @@
   LNF1 缓存；对全部 Q4_K block 逐块验证了 group-256 scale/min 一致性，耗时约 19–23 秒。
 - Python tokenizer 与官方 tokenizer.json 规则一致；内嵌 GGUF 聊天模板通过 Jinja2 渲染，黄金测试通过。
 - C++20 推理核心（LNF1 + mmap 权重 + W4A8 动态 INT8 激活）：
-  - **AVX-VNNI CPU GEMV**：12 线程贪心 decode 约 0.37 s/token（**2.72 tok/s**），
-    raw prefill 约 2.15 tok/s；
+  - **AVX-VNNI CPU GEMV**：默认 8 线程贪心 decode 约 0.346 s/token（**2.89 tok/s**），
+    raw prefill 约 2.1 tok/s；12 线程为 0.369 s/token（2.71 tok/s），6 线程为 0.359（2.79）；
   - **SYCL/Level Zero GPU W4A8 GEMV**：把整层权重与 `lm_head` 驻留显存，CPU 与 GPU 各自处理
-    所属整矩阵/整层，当前 9 层 + output（2.82 GiB 驻留，3 GiB 预算）约 **2.8–3.0 tok/s**；
+    所属整矩阵/整层，当前 9 层 + output（2.82 GiB 驻留，3 GiB 预算）约 **3.0 tok/s**（8 线程）；
   - **XMX W4A8 批量 prefill（初版）**：自研 int8 `joint_matrix` 8×8×32 内核（32-token M 复用），
     非驻留权重按矩阵经 PCIe 暂存；157-token 聊天模板 prompt 的 prefill 从约 55 秒降到
-    **10.15 秒（15.47 tok/s）**，186-token raw prompt 约 14 秒（13.2 tok/s）。6-token 这种
+    **9.80 秒（16.02 tok/s，默认 8 线程）**，186-token raw prompt 约 14 秒（13.2 tok/s）。6-token 这种
     很短的 prompt 上经暂存区的 XMX 路径反而更慢，可用 `LUONNOTAR_XMX_PREFILL=0` 强制关闭；
   - 模型按模板正确生成 `to=self` 推理，再在 `to=user` 通道回复 `OK`；157-token 模板 prompt
     decode 约 2.6–3.0 tok/s（上例的贪心测试同时使用 `lm_head` GPU）。

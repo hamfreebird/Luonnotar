@@ -4,25 +4,26 @@
 模型：Muse Glimmer 1.5 30B INT4（Q4_K）主模型；LNF1 缓存 14,802,845,696 字节。
 这些数字是该开发版的实测记录，不是峰值上限。不同显存占用、驱动与预热状态会造成波动。
 
-## 单流 decode（短上下文，ctx=256，12 线程 CPU）
+## 单流 decode（短上下文，ctx=256，默认 8 线程 CPU）
 
 prompt 为 13 个 token 的原始续写：“The capital of France is Paris. The capital of Germany is”。
 
 | 配置 | 结果 |
 |---|---|
-| CPU-only（AVX-VNNI） | 中位 0.367 s/token，约 **2.73 tok/s** |
-| SYCL 整层驻留，预算 3072 MiB（9 层 + output，2.82 GiB 驻留） | 中位 347.1 ms/token，**2.88 tok/s**；最后 8 步均值 345.3 ms（2.90 tok/s） |
+| CPU-only（AVX-VNNI，8 线程） | 中位 346.4 ms/token，**2.89 tok/s**（12 线程 369.2 ms / 2.71；6 线程 358.8 ms / 2.79） |
+| SYCL 整层驻留，预算 3072 MiB（9 层 + output，2.82 GiB 驻留，8 线程） | 中位 334.2 ms/token，**2.99 tok/s**（12 线程 358.3 ms / 2.79；6 线程 348.1 ms / 2.87） |
 | 同一测试的 prefill（XMX 路径，13 token） | 约 4.9–5.4 s（受预热影响），低于 6 token 时顺序路径偶尔更快 |
 
 输出均为连贯续写：` Berlin. The capital of Italy is Rome. The capital of Spain is Madrid.`
-GPU 驻留仍有固定同步/调用开销；CPU 核使用 6 个物理核的 12 线程。
+GPU 驻留仍有固定同步/调用开销。`Engine` 的线程 auto 值在本机设为 8（6 个物理核、12 个逻辑线程；
+8 线程在这套 AVX-VNNI 内存受限内核上实测比 12 快约 6–7%）；`--threads` 可覆盖。
 
 ## Prefill / 首 token
 
 | 测试 | prefill 时间 | 吞吐 |
 |---|---:|---:|
-| 157-token 聊天模板 prompt（“Reply with exactly: OK”，reasoning_effort=low，ctx=131072，GPU 3072 MiB） | 10.15 s（进程内计时；HTTP 非流式约 10.35 s） | **15.47 tok/s**（旧顺序路径约 55 s） |
-| 同上，生成 23 个 token | decode 8.03 s | 2.87 tok/s |
+| 157-token 聊天模板 prompt（“Reply with exactly: OK”，reasoning_effort=low，ctx=131072，GPU 3072 MiB，默认 8 线程） | 9.80 s（进程内计时；12 线程时 10.15 s，HTTP 非流式 10.35 s） | **16.02 tok/s**（旧顺序路径约 55 s） |
+| 同上，生成 23 个 token | decode 7.77 s | 2.96 tok/s |
 | 186-token raw prompt（重复短句） | 14.07 s | 13.22 tok/s |
 | 同上的 6-token 短 raw prompt | 5.56 s（对比：顺序路径 2.05 s） | XMX 暂存/同步开销占主导，反而更慢 |
 
