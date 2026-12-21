@@ -25,6 +25,11 @@ class RequestError(ValueError):
     pass
 
 
+DIRECT_ANSWER_HINT = (
+    "请直接回答用户，不要进行冗长的内部推理或在推理中反复斟酌。"
+)
+
+
 def _log(message: str) -> None:
     print(f"[luonnotar][{time.strftime('%H:%M:%S')}] {message}", file=sys.stderr, flush=True)
 
@@ -79,6 +84,14 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
             m["content"] = ""
         normalized.append(m)
 
+    # Real-chat default: avoid the model spending most of its budget in hidden
+    # deliberation. This is a prompt-level hint (reasoning_effort remains a
+    # client-controlled API field); explicit system/developer messages win.
+    if (not any(m.get("role") in ("system", "developer") for m in normalized)
+            and os.environ.get("LUONNOTAR_NO_DIRECT_HINT", "").strip().lower()
+            not in ("1", "true", "yes", "on")):
+        normalized.insert(0, {"role": "system", "content": DIRECT_ANSWER_HINT})
+
     continue_final_message = bool(body.get("continue_final_message", False))
     if continue_final_message and (not normalized or normalized[-1].get("role") != "assistant"):
         raise RequestError("continue_final_message requires the last message to have role assistant")
@@ -111,10 +124,10 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
     if continue_final_message and response_format is not None and response_format.get("type") not in (None, "text"):
         raise RequestError("continue_final_message cannot be combined with JSON response_format in this build")
 
-    reasoning_effort = str(body.get("reasoning_effort", "xhigh"))
+    reasoning_effort = str(body.get("reasoning_effort", "low"))
     if reasoning_effort not in ("low", "medium", "high", "xhigh"):
         raise RequestError("reasoning_effort must be low, medium, high, or xhigh")
-    max_tokens = body.get("max_completion_tokens", body.get("max_tokens", 512))
+    max_tokens = body.get("max_completion_tokens", body.get("max_tokens", 2048))
     try:
         max_tokens = int(max_tokens)
     except (TypeError, ValueError) as exc:

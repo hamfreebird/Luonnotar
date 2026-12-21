@@ -6,6 +6,9 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
 
 ### Added
 
+- Real-chat latency work: server defaults changed to `reasoning_effort=low` and `max_tokens=2048` (previous xhigh/512 reproduced a 156 s reply with 512 hidden-reasoning tokens and zero visible content). DFlash defaults to fixed K=3 and 8 CPU batch threads for general chat; benchmark-only retrieval-sparse global attention is now opt-in via `LUONNOTAR_SPARSE_GLOBAL=1` and full dense global KV is the default.
+- Strict real-conversation benchmark `scripts/bench_real_chat.py` with deterministic 32K/64K/128K multi-turn histories, a genuine prior generated assistant turn (no WARM_STATE, no max_tokens=0), fixed questions, stream/non-stream runs, visible-token/wall hard metric and usage-token/reasoning diagnostics.
+- BF16 XMX attention kernels (`LUONNOTAR_XMX_ATTENTION`, default enabled): chunked QK^T, FP32 softmax and PV for full global KV on GPU; local sliding-window layers retain the scalar GPU path. `LUONNOTAR_XMX_ATTENTION=0` selects the old path.
 - GGUF-less main-model warm start: a 10.3 MB `*.gguf.meta.json` metadata sidecar plus the existing LNF1 cache is enough to run text, DFlash and vision; the 15.7 GB original main GGUF can be deleted. DFlash/mmproj original GGUFs remain required.
 - `start_32k.bat`, `start_64k.bat`, `start_128k.bat` shortcut entry points and a `32k` preset (32768), in addition to `start_server.bat --preset` and `server.conf`.
 - Detailed launcher diagnostics (preset/config, resolved paths and file sizes, GGUF/sidecar/LNF/DFlash/mmproj/warm-state checks, DLL, effective arguments) and per-request HTTP logs (status, prompt/completion/reused tokens, prefill/decode/TTFT, e2e tok/s, finish reason). Prompt/response text is logged only when `LUONNOTAR_LOG_CONTENT=1`.

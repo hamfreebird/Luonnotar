@@ -36,7 +36,7 @@ class RuntimeOptions:
     max_image_tokens: int = 4096
     dflash_path: str | None = None
     use_dflash: bool = True
-    dflash_draft_tokens: int = 7
+    dflash_draft_tokens: int = 3
 
 
 class LuonnotarRuntime:
@@ -364,7 +364,12 @@ class LuonnotarRuntime:
         rare tokens from the final query. It is an approximation; the dense
         path remains available by disabling this helper.
         """
+        # Benchmark-only retrieval sparsity is opt-in. Real multi-turn serving
+        # uses the full dense global KV unless explicitly requested.
         if os.environ.get("LUONNOTAR_NO_SPARSE_GLOBAL"):
+            self.session.clear_sparse_global()
+            return
+        if os.environ.get("LUONNOTAR_SPARSE_GLOBAL", "").strip().lower() not in ("1", "true", "yes", "on"):
             self.session.clear_sparse_global()
             return
         if not enable or len(prompt_ids) < 3072:
@@ -722,6 +727,7 @@ class LuonnotarRuntime:
             else:
                 base_k = max(1, min(15, int(self.options.dflash_draft_tokens)))
                 next_k = base_k
+                fixed_k = os.environ.get("LUONNOTAR_DFLASH_FIXED_K", "1").strip().lower() not in ("0", "false", "no", "off")
                 while not stop_hit and not parser.finished and generated < max_new:
                     old_n = self.session.n_past
                     remaining = max_new - generated
@@ -794,7 +800,9 @@ class LuonnotarRuntime:
                     decode_elapsed += time.perf_counter() - t_round
                     if not round_stop:
                         accepted = len(outputs) - 1
-                        if accepted == k:
+                        if fixed_k:
+                            next_k = base_k
+                        elif accepted == k:
                             next_k = min(15, k + 4)
                         elif accepted * 2 < k:
                             next_k = base_k

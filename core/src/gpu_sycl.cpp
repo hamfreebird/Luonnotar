@@ -73,6 +73,12 @@ struct GpuBackend {
     uint8_t* attn_kv = nullptr;
     sycl::half* attn_kv_f16 = nullptr;
     uint32_t* sparse_dev = nullptr;
+    sycl::ext::oneapi::bfloat16* xattn_q = nullptr;
+    sycl::ext::oneapi::bfloat16* xattn_kv = nullptr;
+    sycl::ext::oneapi::bfloat16* xattn_vt = nullptr;
+    float* xattn_scores = nullptr;
+    sycl::ext::oneapi::bfloat16* xattn_probs = nullptr;
+    float* xattn_o = nullptr;
     size_t attn_q_elems = 0;
     size_t attn_out_elems = 0;
     size_t attn_part_elems = 0;
@@ -80,6 +86,12 @@ struct GpuBackend {
     size_t attn_kv_bytes = 0;
     size_t attn_kv_f16_bytes = 0;
     size_t sparse_cap = 0;
+    size_t xattn_q_elems = 0;
+    size_t xattn_kv_elems = 0;
+    size_t xattn_vt_elems = 0;
+    size_t xattn_scores_elems = 0;
+    size_t xattn_probs_elems = 0;
+    size_t xattn_o_elems = 0;
 };
 
 namespace {
@@ -379,6 +391,12 @@ void gpu_destroy(GpuBackend* gpu) {
         if (gpu->attn_kv) sycl::free(gpu->attn_kv, q);
         if (gpu->attn_kv_f16) sycl::free(gpu->attn_kv_f16, q);
         if (gpu->sparse_dev) sycl::free(gpu->sparse_dev, q);
+        if (gpu->xattn_q) sycl::free(gpu->xattn_q, q);
+        if (gpu->xattn_kv) sycl::free(gpu->xattn_kv, q);
+        if (gpu->xattn_vt) sycl::free(gpu->xattn_vt, q);
+        if (gpu->xattn_scores) sycl::free(gpu->xattn_scores, q);
+        if (gpu->xattn_probs) sycl::free(gpu->xattn_probs, q);
+        if (gpu->xattn_o) sycl::free(gpu->xattn_o, q);
         if (gpu->xmx_f16_x) sycl::free(gpu->xmx_f16_x, q);
         if (gpu->xmx_f16_w) sycl::free(gpu->xmx_f16_w, q);
         if (gpu->xmx_stage) sycl::free(gpu->xmx_stage, q);
@@ -700,6 +718,277 @@ struct XmxF16GemmKernel {
     }
 };
 
+using Xbf16 = sycl::ext::oneapi::bfloat16;
+
+// Global-layer KV dequantization for the XMX attention path. K/V are stored
+// as BF16 row-major [2, n_kv, seq_pad, 128]; padding rows are zero.
+struct XmxKvBf16Kernel {
+    const uint8_t* raw;
+    Xbf16* out;
+    uint32_t n_kv;
+    uint32_t ctx;
+    uint32_t seq;
+    uint32_t seq_pad;
+
+    auto get(sycl::ext::oneapi::experimental::properties_tag) const {
+        return sycl::ext::oneapi::experimental::properties{
+            sycl::ext::oneapi::experimental::sub_group_size<32>};
+    }
+
+    void operator()(sycl::nd_item<1> it) const {
+        const uint32_t lane = (uint32_t)it.get_local_linear_id() & 31u;
+        const uint32_t job = (uint32_t)it.get_group(0);
+        const uint32_t side = job / (n_kv * seq_pad);
+        const uint32_t rem = job % (n_kv * seq_pad);
+        const uint32_t kvh = rem / seq_pad;
+        const uint32_t j = rem % seq_pad;
+        Xbf16* outp = out + ((size_t)(side * n_kv + kvh) * seq_pad + j) * 128;
+        if (j >= seq) {
+            for (uint32_t i = 0; i < 4; ++i) outp[lane * 4 + i] = Xbf16(0.0f);
+            return;
+        }
+        const uint8_t* ep = raw + ((size_t)(side * n_kv + kvh) * ctx + j) * 80;
+        for (uint32_t i = 0; i < 4; ++i) {
+            const uint32_t d = lane * 4 + i;
+            const uint32_t g = d >> 5;
+            const uint32_t idx = d & 31u;
+            const uint8_t b = ep[g * 16 + (idx >> 1)];
+            const float qv = (float)((idx & 1u) ? (b >> 4) : (b & 15u));
+            const sycl::half* sc = reinterpret_cast<const sycl::half*>(ep + 64 + g * 4);
+            outp[d] = Xbf16((qv + (float)sc[1]) * (float)sc[0]);
+        }
+    }
+};
+
+struct XmxKvTransposeKernel {
+    const Xbf16* kv;
+    Xbf16* vt;
+    uint32_t n_kv;
+    uint32_t seq_pad;
+
+    void operator()(sycl::nd_item<1> it) const {
+        const size_t idx = (size_t)it.get_global_linear_id();
+        const size_t total = (size_t)n_kv * 128 * seq_pad;
+        if (idx >= total) return;
+        const uint32_t kvh = (uint32_t)(idx / ((size_t)128 * seq_pad));
+        const uint32_t rem = (uint32_t)(idx % ((size_t)128 * seq_pad));
+        const uint32_t d = rem / seq_pad;
+        const uint32_t j = rem % seq_pad;
+        vt[idx] = kv[((size_t)(n_kv + kvh) * seq_pad + j) * 128 + d];
+    }
+};
+
+struct XmxAttnQGatherKernel {
+    const float* q;
+    Xbf16* qout;
+    uint32_t n_head;
+    uint32_t gqa;
+    uint32_t tsub;
+    uint32_t mpad;
+    uint32_t n_kv;
+    uint32_t t0;
+
+    void operator()(sycl::nd_item<1> it) const {
+        const size_t idx = (size_t)it.get_global_linear_id();
+        const size_t total = (size_t)n_kv * mpad * 128;
+        if (idx >= total) return;
+        const uint32_t d = (uint32_t)(idx % 128);
+        const uint32_t m = (uint32_t)((idx / 128) % mpad);
+        const uint32_t kvh = (uint32_t)(idx / ((size_t)mpad * 128));
+        const uint32_t rows = tsub * gqa;
+        if (m < rows) {
+            const uint32_t t = m / gqa;
+            const uint32_t gi = m % gqa;
+            const uint32_t h = kvh * gqa + gi;
+            qout[idx] = Xbf16(q[((size_t)(t0 + t) * n_head + h) * 128 + d]);
+        } else {
+            qout[idx] = Xbf16(0.0f);
+        }
+    }
+};
+
+struct XmxAttnScoresKernel {
+    const Xbf16* q;
+    const Xbf16* k;
+    float* scores;
+    uint32_t n_kv;
+    uint32_t mpad;
+    uint32_t seq_pad;
+
+    auto get(sycl::ext::oneapi::experimental::properties_tag) const {
+        return sycl::ext::oneapi::experimental::properties{
+            sycl::ext::intel::experimental::grf_size<256>,
+            sycl::ext::oneapi::experimental::sub_group_size<8>};
+    }
+
+    void operator()(sycl::nd_item<1> it) const {
+        auto sg = it.get_sub_group();
+        const int sgid = (int)(it.get_local_linear_id() / 8);
+        const int sgs = (int)(it.get_local_range(0) / 8);
+        const int total_sg = (int)(it.get_group_range(0) * sgs);
+        const uint32_t mb = mpad / 8;
+        const uint32_t nb = seq_pad / 32;
+        const uint32_t jobs = n_kv * mb * nb;
+        constexpr int TN = 8, TK = 16, SGN = 4;
+        joint_matrix<sycl::sub_group, Xbf16, use::a, 8, TK, layout::row_major> a;
+        joint_matrix<sycl::sub_group, Xbf16, use::b, TK, TN, layout::col_major> b[SGN];
+        joint_matrix<sycl::sub_group, float, use::accumulator, 8, TN> c[SGN];
+        for (uint32_t job = (uint32_t)(it.get_group(0) * sgs + sgid); job < jobs;
+             job += (uint32_t)total_sg) {
+            const uint32_t nblk = job % nb;
+            const uint32_t tmp = job / nb;
+            const uint32_t mblk = tmp % mb;
+            const uint32_t kvh = tmp / mb;
+            const uint32_t m0 = mblk * 8;
+            const uint32_t n0 = nblk * 32;
+            for (int j = 0; j < SGN; ++j) joint_matrix_fill(sg, c[j], 0.0f);
+            for (uint32_t kd = 0; kd < 128; kd += TK) {
+                auto pA = sycl::address_space_cast<sycl::access::address_space::global_space,
+                    sycl::access::decorated::no>(
+                    const_cast<Xbf16*>(q) + ((size_t)(kvh * mpad + m0) * 128 + kd));
+                joint_matrix_load(sg, a, pA, 128);
+                for (int j = 0; j < SGN; ++j) {
+                    auto pB = sycl::address_space_cast<sycl::access::address_space::global_space,
+                        sycl::access::decorated::no>(
+                        const_cast<Xbf16*>(k) + ((size_t)(kvh * seq_pad + n0 + j * TN) * 128 + kd));
+                    joint_matrix_load(sg, b[j], pB, 128);
+                }
+                for (int j = 0; j < SGN; ++j) joint_matrix_mad(sg, c[j], a, b[j], c[j]);
+            }
+            for (int j = 0; j < SGN; ++j) {
+                auto pC = sycl::address_space_cast<sycl::access::address_space::global_space,
+                    sycl::access::decorated::no>(
+                    scores + (size_t)(kvh * mpad + m0) * seq_pad + n0 + j * TN);
+                joint_matrix_store(sg, c[j], pC, seq_pad, layout::row_major);
+            }
+        }
+    }
+};
+
+struct XmxAttnSoftmaxKernel {
+    const float* scores;
+    Xbf16* probs;
+    uint32_t mpad;
+    uint32_t seq;
+    uint32_t seq_pad;
+    uint32_t gqa;
+    uint32_t tsub;
+    uint32_t pos_base;
+
+    auto get(sycl::ext::oneapi::experimental::properties_tag) const {
+        return sycl::ext::oneapi::experimental::properties{
+            sycl::ext::oneapi::experimental::sub_group_size<32>};
+    }
+
+    void operator()(sycl::nd_item<1> it) const {
+        auto sg = it.get_sub_group();
+        const uint32_t lane = (uint32_t)it.get_local_linear_id() & 31u;
+        const uint32_t row = (uint32_t)it.get_group(0);
+        const uint32_t m = row % mpad;
+        const uint32_t rows = tsub * gqa;
+        const float* rp = scores + (size_t)row * seq_pad;
+        Xbf16* pp = probs + (size_t)row * seq_pad;
+        if (m >= rows) {
+            for (uint32_t j = lane; j < seq_pad; j += 32) pp[j] = Xbf16(0.0f);
+            return;
+        }
+        const uint32_t t = m / gqa;
+        uint32_t limit = pos_base + t + 1;
+        if (limit > seq) limit = seq;
+        float mx = -1e30f;
+        for (uint32_t j = lane; j < limit; j += 32) mx = sycl::max(mx, rp[j]);
+        mx = sycl::reduce_over_group(sg, mx, sycl::maximum<>());
+        float sum = 0.0f;
+        for (uint32_t j = lane; j < limit; j += 32) sum += sycl::exp(rp[j] - mx);
+        sum = sycl::reduce_over_group(sg, sum, sycl::plus<>());
+        const float inv = sum > 0.0f ? 1.0f / sum : 0.0f;
+        for (uint32_t j = lane; j < seq_pad; j += 32) {
+            pp[j] = j < limit ? Xbf16(sycl::exp(rp[j] - mx) * inv) : Xbf16(0.0f);
+        }
+    }
+};
+
+struct XmxAttnPVKernel {
+    const Xbf16* probs;
+    const Xbf16* vt;
+    float* out;
+    uint32_t n_kv;
+    uint32_t mpad;
+    uint32_t seq_pad;
+
+    auto get(sycl::ext::oneapi::experimental::properties_tag) const {
+        return sycl::ext::oneapi::experimental::properties{
+            sycl::ext::intel::experimental::grf_size<256>,
+            sycl::ext::oneapi::experimental::sub_group_size<8>};
+    }
+
+    void operator()(sycl::nd_item<1> it) const {
+        auto sg = it.get_sub_group();
+        const int sgid = (int)(it.get_local_linear_id() / 8);
+        const int sgs = (int)(it.get_local_range(0) / 8);
+        const int total_sg = (int)(it.get_group_range(0) * sgs);
+        const uint32_t mb = mpad / 8;
+        const uint32_t jobs = n_kv * mb * 4;
+        constexpr int TN = 8, TK = 16, SGN = 4;
+        joint_matrix<sycl::sub_group, Xbf16, use::a, 8, TK, layout::row_major> a;
+        joint_matrix<sycl::sub_group, Xbf16, use::b, TK, TN, layout::col_major> b[SGN];
+        joint_matrix<sycl::sub_group, float, use::accumulator, 8, TN> c[SGN];
+        for (uint32_t job = (uint32_t)(it.get_group(0) * sgs + sgid); job < jobs;
+             job += (uint32_t)total_sg) {
+            const uint32_t nblk = job & 3u;
+            const uint32_t tmp = job >> 2;
+            const uint32_t mblk = tmp % mb;
+            const uint32_t kvh = tmp / mb;
+            const uint32_t m0 = mblk * 8;
+            const uint32_t n0 = nblk * 32;
+            for (int j = 0; j < SGN; ++j) joint_matrix_fill(sg, c[j], 0.0f);
+            for (uint32_t ks = 0; ks < seq_pad; ks += TK) {
+                auto pA = sycl::address_space_cast<sycl::access::address_space::global_space,
+                    sycl::access::decorated::no>(
+                    const_cast<Xbf16*>(probs) + ((size_t)(kvh * mpad + m0) * seq_pad + ks));
+                joint_matrix_load(sg, a, pA, seq_pad);
+                for (int j = 0; j < SGN; ++j) {
+                    auto pB = sycl::address_space_cast<sycl::access::address_space::global_space,
+                        sycl::access::decorated::no>(
+                        const_cast<Xbf16*>(vt) + ((size_t)(kvh * 128 + n0 + j * TN) * seq_pad + ks));
+                    joint_matrix_load(sg, b[j], pB, seq_pad);
+                }
+                for (int j = 0; j < SGN; ++j) joint_matrix_mad(sg, c[j], a, b[j], c[j]);
+            }
+            for (int j = 0; j < SGN; ++j) {
+                auto pC = sycl::address_space_cast<sycl::access::address_space::global_space,
+                    sycl::access::decorated::no>(
+                    out + ((size_t)(kvh * mpad + m0) * 128 + n0 + j * TN));
+                joint_matrix_store(sg, c[j], pC, 128, layout::row_major);
+            }
+        }
+    }
+};
+
+struct XmxAttnOutKernel {
+    const float* out;
+    float* attn;
+    uint32_t n_kv;
+    uint32_t n_head;
+    uint32_t gqa;
+    uint32_t mpad;
+    uint32_t tsub;
+    uint32_t t0;
+
+    void operator()(sycl::nd_item<1> it) const {
+        const size_t idx = (size_t)it.get_global_linear_id();
+        const size_t total = (size_t)n_kv * mpad * 128;
+        if (idx >= total) return;
+        const uint32_t d = (uint32_t)(idx % 128);
+        const uint32_t m = (uint32_t)((idx / 128) % mpad);
+        const uint32_t kvh = (uint32_t)(idx / ((size_t)mpad * 128));
+        if (m >= tsub * gqa) return;
+        const uint32_t t = m / gqa;
+        const uint32_t h = kvh * gqa + (m % gqa);
+        attn[((size_t)(t0 + t) * n_head + h) * 128 + d] = out[idx];
+    }
+};
+
 }  // namespace
 
 void gpu_xmx_fp16_gemm(GpuBackend* gpu, const QuantTensor& w, const float* x_host,
@@ -762,6 +1051,100 @@ void gpu_xmx_fp16_gemm(GpuBackend* gpu, const QuantTensor& w, const float* x_hos
     }
 }
 
+// BF16 XMX global attention: chunked QK^T -> FP32 softmax -> PV.
+// Local sliding-window layers stay on the smaller scalar kernel.
+bool gpu_attention_xmx(GpuBackend* gpu, uint32_t Treal, uint32_t base_pos,
+                       uint32_t n_head, uint32_t n_kv, uint32_t gqa, uint32_t ctx,
+                       const float* q_host, const uint8_t* global_layer, float* attn_host) {
+    if (!gpu || !gpu->queue || !q_host || !global_layer || !attn_host) return false;
+    if (Treal == 0 || gqa > 4 || n_head != n_kv * gqa) return false;
+    const char* dis = std::getenv("LUONNOTAR_XMX_ATTENTION");
+    if (dis && *dis && dis[0] == '0') return false;
+    auto& q = *gpu->queue;
+    const uint32_t seq = base_pos + Treal;
+    const uint32_t seq_pad = std::max<uint32_t>(32u, (seq + 31u) & ~31u);
+    constexpr uint32_t TSUB = 16;
+    const uint32_t max_mpad = ((TSUB * gqa + 7u) / 8u) * 8u;
+    auto ensure = [&](auto*& ptr, size_t& cap, size_t want, auto tag) {
+        if (cap >= want) return;
+        if (ptr) sycl::free(ptr, q);
+        ptr = sycl::malloc_device<decltype(tag)>(want, q);
+        cap = want;
+    };
+    const size_t q_elems = (size_t)Treal * n_head * 128;
+    if (gpu->attn_q_elems < q_elems) {
+        if (gpu->attn_q) sycl::free(gpu->attn_q, q);
+        gpu->attn_q = sycl::malloc_device<float>(q_elems, q);
+        gpu->attn_q_elems = q_elems;
+    }
+    const size_t raw_bytes = (size_t)2 * n_kv * ctx * 80;
+    if (gpu->attn_kv_bytes < raw_bytes) {
+        if (gpu->attn_kv) sycl::free(gpu->attn_kv, q);
+        gpu->attn_kv = sycl::malloc_device<uint8_t>(raw_bytes, q);
+        gpu->attn_kv_bytes = raw_bytes;
+    }
+    ensure(gpu->xattn_q, gpu->xattn_q_elems, (size_t)n_kv * max_mpad * 128, Xbf16{});
+    ensure(gpu->xattn_kv, gpu->xattn_kv_elems, (size_t)2 * n_kv * seq_pad * 128, Xbf16{});
+    ensure(gpu->xattn_vt, gpu->xattn_vt_elems, (size_t)n_kv * 128 * seq_pad, Xbf16{});
+    ensure(gpu->xattn_scores, gpu->xattn_scores_elems, (size_t)n_kv * max_mpad * seq_pad, 0.0f);
+    ensure(gpu->xattn_probs, gpu->xattn_probs_elems, (size_t)n_kv * max_mpad * seq_pad, Xbf16{});
+    ensure(gpu->xattn_o, gpu->xattn_o_elems, (size_t)n_kv * max_mpad * 128, 0.0f);
+    q.memcpy(gpu->attn_q, q_host, q_elems * sizeof(float));
+    q.memcpy(gpu->attn_kv, global_layer, raw_bytes);
+    q.submit([&](sycl::handler& h) {
+        const size_t jobs = (size_t)2 * n_kv * seq_pad;
+        h.parallel_for<XmxKvBf16Kernel>(
+            sycl::nd_range<1>(jobs * 32, 32),
+            XmxKvBf16Kernel{gpu->attn_kv, gpu->xattn_kv, n_kv, ctx, seq, seq_pad});
+    });
+    const size_t vt_elems = (size_t)n_kv * 128 * seq_pad;
+    q.submit([&](sycl::handler& h) {
+        h.parallel_for<XmxKvTransposeKernel>(
+            sycl::nd_range<1>(((vt_elems + 255) / 256) * 256, 256),
+            XmxKvTransposeKernel{gpu->xattn_kv, gpu->xattn_vt, n_kv, seq_pad});
+    });
+    for (uint32_t t0 = 0; t0 < Treal; t0 += TSUB) {
+        const uint32_t tsub = std::min<uint32_t>(TSUB, Treal - t0);
+        const uint32_t mpad = ((tsub * gqa + 7u) / 8u) * 8u;
+        const size_t qg_elems = (size_t)n_kv * mpad * 128;
+        q.submit([&](sycl::handler& h) {
+            h.parallel_for<XmxAttnQGatherKernel>(
+                sycl::nd_range<1>(((qg_elems + 255) / 256) * 256, 256),
+                XmxAttnQGatherKernel{gpu->attn_q, gpu->xattn_q, n_head, gqa, tsub, mpad, n_kv, t0});
+        });
+        const uint32_t qk_jobs = n_kv * (mpad / 8) * (seq_pad / 32);
+        const uint32_t qk_blocks = std::max<uint32_t>(1, (qk_jobs + 15) / 16);
+        q.submit([&](sycl::handler& h) {
+            h.parallel_for<XmxAttnScoresKernel>(
+                sycl::nd_range<1>((size_t)qk_blocks * 128, 128),
+                XmxAttnScoresKernel{gpu->xattn_q, gpu->xattn_kv, gpu->xattn_scores,
+                                    n_kv, mpad, seq_pad});
+        });
+        q.submit([&](sycl::handler& h) {
+            h.parallel_for<XmxAttnSoftmaxKernel>(
+                sycl::nd_range<1>((size_t)n_kv * mpad * 32, 32),
+                XmxAttnSoftmaxKernel{gpu->xattn_scores, gpu->xattn_probs, mpad,
+                                     seq, seq_pad, gqa, tsub, base_pos + t0});
+        });
+        const uint32_t pv_jobs = n_kv * (mpad / 8) * 4;
+        const uint32_t pv_blocks = std::max<uint32_t>(1, (pv_jobs + 15) / 16);
+        q.submit([&](sycl::handler& h) {
+            h.parallel_for<XmxAttnPVKernel>(
+                sycl::nd_range<1>((size_t)pv_blocks * 128, 128),
+                XmxAttnPVKernel{gpu->xattn_probs, gpu->xattn_vt, gpu->xattn_o,
+                                n_kv, mpad, seq_pad});
+        });
+        const size_t out_elems = (size_t)n_kv * mpad * 128;
+        q.submit([&](sycl::handler& h) {
+            h.parallel_for<XmxAttnOutKernel>(
+                sycl::nd_range<1>(((out_elems + 255) / 256) * 256, 256),
+                XmxAttnOutKernel{gpu->xattn_o, attn_host, n_kv, n_head, gqa, mpad, tsub, t0});
+        });
+    }
+    q.wait();
+    return true;
+}
+
 struct GpuAttentionKernel;
 struct GpuAttentionReduceKernel;
 struct GpuKvDequantKernel;
@@ -780,6 +1163,18 @@ bool gpu_attention(GpuBackend* gpu, bool is_local, uint32_t Treal, uint32_t base
         n_head == 0 || n_kv == 0 || gqa == 0 || n_head != n_kv * gqa) return false;
     try {
         auto& q = *gpu->queue;
+        if (!is_local && global_layer) {
+            try {
+                if (gpu_attention_xmx(gpu, Treal, base_pos, n_head, n_kv, gqa, ctx,
+                                      q_host, global_layer, attn_host)) return true;
+            } catch (const std::exception& ex) {
+                static bool warned_xattn = false;
+                if (!warned_xattn) {
+                    warned_xattn = true;
+                    std::fprintf(stderr, "[xmx-attn] fallback to scalar: %s\n", ex.what());
+                }
+            }
+        }
         constexpr uint32_t QB = 4;
         const uint32_t qblocks = (Treal + QB - 1u) / QB;
         const uint32_t base_groups = qblocks * n_head;

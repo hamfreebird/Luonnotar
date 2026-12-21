@@ -567,13 +567,20 @@ void Session::linear_w4a8_batch(const QuantTensor& w, const float* x, uint32_t T
     const uint32_t rows = (uint32_t)w.rows;
     const uint32_t groups = w.groups;
     const uint32_t TP = (T + 3u) & ~3u;
-    std::vector<int8_t> bqx((size_t)TP * cols);
-    std::vector<int32_t> bxsum((size_t)TP * groups);
-    std::vector<float> bscale(TP, 0.0f);
+    // Reuse the activation scratch per calling thread. This function is
+    // invoked hundreds of times per verified block; avoiding a heap
+    // allocation on every small linear call matters for short-chat latency.
+    static thread_local std::vector<int8_t> bqx;
+    static thread_local std::vector<int32_t> bxsum;
+    static thread_local std::vector<float> bscale;
+    bqx.resize((size_t)TP * cols);
+    bxsum.resize((size_t)TP * groups);
+    bscale.resize(TP);
     for (uint32_t t = 0; t < TP; ++t) {
         if (t >= T) {
             std::memset(bqx.data() + (size_t)t * cols, 0, cols);
             std::memset(bxsum.data() + (size_t)t * groups, 0, (size_t)groups * 4);
+            bscale[t] = 0.0f;
             continue;
         }
         const float* row = x + (size_t)t * cols;
@@ -599,7 +606,7 @@ void Session::linear_w4a8_batch(const QuantTensor& w, const float* x, uint32_t T
     const float* scales = w.scales;
     const float* biases = w.biases;
     const uint32_t row_code_bytes = cols / 2;
-    int nthreads = (int)std::min<uint32_t>(std::max<uint32_t>(1, std::thread::hardware_concurrency()), 10);
+    int nthreads = (int)std::min<uint32_t>(std::max<uint32_t>(1, std::thread::hardware_concurrency()), 8);
     if (const char* bt = std::getenv("LUONNOTAR_BATCH_THREADS")) {
         nthreads = std::max(1, std::min(64, std::atoi(bt)));
     }

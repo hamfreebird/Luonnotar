@@ -1,0 +1,63 @@
+# Strict real-chat end-to-end fixtures
+
+`scripts/bench_real_chat.py` measures the user-perceived final-turn latency for a
+new short user turn after a genuine multi-turn chat history. It does **not** use
+`WARM_STATE`, `max_tokens=0`, or the benchmark-only retrieval-sparse attention.
+The server is started normally with the default dense global KV path.
+
+## Fixtures
+
+Generated deterministically with seed 2026-12-22 from a Chinese multi-turn
+question/answer bank. Every fixture starts inside the default chat template with
+no user-supplied system message; `bench_real_chat.py` sends a normal prior turn
+("请确认你已了解以上对话...") with real generated visible text, appends that
+reply, and then sends three fixed user questions in sequence.
+
+| File | Context | History turns | Initial prompt tokens (with Q1) | SHA256 |
+|---|---:|---:|---:|---|
+| `fixture-32k.json` | 32768 | 272 | 28601 | `3d2d56ab960c1488f694b13a8a2e27c85c413907d82c883b0029f0f62f177cc4` |
+| `fixture-64k.json` | 65536 | 585 | 61332 | `8ef5b9d1a2b707d01163c3ca622b9ff0f3a6ce3a3e002dfc28a07298daa0fe56` |
+| `fixture-128k.json` | 131072 | 1210 | 126912 | `da592e8cfb68f2c20ce3211b959843f22f6e3313e0f035177a178cb5baee0b13` |
+
+The first question is “介绍一下你自己…”. The other fixed questions ask about
+capabilities with examples and usage caveats, each requesting roughly 400
+Chinese characters. `HEADROOM_TOKENS=4096` leaves room for prior-turn output,
+three visible answers and reasoning; prompt tokens grow with each measured turn.
+
+## Metrics
+
+- Hard metric: `visible_tokens / wall_s`; visible tokens are counted by encoding
+  the complete assistant `content` with the Muse tokenizer (no BOS).
+- Reported separately: `usage.completion_tokens / wall_s` (includes hidden
+  reasoning tokens) and estimated reasoning tokens.
+- `wall_s` starts before the client sends the new user question and ends after
+  the full response (or SSE `[DONE]` for streaming).
+- `temperature=0`; the mode's request does not set `reasoning_effort` or
+  `max_tokens`, so the final strategy defaults apply (`low`, default max 2048).
+- The server-side default direct-answer system hint is part of the final
+  defaults (explicit client system/developer messages suppress it).
+
+## Initial strict baseline (2026-12-22)
+
+32K non-stream, before the final direct-answer system hint was added:
+
+- prior real turn: prompt 28593 tokens, prior wall 1076.5 s, reused 0, answer
+  visible 4 Chinese characters; this warms the real history without WARM_STATE.
+- Q1: prompt 28610, reused 28569, prefill 5.84 s, decode 188.96 s, wall
+  **196.81 s**, usage completion 539,
+  visible **212 tokens**, reasoning estimate 317 → **1.08 visible tok/s**.
+- Target for 32K is 6 visible tok/s: the measured gap is ~5.6×.
+
+Short-context original complaint reproduction (default old xhigh/max512 before
+changes): wall **156.2 s**, completion 512, visible content **0 chars**. With
+max_tokens=1024 stream: wall 411.2 s, first reasoning at 1.28 s, first visible
+content at 287.0 s, completion 943, visible content 332 chars.
+
+New defaults (low, system direct-answer hint, max 2048, fixed DFlash K=3, batch
+threads 8) on the same short “介绍一下你自己” request: wall **50.1 s**, usage
+completion 161, visible content 131 chars / **80 tokens** (~1.6 visible tok/s);
+the response now completes with visible content instead of timing out in hidden
+reasoning. This is still well below the strict targets.
+
+These are baselines while optimization continues; `docs/BENCHMARKS.md` is the
+authoritative current record.

@@ -135,8 +135,8 @@ Invoke-RestMethod -Uri http://127.0.0.1:8080/v1/chat/completions `
 
 - `messages`（必需，非空数组）：`system`、`developer`、`user`、`assistant`、`tool` 角色；`content` 可为字符串或内容分段数组（`text`、`input_text`、`output_text`、`image`、`input_image`、`image_url`）；
 - `tools`、`tool_choice`：`auto`（默认）与 `none` 可用；`none` 不传工具。`required` / `any` / named function **当前明确返回 400**（无硬约束工具解码开关，不假装支持）；
-- `reasoning_effort`：`low`、`medium`、`high`、`xhigh`（默认 `xhigh`）；
-- `max_completion_tokens` 优先于 `max_tokens`，默认 512；
+- `reasoning_effort`：`low`、`medium`、`high`、`xhigh`（默认 `low`；可用请求字段显式覆盖）；
+- `max_completion_tokens` 优先于 `max_tokens`，默认 2048；
 - `temperature`（默认 1.0）、`top_p`（默认 0.95）、`top_k`（默认 64）、`seed`（默认 0）；
 - `stop`：字符串或字符串数组；
 - `stream`、`stream_options.include_usage`；
@@ -163,9 +163,11 @@ Invoke-RestMethod -Uri http://127.0.0.1:8080/v1/chat/completions `
 | `LUONNOTAR_XMX_PREFILL` | `0` 可关闭 XMX 批量 prefill（失败时自动回退） |
 | `LUONNOTAR_XMX_TMAX` | XMX prefill chunk 上限（32..4096，默认512；越大暂存越少但需更多VRAM） |
 | `LUONNOTAR_GPU_ATTENTION` | `0` 关闭 GPU attention，回退 CPU 单 query attention |
-| `LUONNOTAR_NO_SPARSE_GLOBAL` | `1` 关闭长上下文检索稀疏全局 attention，强制全稠密 KV |
+| `LUONNOTAR_SPARSE_GLOBAL` | `1` 启用 benchmark 用的检索稀疏全局 attention；真实对话默认关闭（使用全稠密全局 KV） |
+| `LUONNOTAR_NO_SPARSE_GLOBAL` | `1` 强制关闭检索稀疏（即使同时设置 SPARSE_GLOBAL） |
 | `LUONNOTAR_SPARSE_TAIL` / `LUONNOTAR_SPARSE_WINDOW` | 稀疏全局 attention 的稠密尾部长度（默认128）/稀有query token历史窗口半径（默认4） |
 | `LUONNOTAR_LOG_CONTENT` | `1` 时才在服务 stderr 记录完整请求 JSON 和回复正文；默认只记配置/路径/计时/token 等元数据，不记录正文 |
+| `LUONNOTAR_NO_DIRECT_HINT` | `1` 禁用服务在无 system/developer 消息时默认注入的“请直接回答，不要冗长内部推理”提示 |
 | `LUONNOTAR_NO_CPU_BATCH` | `1` 禁用短批次 CPU AVX-VNNI 批量路径，用于对照 |
 | `LUONNOTAR_BATCH_THREADS` | 覆盖 CPU 批量内核线程数（默认自动，最多 10） |
 | `LUONNOTAR_XMX_FP16` | 实验性 BF16 XMX 验证路径；比默认 CPU 批量慢，不建议日常使用 |

@@ -61,7 +61,7 @@ def _add_model_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--dflash", action="store_true", default=True, help="enable DFlash-2 speculative decoding (default: auto when drafter GGUF is present)")
     p.add_argument("--no-dflash", dest="dflash", action="store_false", help="disable DFlash and use ordinary decode")
     p.add_argument("--dflash-path", help="DFlash drafter GGUF (default: auto-detect dflash-*.gguf next to the main GGUF)")
-    p.add_argument("--draft-tokens", type=int, default=7, help="DFlash draft proposals per round (1..15, default 7)")
+    p.add_argument("--draft-tokens", type=int, default=3, help="DFlash draft proposals per round (1..15, default 3)")
     p.add_argument("--warm-state", help="restore a saved long-context warm state prefix (.lnrs/.features.npy/.logits.npy/.state.json)")
 
 
@@ -109,13 +109,13 @@ def _sampling_from_args(args: argparse.Namespace) -> SamplingParams:
 
 
 def _add_sampling_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--max-tokens", type=int, default=512)
+    p.add_argument("--max-tokens", type=int, default=2048)
     p.add_argument("--temperature", type=float, default=1.0)
     p.add_argument("--top-k", type=int, default=64)
     p.add_argument("--top-p", type=float, default=0.95)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--stop", action="append", default=[], help="stop string (repeatable)")
-    p.add_argument("--reasoning-effort", choices=["low", "medium", "high", "xhigh"], default="xhigh")
+    p.add_argument("--reasoning-effort", choices=["low", "medium", "high", "xhigh"], default="low")
     p.add_argument("--show-reasoning", action="store_true", help="print reasoning_content deltas to stderr")
 
 

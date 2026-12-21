@@ -74,7 +74,7 @@ DFlash 草稿对该事实型续写的接受长度低于重复 prompt；一般 pr
     - HTTP客户端墙钟=**11.911s**，timings.decode≈11.800s
     - **端到端=10.75 tok/s（128/11.911）**
     - 答案 `742619`：正确
-- 该结果依赖 **retrieval-aware sparse global attention**（默认最近128稠密尾部 + 最终 query 稀有 token ±4 历史窗口；`LUONNOTAR_SPARSE_TAIL`/`LUONNOTAR_SPARSE_WINDOW` 可调，`LUONNOTAR_NO_SPARSE_GLOBAL=1` 可关闭），是近似 attention；fixture 的 needle 已确认被选中覆盖。它不是全上下文全量注意力的无损等价结果。
+- 该结果依赖 **retrieval-aware sparse global attention**（benchmark 需显式设置 `LUONNOTAR_SPARSE_GLOBAL=1`；最近128稠密尾部 + 最终 query 稀有 token ±4 历史窗口；`LUONNOTAR_SPARSE_TAIL`/`LUONNOTAR_SPARSE_WINDOW` 可调），是近似 attention；fixture 的 needle 已确认被选中覆盖。真实对话默认使用全稠密全局 KV，不能将本结果当作通用对话质量等价物。
 - 最终请求的 `prefill_seconds=0` 来自 warm state 中保存的 prompt-end logits 缓存；state 加载和预热不计入最终 e2e，这是本 workload 的预热/前缀缓存协议。
 - 4K 同格式开发基准（K15+sparse）曾测 decode12.43 / e2e10.05；64K 使用更小稠密尾部/窗口与 logits 缓存后达到上表结果。
 
@@ -102,6 +102,25 @@ DFlash 草稿对该事实型续写的接受长度低于重复 prompt；一般 pr
 | 16-token `eval_all`（无 DFlash 验证块） | 旧 XMX/CPU 路径约 3.2 s，随后 CPU W4A8 批量 + vecacc 约 0.71 s（16-token，热态） |
 
 这些早期基线说明 DFlash 和批量内核的收益，不是当前版本所有组合的保证。当前版本默认启用 DFlash 时，目标验证块（T≤8）主要使用 CPU AVX-VNNI 批量内核。
+
+## 3.2 严格真实多轮端到端（进行中，当前默认策略）
+
+协议由用户确认：真实多轮历史已到 32K/64K/128K，当前新短问题；禁止 WARM_STATE、禁止 benchmark 专用稀疏 attention 参与验收；历史由正常请求建立（先发送真实 prior turn 并生成可见回复，再依次发送固定问题）；最终请求的墙钟从用户发送问题到完整可见回答结束；**可见正文 tokens / 墙钟**为硬指标，同时报告 usage.completion_tokens（含隐藏 reasoning）/墙钟。默认 `reasoning_effort=low`、默认 `max_tokens=2048`，允许默认注入简短直答 system 提示（显式用户 system/developer 消息优先；`LUONNOTAR_NO_DIRECT_HINT=1` 可关闭）；DFlash 默认固定 K=3；真实对话默认全稠密全局 KV（稀疏 attention 仅在显式 `LUONNOTAR_SPARSE_GLOBAL=1` 时用于 benchmark）。
+
+固定 fixture 位于 [benchmarks/real_chat](../benchmarks/real_chat/README.md)：32K/64K/128K 的初始 prompt（含 Q1）分别为28601/61332/126912 tokens，历史272/585/1210轮。脚本：`scripts/bench_real_chat.py`（`build` 生成 fixture，`run --mode stream|nonstream` 运行）；固定3个问题，每题请求约400个汉字，温度0，不传 reasoning_effort/max_tokens，使用最终服务默认值。
+
+当前已完成的实测（优化中，尚未达标）：
+
+| 场景 | 历史/warm | 最终Q1墙钟 | 可见tokens | reasoning token估计 | usage completion | 可见tok/s | 目标 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 旧默认复现：64K、空会话、xhigh/max512 | 无 | 156.2s | 0 | 512（全隐藏） | 512 | 0 | — |
+| 新默认短会话“介绍一下你自己” | 空会话 | 50.1s | 80 | 71 | 161 | 1.60 | — |
+| 32K真实多轮Q1（在加入直答system提示之前，默认low/max2048/K3/全稠密） | 真实prior turn 1076.5s，prompt28593 | 196.81s | 212 | 317 | 539 | **1.08** | **6** |
+
+- 32K Q1：`prompt_tokens=28610`，`reused_tokens=28569`，prefill5.84s，decode188.96s，finish=stop；说明历史KV复用生效，主要耗时在最终生成。
+- 旧默认 xhigh/max1024 流式复现：wall411.2s，首个reasoning1.28s、首可见正文287.0s，completion943，正文332字符。
+- 短上下文 profile（新默认）显示每个 T4 验证块约0.5s，其中 CPU W4A8 GEMM约0.4s、attention约0.05s；CPU 每块读取约15GB权重，约35GB/s，接近本机内存带宽。DFlash 对长正文的接受率常为0–2/3，单靠当前 CPU/GPU 与Dense全上下文，严格 6/5/4.5 tok/s 目标差距明显（32K Q1需约5.6×加速）。
+- 因此该节记录的是**未达标/持续优化中的严格基线**；旧的 warm-state/稀疏 64K/128K 结果（上节）不适用于本严格协议，不能用于声称严格目标已达成。
 
 ## 4. Prefill、XMX 与长上下文
 
