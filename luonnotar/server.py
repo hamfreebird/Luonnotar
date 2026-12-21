@@ -11,6 +11,10 @@ from typing import Any
 
 from .chat import ChatTemplateError
 from .core import CoreError
+from .response_format import (
+    response_format_error_feedback,
+    validate_response_format,
+)
 from .runtime import LuonnotarRuntime
 from .sampling import SamplingParams
 
@@ -68,11 +72,26 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
     tools = body.get("tools")
     if tools is not None and not isinstance(tools, list):
         raise RequestError("tools must be an array")
-    if tools is not None and body.get("tool_choice") == "none":
+    tool_choice = body.get("tool_choice")
+    if tool_choice not in (None, "auto", "none"):
+        raise RequestError(
+            f"tool_choice={tool_choice!r} is not supported by this local service; "
+            "use 'auto' or 'none' (forced tool selection is not implemented)"
+        )
+    if tool_choice == "none":
         tools = None
-    elif body.get("tool_choice") in ("required", "any"):
-        # The template has no hard-constraint decoding switch; do not pretend it does.
-        pass
+    n_choices = int(body.get("n", 1) or 1)
+    if n_choices != 1:
+        raise RequestError("n > 1 is not supported by this local service")
+    response_format = body.get("response_format")
+    if response_format is not None:
+        if not isinstance(response_format, dict):
+            raise RequestError("response_format must be an object")
+        rf_type = response_format.get("type", "text")
+        if rf_type not in ("text", "json_object", "json_schema"):
+            raise RequestError("response_format.type must be text, json_object, or json_schema")
+        if rf_type == "json_schema" and not isinstance(response_format.get("json_schema"), dict):
+            raise RequestError("json_schema response_format requires a json_schema object")
 
     reasoning_effort = str(body.get("reasoning_effort", "xhigh"))
     if reasoning_effort not in ("low", "medium", "high", "xhigh"):
@@ -90,6 +109,15 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
     seed = int(body.get("seed", 0) or 0)
     if not (0.0 <= top_p <= 1.0):
         raise RequestError("top_p must be in [0, 1]")
+    logprobs = bool(body.get("logprobs", False))
+    try:
+        top_logprobs = int(body.get("top_logprobs", 0) or 0)
+    except (TypeError, ValueError) as exc:
+        raise RequestError("top_logprobs must be an integer") from exc
+    if top_logprobs < 0 or top_logprobs > 20:
+        raise RequestError("top_logprobs must be between 0 and 20")
+    if top_logprobs > 0 and not logprobs:
+        raise RequestError("top_logprobs requires logprobs=true")
     stop = body.get("stop")
     if isinstance(stop, str):
         stop_list = [stop]
@@ -106,11 +134,13 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
         top_k=top_k,
         top_p=top_p,
         seed=seed,
+        logprobs=logprobs,
+        top_logprobs=top_logprobs,
     )
     render_kwargs = {
         "tools": tools,
         "reasoning_effort": reasoning_effort,
-        "response_format": body.get("response_format"),
+        "response_format": response_format,
     }
     prompt_ids, mixed_embeddings, use_embedding, image_layouts = runtime.prepare_chat_input(
         normalized, **render_kwargs
@@ -130,7 +160,79 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
         "include_usage": bool((body.get("stream_options") or {}).get("include_usage", False))
         if isinstance(body.get("stream_options"), dict) else False,
         "tools_requested": tools is not None,
+        "messages": normalized,
+        "tools": tools,
+        "reasoning_effort": reasoning_effort,
+        "response_format": response_format,
+        "logprobs_requested": logprobs,
+        "top_logprobs": top_logprobs,
     }
+
+
+def _format_logprobs(result: Any) -> dict[str, Any] | None:
+    if not getattr(result, "logprobs", None):
+        return None
+    content = []
+    for e in result.logprobs:
+        content.append({
+            "token": e["token"],
+            "bytes": e["bytes"],
+            "logprob": e["logprob"],
+            "top_logprobs": [
+                {"token": t["token"], "bytes": t["bytes"], "logprob": t["logprob"]}
+                for t in e.get("top_logprobs", [])
+            ],
+        })
+    return {"content": content}
+
+
+def _generate_checked(state: "ServerState", request: dict[str, Any]) -> Any:
+    """Run generation, enforcing response_format via validation + retry."""
+    rf = request.get("response_format")
+    text_only = rf is not None and rf.get("type") not in (None, "text")
+    prompt_ids = request["prompt_ids"]
+    prompt_tokens_total = 0
+    completion_tokens_total = 0
+    attempts = 0
+    while True:
+        gen_kwargs: dict[str, Any] = {}
+        if request.get("mixed_embeddings") is not None:
+            gen_kwargs = {
+                "mixed_embeddings": request["mixed_embeddings"],
+                "use_embedding": request["use_embedding"],
+            }
+        events = state.runtime.generate(
+            prompt_ids, request["params"], stop=request["stop"], **gen_kwargs
+        )
+        result = state.runtime.collect_result(events)
+        prompt_tokens_total += result.prompt_tokens
+        completion_tokens_total += result.completion_tokens
+        if not text_only:
+            return result
+        ok, normalized, error = validate_response_format(result.content, rf)
+        if ok:
+            result.content = normalized
+            return result
+        # Retry at most twice with explicit corrective feedback.
+        if request.get("mixed_embeddings") is not None:
+            raise RequestError(f"response_format validation failed for image request: {error}")
+        if attempts >= 2:
+            raise RequestError(f"response_format validation failed: {error}")
+        attempts += 1
+        retry_messages = [dict(m) for m in request["messages"]]
+        retry_messages.append({"role": "assistant", "content": result.content})
+        retry_messages.append({
+            "role": "user",
+            "content": response_format_error_feedback(rf, error),
+        })
+        prompt_ids, _, _, _ = state.runtime.prepare_chat_input(
+            retry_messages,
+            tools=request.get("tools"),
+            reasoning_effort=request["reasoning_effort"],
+            response_format=rf,
+        )
+        if len(prompt_ids) >= state.runtime.context_size:
+            raise RequestError("prompt exceeds context after response_format retry")
 
 
 class ServerState:
@@ -192,6 +294,17 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                     "owned_by": "luonnotar",
                 }]})
                 return
+            model_prefix = "/v1/models/"
+            if path.startswith(model_prefix):
+                requested = path[len(model_prefix):]
+                if requested == state.model_id:
+                    self._send_json(200, {
+                        "id": state.model_id, "object": "model", "created": state.created,
+                        "owned_by": "luonnotar",
+                    })
+                else:
+                    self._send_error(404, f"unknown model: {requested}", "not_found")
+                return
             self._send_error(404, f"unknown path: {path}", "not_found")
 
         def do_POST(self) -> None:  # noqa: N802
@@ -225,16 +338,7 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
             created = int(time.time())
             try:
                 with state.lock:
-                    gen_kwargs = {}
-                    if request.get("mixed_embeddings") is not None:
-                        gen_kwargs = {
-                            "mixed_embeddings": request["mixed_embeddings"],
-                            "use_embedding": request["use_embedding"],
-                        }
-                    events = state.runtime.generate(
-                        request["prompt_ids"], request["params"], stop=request["stop"], **gen_kwargs
-                    )
-                    result = state.runtime.collect_result(events)
+                    result = _generate_checked(state, request)
                 msg: dict[str, Any] = {
                     "role": "assistant",
                     "content": result.content if result.content else None,
@@ -244,12 +348,20 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                     msg["reasoning"] = result.reasoning_content
                 if result.tool_calls:
                     msg["tool_calls"] = result.tool_calls
+                choice: dict[str, Any] = {
+                    "index": 0,
+                    "message": msg,
+                    "finish_reason": result.finish_reason,
+                }
+                lp = _format_logprobs(result)
+                if lp is not None:
+                    choice["logprobs"] = lp
                 self._send_json(200, {
                     "id": completion_id,
                     "object": "chat.completion",
                     "created": created,
                     "model": state.model_id,
-                    "choices": [{"index": 0, "message": msg, "finish_reason": result.finish_reason}],
+                    "choices": [choice],
                     "usage": result.usage(),
                     "timings": {
                         "prefill_seconds": result.prefill_seconds,
@@ -284,10 +396,49 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                 }
 
             usage = None
+            timings = None
+            pending_lp: list[dict[str, Any]] = []
             finished = False
             try:
                 self.wfile.write(_sse_payload(chunk({"role": "assistant", "content": ""})))
                 self.wfile.flush()
+                rf = request.get("response_format")
+                if rf is not None and rf.get("type") not in (None, "text"):
+                    with state.lock:
+                        result = _generate_checked(state, request)
+                    if result.reasoning_content:
+                        self.wfile.write(_sse_payload(chunk({"reasoning_content": result.reasoning_content})))
+                    if result.content:
+                        delta: dict[str, Any] = {"content": result.content}
+                        lp = _format_logprobs(result)
+                        if lp is not None:
+                            delta["logprobs"] = lp
+                        self.wfile.write(_sse_payload(chunk(delta)))
+                    for tc in result.tool_calls:
+                        fn = tc.get("function") or {}
+                        self.wfile.write(_sse_payload(chunk({"tool_calls": [{
+                            "index": 0, "id": tc.get("id"), "type": "function",
+                            "function": {"name": fn.get("name"), "arguments": fn.get("arguments")},
+                        }]})))
+                    timings = {
+                        "prefill_seconds": result.prefill_seconds,
+                        "decode_seconds": result.decode_seconds,
+                        "time_to_first_token": result.time_to_first_token,
+                        "reused_tokens": result.reused_tokens,
+                    }
+                    fin = chunk({}, result.finish_reason)
+                    fin["timings"] = timings
+                    self.wfile.write(_sse_payload(fin))
+                    if request["include_usage"]:
+                        usage = result.usage()
+                    if usage is not None:
+                        self.wfile.write(_sse_payload({
+                            "id": completion_id, "object": "chat.completion.chunk", "created": created,
+                            "model": state.model_id, "choices": [], "usage": usage, "timings": timings,
+                        }))
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                    return
                 with state.lock:
                     gen_kwargs = {}
                     if request.get("mixed_embeddings") is not None:
@@ -299,11 +450,38 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                         request["prompt_ids"], request["params"], stop=request["stop"], **gen_kwargs
                     ):
                         etype = event["type"]
-                        if etype == "content" and event.get("text"):
-                            self.wfile.write(_sse_payload(chunk({"content": event["text"]})))
+                        if etype == "token_logprob":
+                            pending_lp.append(event["entry"])
+                        elif etype == "content" and event.get("text"):
+                            delta = {"content": event["text"]}
+                            if pending_lp:
+                                content_lp = []
+                                for e in pending_lp:
+                                    content_lp.append({
+                                        "token": e["token"], "bytes": e["bytes"],
+                                        "logprob": e["logprob"],
+                                        "top_logprobs": [
+                                            {"token": t["token"], "bytes": t["bytes"], "logprob": t["logprob"]}
+                                            for t in e.get("top_logprobs", [])
+                                        ],
+                                    })
+                                delta["logprobs"] = {"content": content_lp}
+                                pending_lp = []
+                            self.wfile.write(_sse_payload(chunk(delta)))
                             self.wfile.flush()
                         elif etype == "reasoning" and event.get("text"):
-                            self.wfile.write(_sse_payload(chunk({"reasoning_content": event["text"]})))
+                            rdelta: dict[str, Any] = {"reasoning_content": event["text"]}
+                            if pending_lp:
+                                rdelta["logprobs"] = {"content": [{
+                                    "token": e["token"], "bytes": e["bytes"],
+                                    "logprob": e["logprob"],
+                                    "top_logprobs": [
+                                        {"token": t["token"], "bytes": t["bytes"], "logprob": t["logprob"]}
+                                        for t in e.get("top_logprobs", [])
+                                    ],
+                                } for e in pending_lp]}
+                                pending_lp = []
+                            self.wfile.write(_sse_payload(chunk(rdelta)))
                             self.wfile.flush()
                         elif etype == "tool_call":
                             self.wfile.write(_sse_payload(chunk({"tool_calls": [{
@@ -314,7 +492,15 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                             }]})))
                             self.wfile.flush()
                         elif etype == "done":
-                            self.wfile.write(_sse_payload(chunk({}, event["finish_reason"])))
+                            timings = {
+                                "prefill_seconds": event.get("prefill_seconds", 0.0),
+                                "decode_seconds": event.get("decode_seconds", 0.0),
+                                "time_to_first_token": event.get("time_to_first_token"),
+                                "reused_tokens": event.get("reused_tokens", 0),
+                            }
+                            fin = chunk({}, event["finish_reason"])
+                            fin["timings"] = timings
+                            self.wfile.write(_sse_payload(fin))
                             self.wfile.flush()
                             finished = True
                             usage = {
@@ -330,6 +516,7 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                         "model": state.model_id,
                         "choices": [],
                         "usage": usage,
+                        "timings": timings,
                     }))
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()

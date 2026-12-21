@@ -17,7 +17,7 @@ import numpy as np
 from .chat import ChatTemplate, ChatTemplateError, normalize_messages_for_template
 from .core import CoreEngine, CoreSession, CoreError, ensure_prepared
 from .generation import ChatStreamParser, GenerationResult, RawStreamParser
-from .sampling import SamplingParams, sample_token
+from .sampling import SamplingParams, sample_token, token_logprob_entry
 from .tokenizer import MuseTokenizer
 
 
@@ -301,6 +301,24 @@ class LuonnotarRuntime:
             service.update_context(flat)
             self._spec_remember(flat, pos)
 
+    def _logprob_event(self, logits: np.ndarray, token_id: int, params: SamplingParams):
+        if not params.logprobs:
+            return None
+        raw = token_logprob_entry(logits, int(token_id), top_n=max(0, int(params.top_logprobs)))
+
+        def row(token: int, logprob: float) -> dict[str, Any]:
+            text = self.tokenizer.decode([int(token)])
+            return {
+                "token": text,
+                "bytes": list(text.encode("utf-8")),
+                "logprob": float(logprob),
+                "token_id": int(token),
+            }
+
+        entry = row(raw["token_id"], raw["logprob"])
+        entry["top_logprobs"] = [row(i, lp) for i, lp in raw["top"]]
+        return {"type": "token_logprob", "entry": entry}
+
     def generate(
         self,
         prompt_ids: list[int],
@@ -396,6 +414,9 @@ class LuonnotarRuntime:
                 top_p=params.top_p,
                 rng=rng,
             )
+            lp_event = self._logprob_event(logits, next_id, params)
+            if lp_event is not None:
+                yield lp_event
             if first_token_time is None:
                 first_token_time = time.perf_counter() - started
                 decode_started = time.perf_counter()
@@ -540,9 +561,11 @@ class LuonnotarRuntime:
                     stop_pending = stop_pending[keep:]
                 return
 
-        def emit_token(next_id: int) -> Iterator[dict[str, Any]]:
+        def emit_token(next_id: int, lp_event: dict[str, Any] | None = None) -> Iterator[dict[str, Any]]:
             nonlocal generated
             generated += 1
+            if lp_event is not None:
+                yield lp_event
             for event in parser.push(int(next_id)):
                 if event["type"] == "content":
                     for out in filter_content_text(event["text"]):
@@ -551,9 +574,10 @@ class LuonnotarRuntime:
                     yield event
 
         if max_new > 0:
+            first_logits = self.session.last_logits()
             anchor = int(
                 sample_token(
-                    self.session.last_logits(),
+                    first_logits,
                     temperature=params.temperature,
                     top_k=params.top_k,
                     top_p=params.top_p,
@@ -561,7 +585,7 @@ class LuonnotarRuntime:
                 )
             )
             first_token_time = time.perf_counter() - started
-            for event in emit_token(anchor):
+            for event in emit_token(anchor, self._logprob_event(first_logits, anchor, params)):
                 yield event
             if stop_hit or parser.finished or generated >= max_new:
                 # Canonicalize the emitted last token as a target input, just as
@@ -623,8 +647,10 @@ class LuonnotarRuntime:
                             )
                     published = 0
                     round_stop = False
-                    for token in outputs:
-                        for event in emit_token(int(token)):
+                    for out_idx, token in enumerate(outputs):
+                        lp_event = (self._logprob_event(logits_all[out_idx], int(token), params)
+                                    if out_idx < len(logits_all) else None)
+                        for event in emit_token(int(token), lp_event):
                             yield event
                         published += 1
                         if stop_hit or parser.finished or generated >= max_new:
@@ -708,6 +734,8 @@ class LuonnotarRuntime:
                         "function": {"name": event["name"], "arguments": event["arguments"]},
                     }
                 )
+            elif event["type"] == "token_logprob":
+                result.logprobs.append(event["entry"])
             elif event["type"] == "done":
                 result.finish_reason = event["finish_reason"]
                 result.prompt_tokens = event["prompt_tokens"]

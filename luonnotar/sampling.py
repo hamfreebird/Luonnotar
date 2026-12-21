@@ -15,6 +15,8 @@ class SamplingParams:
     top_k: int = 64
     top_p: float = 0.95
     seed: int = 0
+    logprobs: bool = False
+    top_logprobs: int = 0
 
 
 def sample_token(
@@ -74,3 +76,35 @@ def sample_token(
     if pos >= probs.size:
         pos = probs.size - 1
     return int(idx[pos])
+
+
+def token_logprob_entry(
+    logits: np.ndarray,
+    token_id: int,
+    *,
+    top_n: int = 0,
+    temperature: float = 1.0,
+) -> dict:
+    """Return OpenAI-style logprob data for one generated token.
+
+    OpenAI reports log-probabilities over the model distribution (temperature
+    does not change the reported logprobs). The chosen token's id/text is
+    filled by the caller.
+    """
+    if logits.ndim != 1 or logits.size == 0:
+        raise ValueError("logits must be a non-empty 1-D array")
+    x = logits.astype(np.float64)
+    m = float(np.max(x))
+    lse = m + float(np.log(np.sum(np.exp(x - m))))
+    lp = float(x[int(token_id)] - lse)
+    top: list[tuple[int, float]] = []
+    if top_n > 0:
+        k = min(int(top_n), int(logits.size))
+        if k < logits.size:
+            part = np.argpartition(-x, k - 1)[:k]
+        else:
+            part = np.arange(logits.size)
+        order = np.argsort(-x[part], kind="stable")
+        idx = part[order]
+        top = [(int(i), float(x[int(i)] - lse)) for i in idx]
+    return {"token_id": int(token_id), "logprob": lp, "top": top}
