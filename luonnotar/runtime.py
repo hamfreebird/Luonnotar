@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import random
+import sys
 import threading
 import time
 from collections.abc import Iterable, Iterator
@@ -449,8 +450,10 @@ class LuonnotarRuntime:
                     k = max(1, min(int(self.options.dflash_draft_tokens), remaining))
                     t_round = time.perf_counter()
                     drafts = service.propose(anchor, k)
+                    t_draft_done = time.perf_counter()
                     block = [anchor] + list(drafts)
                     logits_all, feats_block = self.session.eval_all(block, return_features=True)
+                    t_verify_done = time.perf_counter()
                     outputs: list[int] = []
                     if params.temperature <= 0:
                         for i in range(k):
@@ -508,6 +511,13 @@ class LuonnotarRuntime:
                         service.update_context(feats_block[:published])
                         anchor = int(outputs[published - 1])
                     decode_elapsed += time.perf_counter() - t_round
+                    if os.environ.get("LUONNOTAR_DSPEC_DEBUG"):
+                        print(
+                            f"[dspec] k={k} draft={t_draft_done-t_round:.3f}s "
+                            f"verify={t_verify_done-t_draft_done:.3f}s "
+                            f"accepted={len(outputs)-1} published={published}",
+                            file=sys.stderr, flush=True,
+                        )
                     if round_stop:
                         if published > 0:
                             t_eval = time.perf_counter()

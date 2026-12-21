@@ -119,3 +119,11 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   13-token `eval_capture` 从约 4.6 s 降到 1.95 s。输出 top token 与 XMX 路径一致；
   该路径仍是 CPU 计算，尚不能单独达到 20 tok/s。环境变量 `LUONNOTAR_NO_CPU_BATCH=1`
   可关闭该分支。
+- **同一轮继续优化**：输出行两两共享激活（R2×TB4）、批量线程数调为 10 后，
+  16-token `eval_all` 进一步降到约 **0.95 s**（445B MAC，约 470–500 GMAC/s）；
+  8 线程约 1.05 s。DFlash drafter 的 36 个 Q4_K 矩阵乘改为调用该 C++ CPU 批量内核
+  （其余 BF16/conv/attention/selector 仍为原 NumPy 参考），K=15 权重热后每轮 draft
+  约 0.56 s（首次约 1.53 s），目标 verify 约 1.0 s。实测 24 token K=15 端到端约 11.4 s
+  （decode 9.34 s，约 2.6 tok/s；含首个 token 与 prefill 约 2.1 tok/s），仍未达到 20 tok/s。
+  `LUONNOTAR_DSPEC_DEBUG=1` 可打印每轮 draft/verify 时间与接受数。该混合 drafter 使用
+  W4A8 draft 激活（proposer，不影响目标无损性），接受率会低于纯 W4A16 NumPy 参考。

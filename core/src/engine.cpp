@@ -589,7 +589,7 @@ void Session::linear_w4a8_batch(const QuantTensor& w, const float* x, uint32_t T
     const float* scales = w.scales;
     const float* biases = w.biases;
     const uint32_t row_code_bytes = cols / 2;
-    const int nthreads = (int)engine->threads;
+    const int nthreads = (int)std::min<uint32_t>(std::max<uint32_t>(1, std::thread::hardware_concurrency()), 10);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nthreads)
 #endif
@@ -688,7 +688,7 @@ void Session::linear_w4a8_batch_fast(const QuantTensor& w, const float* x, uint3
     const float* scales = w.scales;
     const float* biases = w.biases;
     const uint32_t row_code_bytes = cols / 2;
-    const int nthreads = (int)engine->threads;
+    const int nthreads = (int)std::min<uint32_t>(std::max<uint32_t>(1, std::thread::hardware_concurrency()), 10);
     constexpr int kTB = 4;
     auto dot_of = [](__m256i prod) -> int32_t {
         __m128i s = _mm_add_epi32(_mm256_castsi256_si128(prod), _mm256_extracti128_si256(prod, 1));
