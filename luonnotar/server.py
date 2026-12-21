@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import threading
 import time
 import uuid
@@ -21,6 +23,14 @@ from .sampling import SamplingParams
 
 class RequestError(ValueError):
     pass
+
+
+def _log(message: str) -> None:
+    print(f"[luonnotar][{time.strftime('%H:%M:%S')}] {message}", file=sys.stderr, flush=True)
+
+
+def _content_logging_enabled() -> bool:
+    return os.environ.get("LUONNOTAR_LOG_CONTENT", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _normalize_content_for_chat(content: Any) -> Any:
@@ -275,10 +285,52 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(payload)
+            _log(f"http {self.command} {self.path} status={code} response_bytes={len(payload)}")
             self.close_connection = True
 
         def _send_error(self, code: int, message: str, err_type: str = "invalid_request_error") -> None:
+            _log(f"error status={code} type={err_type} message={message}")
             self._send_json(code, {"error": {"message": message, "type": err_type, "code": code}})
+
+        def _log_chat(self, status: int, *, result: Any = None, usage: dict[str, Any] | None = None,
+                      timings: dict[str, Any] | None = None, finish_reason: str | None = None,
+                      error: str | None = None, content_parts: list[str] | None = None) -> None:
+            prompt_tokens = completion_tokens = reused_tokens = 0
+            prefill = decode = 0.0
+            ttft = None
+            if result is not None:
+                prompt_tokens = int(result.prompt_tokens)
+                completion_tokens = int(result.completion_tokens)
+                reused_tokens = int(result.reused_tokens)
+                prefill = float(result.prefill_seconds)
+                decode = float(result.decode_seconds)
+                ttft = result.time_to_first_token
+                finish_reason = finish_reason or result.finish_reason
+                if _content_logging_enabled():
+                    _log("response content=" + json.dumps({
+                        "content": result.content, "reasoning_content": result.reasoning_content,
+                        "tool_calls": result.tool_calls,
+                    }, ensure_ascii=False))
+            elif usage is not None:
+                prompt_tokens = int(usage.get("prompt_tokens", 0))
+                completion_tokens = int(usage.get("completion_tokens", 0))
+                if timings:
+                    prefill = float(timings.get("prefill_seconds", 0.0))
+                    decode = float(timings.get("decode_seconds", 0.0))
+                    reused_tokens = int(timings.get("reused_tokens", 0))
+                    ttft = timings.get("time_to_first_token")
+            elapsed = time.perf_counter() - getattr(self, "_request_started", time.perf_counter())
+            e2e = (completion_tokens / elapsed) if elapsed > 0 and completion_tokens else 0.0
+            _log(
+                f"chat status={status} elapsed_s={elapsed:.3f} prompt_tokens={prompt_tokens} "
+                f"completion_tokens={completion_tokens} reused_tokens={reused_tokens} "
+                f"prefill_s={prefill:.4f} decode_s={decode:.4f} "
+                f"ttft_s={ttft if ttft is not None else 'n/a'} e2e_tok_s={e2e:.3f} "
+                f"finish={finish_reason or 'n/a'}"
+                + (f" error={error}" if error else "")
+            )
+            if content_parts and _content_logging_enabled():
+                _log("response stream content=" + json.dumps("".join(content_parts), ensure_ascii=False))
 
         def do_OPTIONS(self) -> None:  # noqa: N802
             self.send_response(204)
@@ -320,6 +372,7 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
             self._send_error(404, f"unknown path: {path}", "not_found")
 
         def do_POST(self) -> None:  # noqa: N802
+            self._request_started = time.perf_counter()
             path = self.path.split("?", 1)[0]
             if path not in ("/v1/chat/completions", "/chat/completions"):
                 self._send_error(404, f"unknown path: {path}", "not_found")
@@ -332,11 +385,15 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                 body = json.loads(raw.decode("utf-8"))
                 if not isinstance(body, dict):
                     raise RequestError("request body must be a JSON object")
+                if _content_logging_enabled():
+                    _log("request content=" + json.dumps(body, ensure_ascii=False))
                 request = prepare_chat_request(state.runtime, body)
             except (RequestError, ChatTemplateError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+                self._log_chat(400, error=str(exc))
                 self._send_error(400, str(exc))
                 return
             except Exception as exc:
+                self._log_chat(500, error=str(exc))
                 self._send_error(500, f"internal error: {exc}", "server_error")
                 return
 
@@ -382,9 +439,12 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                         "reused_tokens": result.reused_tokens,
                     },
                 })
+                self._log_chat(200, result=result)
             except (RequestError, ValueError, ChatTemplateError, CoreError) as exc:
+                self._log_chat(400, error=str(exc))
                 self._send_error(400, str(exc))
             except Exception as exc:
+                self._log_chat(500, error=str(exc))
                 self._send_error(500, f"generation failed: {exc}", "server_error")
 
         def _stream_chat(self, request: dict[str, Any]) -> None:
@@ -409,6 +469,8 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
 
             usage = None
             timings = None
+            finish_reason = None
+            content_parts: list[str] = []
             pending_lp: list[dict[str, Any]] = []
             finished = False
             try:
@@ -450,6 +512,7 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                         }))
                     self.wfile.write(b"data: [DONE]\n\n")
                     self.wfile.flush()
+                    self._log_chat(200, result=result)
                     return
                 with state.lock:
                     gen_kwargs = {}
@@ -466,6 +529,7 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                         if etype == "token_logprob":
                             pending_lp.append(event["entry"])
                         elif etype == "content" and event.get("text"):
+                            content_parts.append(event["text"])
                             delta = {"content": event["text"]}
                             if pending_lp:
                                 content_lp = []
@@ -483,6 +547,7 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                             self.wfile.write(_sse_payload(chunk(delta)))
                             self.wfile.flush()
                         elif etype == "reasoning" and event.get("text"):
+                            content_parts.append(event["text"])
                             rdelta: dict[str, Any] = {"reasoning_content": event["text"]}
                             if pending_lp:
                                 rdelta["logprobs"] = {"content": [{
@@ -505,6 +570,7 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                             }]})))
                             self.wfile.flush()
                         elif etype == "done":
+                            finish_reason = event["finish_reason"]
                             timings = {
                                 "prefill_seconds": event.get("prefill_seconds", 0.0),
                                 "decode_seconds": event.get("decode_seconds", 0.0),
@@ -533,9 +599,13 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                     }))
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
+                self._log_chat(200, usage=usage, timings=timings, finish_reason=finish_reason,
+                               content_parts=content_parts)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                self._log_chat(499, error="client disconnected")
                 return
             except Exception as exc:
+                self._log_chat(500, error=str(exc))
                 try:
                     self.wfile.write(_sse_payload({"error": {"message": str(exc), "type": "server_error"}}))
                     self.wfile.write(b"data: [DONE]\n\n")

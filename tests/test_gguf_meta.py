@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import struct
+import json
 from pathlib import Path
 
 import pytest
 
+from luonnotar.core import ensure_prepared
 from luonnotar.gguf_meta import GGUFError, read_gguf_metadata
 
 
@@ -40,3 +42,30 @@ def test_reject_bad_magic(tmp_path: Path) -> None:
     p.write_bytes(b"NOPE" + b"\0" * 32)
     with pytest.raises(GGUFError):
         read_gguf_metadata(p)
+
+
+def test_read_metadata_sidecar_without_gguf(tmp_path: Path) -> None:
+    p = tmp_path / "toy.gguf"
+    _build_toy_gguf(p)
+    meta = read_gguf_metadata(p)
+    Path(str(p) + ".meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    p.unlink()
+    loaded = read_gguf_metadata(p)
+    assert loaded["fields"]["general.architecture"] == "toy"
+    assert loaded["tensor_count"] == 0
+
+
+def test_read_exported_fields_sidecar(tmp_path: Path) -> None:
+    p = tmp_path / "exported.gguf"
+    Path(str(p) + ".meta.json").write_text(json.dumps({"general.architecture": "toy", "x": 2}),
+                                             encoding="utf-8")
+    loaded = read_gguf_metadata(p)
+    assert loaded["fields"] == {"general.architecture": "toy", "x": 2}
+
+
+def test_ensure_prepared_accepts_existing_lnf_without_gguf(tmp_path: Path) -> None:
+    p = tmp_path / "toy.gguf"
+    lnf = tmp_path / "luonnotar-cache" / "toy" / "weights.lnf"
+    lnf.parent.mkdir(parents=True)
+    lnf.write_bytes(b"LNF1")
+    assert ensure_prepared(p) == lnf

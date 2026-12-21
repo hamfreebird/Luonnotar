@@ -99,6 +99,8 @@ python -m luonnotar prepare --gguf D:\models\muse-glimmer\model-ded20b3bb3e9.ggu
 
 默认缓存位置为 `<gguf 目录>\luonnotar-cache\<gguf 文件名去扩展名>\weights.lnf`，可用 `--cache-dir` 覆盖，`--force` 强制重建。主模型缓存约 14.8 GB；首次准备需要读取并校验全部 Q4_K block，耗时约 20 秒量级（视磁盘而定）。
 
+`prepare` 还会在主 GGUF 旁保存约 10 MB 的 `<文件名>.gguf.meta.json`（tokenizer/聊天模板/模型metadata，不含权重）。确认 LNF1 已生成且该 sidecar 存在后，可删除15GB的主模型原始 GGUF；服务会用 sidecar + LNF1 冷启动。DFlash/mmproj 原始 GGUF 仍分别用于 drafter BF16 辅助权重与视觉输入，不要删除。
+
 `run`/`chat`/`serve` 等命令在缓存缺失时会自动准备；也可以先单独运行 `prepare` 以便观察进度。
 
 DFlash drafter 使用同一个准备流程生成独立的 LNF1 缓存（其中包含 BF16 辅助张量），不再依赖 NumPy 反量化缓存。
@@ -134,12 +136,19 @@ GPU 是否可用、驻留层数等信息会出现在 `doctor` 与启动日志中
 
 ```powershell
 .\start_server.bat                       # 使用 server.conf 的 PRESET（默认64k）
+.\start_32k.bat                          # 固定32K快捷入口（32768）
+.\start_64k.bat                          # 固定64K快捷入口（65536）
+.\start_128k.bat                         # 固定128K快捷入口（131072）
 .\start_server.bat --preset 128k         # 覆盖为128K上下文
 .\start_server.bat --port 8081 --context 4096 --no-dflash   # 命令行最终覆盖
 .\start_server.bat --config D:\configs\luonnotar-server.conf --preset 64k
 ```
 
 优先级：命令行 > `--preset` > `server.conf`。相对 `GGUF` 路径按仓库根目录解析；MMPROJ/DFlash路径留空则按主 GGUF 同目录自动发现。配置文件可在运行时编辑，然后重启 bat。当前服务单请求串行、无 API key（仅应绑定可信本地/内网地址）。
+
+启动器会在子进程启动前打印详细诊断：预设/context/host/port/threads/GPU策略、解析后的 GGUF、`.gguf.meta.json`、LNF1、DFlash、mmproj、warm state 各文件的存在性/大小、DLL、最终命令与正文日志开关。HTTP 服务逐请求打印状态、prompt/completion/reused tokens、prefill/decode/TTFT、e2e tok/s 和 finish reason；默认不写 messages 或回复正文，只有显式设置 `LUONNOTAR_LOG_CONTENT=1` 才输出正文。
+
+**删除主模型原始 GGUF 后启动**：只要保留了 `model-*.gguf.meta.json` metadata sidecar 和 `luonnotar-cache/<stem>/weights.lnf`，`start_server.bat`/各快捷入口仍可启动；文本、DFlash、视觉均可用（视觉/DFlash 的原始 GGUF 仍保留）。不要删除 metadata sidecar、LNF1、DFlash GGUF 或 mmproj GGUF。无主 GGUF 时 CLI 默认模型发现也会识别同目录的 `*.gguf.meta.json`；没有 LNF1 时仍需要原 GGUF 重新执行 `prepare`。
 
 长上下文热启动：先在 `server.conf` 设置 `WARM_STATE=<前缀>`（或命令行 `--warm-state <前缀>`）和 `DRAFT_TOKENS=15`，启动时恢复 `.lnrs` KV、DFlash 特征和 prompt-end logits；前缀由 `scripts/bench_long_context.py --state-prefix` 或 `scripts/extend_warm_state.py` 生成。warm state 与模型/context/DFlash 配置需匹配；恢复后的最终轮不再重复计算已完成 prompt 的 prefill。
 

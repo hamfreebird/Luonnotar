@@ -200,12 +200,16 @@ def ensure_prepared(
     force: bool = False,
 ) -> Path:
     gguf = Path(gguf_path).resolve()
-    if not gguf.is_file():
-        raise CoreError(f"GGUF file not found: {gguf}")
     cache = Path(cache_dir).resolve() if cache_dir else default_cache_dir(gguf)
     lnf = cache / "weights.lnf"
-    if not force and lnf.is_file() and lnf.stat().st_mtime >= gguf.stat().st_mtime:
-        return lnf
+    if not force and lnf.is_file():
+        if not gguf.is_file() or lnf.stat().st_mtime >= gguf.stat().st_mtime:
+            return lnf
+    if not gguf.is_file():
+        raise CoreError(
+            f"GGUF file not found and no prepared LNF1 cache at {lnf}; "
+            f"restore the GGUF to rebuild the cache"
+        )
     return prepare_model(gguf, cache)
 
 

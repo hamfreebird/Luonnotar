@@ -6,6 +6,7 @@ front end never needs to allocate or touch a 15 GB model file.
 
 from __future__ import annotations
 
+import json
 import struct
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -86,6 +87,25 @@ def read_gguf_metadata(path: str | Path) -> dict[str, Any]:
     """
 
     path = Path(path)
+    if not path.is_file():
+        sidecar = Path(str(path) + ".meta.json")
+        if not sidecar.is_file():
+            raise FileNotFoundError(f"GGUF file and metadata sidecar not found: {path}")
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+        # Sidecars created by read_gguf_metadata() have the same top-level
+        # structure. Older exported sidecars store the fields dict directly.
+        if "fields" in data and isinstance(data["fields"], dict):
+            return data
+        fields = data if isinstance(data, dict) else {}
+        return {
+            "version": int(data.get("version", 3)) if isinstance(data, dict) else 3,
+            "tensor_count": int(data.get("tensor_count", 0)) if isinstance(data, dict) else 0,
+            "metadata_kv_count": int(data.get("metadata_kv_count", len(fields)))
+            if isinstance(data, dict) else len(fields),
+            "fields": fields,
+            "metadata_end_offset": int(data.get("metadata_end_offset", 0))
+            if isinstance(data, dict) else 0,
+        }
     with path.open("rb") as f:
         magic = _read_exact(f, 4)
         if magic != b"GGUF":

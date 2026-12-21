@@ -6,6 +6,9 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
 
 ### Added
 
+- GGUF-less main-model warm start: a 10.3 MB `*.gguf.meta.json` metadata sidecar plus the existing LNF1 cache is enough to run text, DFlash and vision; the 15.7 GB original main GGUF can be deleted. DFlash/mmproj original GGUFs remain required.
+- `start_32k.bat`, `start_64k.bat`, `start_128k.bat` shortcut entry points and a `32k` preset (32768), in addition to `start_server.bat --preset` and `server.conf`.
+- Detailed launcher diagnostics (preset/config, resolved paths and file sizes, GGUF/sidecar/LNF/DFlash/mmproj/warm-state checks, DLL, effective arguments) and per-request HTTP logs (status, prompt/completion/reused tokens, prefill/decode/TTFT, e2e tok/s, finish reason). Prompt/response text is logged only when `LUONNOTAR_LOG_CONTENT=1`.
 - C++20 / SYCL runtime core for Muse Glimmer 1.5 30B INT4 (Q4_K) on Windows, with LNF1 lossless weight preparation and mmap loading.
 - CPU AVX-VNNI W4A8 GEMV and vector-accumulated batched W4A8 kernels for short verification/prefill blocks.
 - SYCL / Level Zero GPU GEMV, budgeted weight residency (`layers` / `rows` policies), and XMX int8 batched prefill with CPU fallback.
@@ -35,7 +38,7 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
 
 ### Validation and known scope
 
-- Unit tests: 34 passed, 1 skipped.
+- Unit tests: 37 passed, 1 skipped with model files present. After removing the original main GGUF, model-dependent tests skip automatically; the non-model suite is 19 passed, 19 skipped.
 - Lossless smoke: DFlash speculative output matched ordinary greedy decoding token-for-token for 8 tokens on the same target verification path.
 - Static-image QA smoke: a 56×56 red test image was answered correctly through CLI `--image`.
 - Final acceptance measurement (release benchmark scope: ctx=512, high-confidence repetitive prompt, 128 output tokens, default resident DFlash with adaptive K): **decode 12.31 tok/s, end-to-end 10.61 tok/s**.

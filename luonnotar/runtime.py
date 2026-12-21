@@ -43,8 +43,11 @@ class LuonnotarRuntime:
     def __init__(self, options: RuntimeOptions):
         self.options = options
         gguf = Path(options.gguf_path).resolve()
-        if not gguf.is_file():
-            raise FileNotFoundError(f"GGUF model not found: {gguf}")
+        if not gguf.is_file() and not Path(str(gguf) + ".meta.json").is_file():
+            raise FileNotFoundError(
+                f"GGUF model or metadata sidecar not found: {gguf} "
+                f"(expected the .gguf or {gguf.name}.meta.json)"
+            )
         self.gguf_path = gguf
         self.tokenizer = MuseTokenizer.from_gguf(gguf)
         self.chat_template = ChatTemplate(self.tokenizer.config.chat_template)

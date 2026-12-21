@@ -39,7 +39,7 @@ DFlash 默认配置的无损性 smoke 中，投机输出与关闭 DFlash 的普�
 - Visual Studio / MSVC C++ 构建工具（用于构建核心）
 - Intel Core i5-12490F 或支持 AVX-VNNI 的兼容 x86 CPU（当前严格特化目标）
 - Python ≥ 3.10；依赖见 [pyproject.toml](pyproject.toml)
-- 模型**不随仓库分发**：主 Muse Glimmer 1.5 30B INT4 Q4_K GGUF，可选视觉 `mmproj-*.gguf` 和 `dflash-*.gguf`
+- 模型**不随仓库分发**：主 Muse Glimmer 1.5 30B INT4 Q4_K GGUF（准备好 LNF1 并保留 `*.gguf.meta.json` sidecar 后，可删除15GB原始主GGUF），可选视觉 `mmproj-*.gguf` 和 `dflash-*.gguf`
 
 模型来源、文件校验值与官方链接见 [环境文档](docs/ENVIRONMENT.md) 与 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
@@ -74,8 +74,12 @@ python -m luonnotar run --image .\red.png --prompt "What is the dominant color? 
 # 8. 本地 OpenAI 兼容服务（单请求串行）
 python -m luonnotar serve --host 127.0.0.1 --port 8080 --context 4096 --gpu-budget-mb 3072
 
-# 9. 或使用一键启动脚本（server.conf + --preset 64k/128k + 命令行覆盖）
-.\start_server.bat --preset 64k
+# 9. 或使用一键启动脚本（server.conf + --preset 32k/64k/128k + 命令行覆盖）
+.\start_32k.bat       # 32K上下文快捷入口
+.\start_64k.bat       # 64K上下文快捷入口
+.\start_128k.bat      # 128K上下文快捷入口
+# 启动器会打印路径/文件大小/配置/加载诊断；逐请求打印 tokens、reused、prefill/decode、TTFT 与 e2e。
+# 默认不记录 messages/回复正文；仅在显式设置 $env:LUONNOTAR_LOG_CONTENT="1" 时输出正文。
 ```
 
 更多 CLI 参数、会话续聊、HTTP 请求格式和环境变量见 [使用文档](docs/USAGE.md)；构建排错见 [构建文档](docs/BUILD.md)。

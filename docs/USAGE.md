@@ -165,6 +165,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8080/v1/chat/completions `
 | `LUONNOTAR_GPU_ATTENTION` | `0` 关闭 GPU attention，回退 CPU 单 query attention |
 | `LUONNOTAR_NO_SPARSE_GLOBAL` | `1` 关闭长上下文检索稀疏全局 attention，强制全稠密 KV |
 | `LUONNOTAR_SPARSE_TAIL` / `LUONNOTAR_SPARSE_WINDOW` | 稀疏全局 attention 的稠密尾部长度（默认128）/稀有query token历史窗口半径（默认4） |
+| `LUONNOTAR_LOG_CONTENT` | `1` 时才在服务 stderr 记录完整请求 JSON 和回复正文；默认只记配置/路径/计时/token 等元数据，不记录正文 |
 | `LUONNOTAR_NO_CPU_BATCH` | `1` 禁用短批次 CPU AVX-VNNI 批量路径，用于对照 |
 | `LUONNOTAR_BATCH_THREADS` | 覆盖 CPU 批量内核线程数（默认自动，最多 10） |
 | `LUONNOTAR_XMX_FP16` | 实验性 BF16 XMX 验证路径；比默认 CPU 批量慢，不建议日常使用 |

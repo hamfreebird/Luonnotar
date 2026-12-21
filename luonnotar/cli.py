@@ -15,6 +15,7 @@ from . import __version__
 from .chat import ChatTemplateError
 from .core import CoreError, core_version, default_cache_dir, ensure_prepared, find_core_dll
 from .generation import GenerationResult
+from .gguf_meta import read_gguf_metadata
 from .runtime import LuonnotarRuntime, RuntimeOptions
 from .sampling import SamplingParams
 from .tokenizer import MuseTokenizer
@@ -31,6 +32,14 @@ def _find_default_gguf() -> Path | None:
                 p for p in sorted(base.glob("*.gguf"))
                 if "mmproj" not in p.name.lower() and "dflash" not in p.name.lower()
             ]
+            if not candidates:
+                # A GGUF-less warm start keeps only the metadata sidecar next
+                # to the LNF1 cache (the large original GGUF may be removed).
+                candidates = [
+                    p.with_name(p.name[:-len(".meta.json")])
+                    for p in sorted(base.glob("*.gguf.meta.json"))
+                    if "mmproj" not in p.name.lower() and "dflash" not in p.name.lower()
+                ]
         except OSError:
             candidates = []
         if len(candidates) == 1:
@@ -158,6 +167,12 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     cache = lnf.parent
     print(f"prepared: {lnf} ({lnf.stat().st_size} bytes) in {time.perf_counter()-t0:.2f}s")
     print(f"cache dir: {cache}")
+    if gguf.is_file():
+        sidecar = Path(str(gguf) + ".meta.json")
+        if not sidecar.is_file() or sidecar.stat().st_mtime < gguf.stat().st_mtime:
+            sidecar.write_text(json.dumps(read_gguf_metadata(gguf), ensure_ascii=False), encoding="utf-8")
+        print(f"metadata sidecar: {sidecar} ({sidecar.stat().st_size} bytes)")
+        print("  keep this sidecar if you remove the original main GGUF; the LNF1 cache is still required")
     return 0
 
 
@@ -177,7 +192,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if not gguf:
         print("GGUF: not found (pass --gguf)")
         return 0
-    print(f"GGUF: {gguf.resolve()} ({gguf.stat().st_size} bytes)")
+    gguf = gguf.resolve()
+    sidecar = Path(str(gguf) + ".meta.json")
+    if gguf.is_file():
+        print(f"GGUF: {gguf} ({gguf.stat().st_size} bytes)")
+    else:
+        print(f"GGUF: {gguf} (missing; expected for GGUF-less warm start)")
+    if sidecar.is_file():
+        print(f"metadata sidecar: {sidecar} ({sidecar.stat().st_size} bytes)")
+    if not gguf.is_file() and not sidecar.is_file():
+        print("GGUF metadata missing: restore the GGUF or its .gguf.meta.json sidecar", file=sys.stderr)
+        return 1
     lnf = (Path(args.cache_dir).resolve() if args.cache_dir else default_cache_dir(gguf)) / "weights.lnf"
     print(f"LNF1 cache: {lnf} ({'present' if lnf.is_file() else 'not built yet'})")
     if lnf.is_file() and not args.no_load:

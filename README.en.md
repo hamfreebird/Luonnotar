@@ -35,7 +35,7 @@ A DFlash smoke test matches ordinary greedy decoding token-for-token over 8 outp
 - Visual Studio MSVC C++ build tools
 - Intel Core i5-12490F or compatible AVX-VNNI x86 CPU (current specialized target)
 - Python ≥ 3.10; dependencies are in [pyproject.toml](pyproject.toml)
-- Model files are **not included**: main Muse Glimmer 1.5 30B INT4 Q4_K GGUF, optional vision `mmproj-*.gguf`, optional `dflash-*.gguf`. See [environment](docs/ENVIRONMENT.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
+- Model files are **not included**: main Muse Glimmer 1.5 30B INT4 Q4_K GGUF (after building LNF1 and keeping its `*.gguf.meta.json` sidecar, the 15 GB original main GGUF can be removed), optional vision `mmproj-*.gguf`, optional `dflash-*.gguf`. See [environment](docs/ENVIRONMENT.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## Quick start
 
@@ -66,6 +66,11 @@ python -m luonnotar run --image .\red.png --prompt "What is the dominant color? 
 
 # 8. Minimal OpenAI-compatible local server
 python -m luonnotar serve --host 127.0.0.1 --port 8080 --context 4096 --gpu-budget-mb 3072
+
+# 9. Shortcut launchers (server.conf + presets; detailed startup/request logs, no prompt text by default)
+.\start_32k.bat
+.\start_64k.bat
+.\start_128k.bat
 ```
 
 For full CLI/HTTP details see [usage (Chinese)](docs/USAGE.md). For building and troubleshooting see [build (Chinese)](docs/BUILD.md). The main documentation is in Chinese: [docs/README.md](docs/README.md).
