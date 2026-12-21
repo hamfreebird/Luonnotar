@@ -901,9 +901,19 @@ def selector_greedy(
 
     for i in range(k):
         row = unary[i]
-        # Stable sort descending; equal unary scores keep ascending token id.
-        order = np.argsort(-row, kind="stable")
-        ids = order[:top_k].astype(np.int64, copy=False)
+        # Linear-time shortlist instead of a full vocab sort. Use a partition,
+        # then restore the exact stable rule (score descending, token id
+        # ascending) including a possible tie at the top-k boundary.
+        part = np.argpartition(-row, top_k - 1)[:top_k]
+        ids = part[np.lexsort((part, -row[part]))].astype(np.int64, copy=False)
+        threshold = row[ids[-1]]
+        part_ties = int(np.count_nonzero(row[part] == threshold))
+        all_ties = int(np.count_nonzero(row == threshold))
+        if all_ties > part_ties:
+            greater = np.flatnonzero(row > threshold).astype(np.int64)
+            equal = np.flatnonzero(row == threshold)[: top_k - len(greater)].astype(np.int64)
+            ids = np.concatenate((greater, equal))
+            ids = ids[np.lexsort((ids, -row[ids]))]
         u = row[ids].astype(np.float32, copy=False)
         candidate_ids[i] = ids
         candidate_unary[i] = u

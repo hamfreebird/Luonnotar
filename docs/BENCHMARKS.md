@@ -127,3 +127,9 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   （decode 9.34 s，约 2.6 tok/s；含首个 token 与 prefill 约 2.1 tok/s），仍未达到 20 tok/s。
   `LUONNOTAR_DSPEC_DEBUG=1` 可打印每轮 draft/verify 时间与接受数。该混合 drafter 使用
   W4A8 draft 激活（proposer，不影响目标无损性），接受率会低于纯 W4A16 NumPy 参考。
+- selector 的逐 step top-k 从全词表稳定排序改为 `argpartition` + 边界并列修正，
+  分数并列时仍保持 token id 升序的旧规则。K=15 权重热后 draft 进一步降到
+  **0.29–0.30 s/轮**（首轮约 1.33 s 含 selector BF16 权重加载）；24-token 实测
+  端到端 9.26 s、decode 7.54 s（约 **3.2 tok/s decode / 2.6 tok/s 端到端**）。
+  selector 并列边界测试与现有 26 passed/1 skipped 单元测试、11 passed/1 skipped
+  DFlash 实验测试均通过。
