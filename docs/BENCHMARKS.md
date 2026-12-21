@@ -182,3 +182,8 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   ctx=512 一次全流程（含目标 prefill 与 DFlash context 更新）测得
   **decode 约 8.8 tok/s、端到端约 6.3–7.8 tok/s**（不同次运行因主机负载/热状态
   有波动；另有较冷的一次 decode 约 8.0）。尚未稳定达到 10 tok/s。
+- 第十轮（目标 10）继续尝试但无正收益，已全部回退：R4×TB4（4 行共享激活）
+  因寄存器溢出，16-token eval_all 由 0.725 s 变慢到 1.336 s；共享激活量化
+  prepared 内核因编译代码退化 0.71→0.85 s；BF16 `conv_proj` C++ AVX2 批量
+  线性反而慢于 NumPy OpenBLAS（约 10–12 ms vs 5–6 ms/次），未接入。当前最佳仍是
+  K7 + 常驻预加载 + layer_input taps 修复。
