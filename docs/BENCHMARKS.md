@@ -196,3 +196,6 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   在 `FastDFlashDraft` 中用 threadpoolctl 把该进程 BLAS 限制为 4 线程后，同负载下
   propose 由约 0.19–0.20 s 降到 0.16–0.17 s（约15%）。外部 WorkBuddy 的 ffmpeg
   字幕任务会占用4核，令绝对吞吐基准波动很大；需等其结束再取最终数。
+- DFlash 现为**默认自动启用**：RuntimeOptions.use_dflash 默认 true；Runtime
+  初始化时若同目录找到 drafter 就预载常驻，找不到则安全回退普通 decode；
+  CLI 增加 `--no-dflash`，`--draft-tokens` 默认 7。

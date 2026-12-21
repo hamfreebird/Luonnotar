@@ -62,15 +62,20 @@
   和 OpenAI `image_url` data URL 已接通（单图/多图）；仅静态图像，视频不做。
   参考实现一次小图视觉编码约 7–23 s，尚未 GPU 优化，也未与 HF 做最终 logits 对拍。
 - **DFlash-2**：`luonnotar/dflash_ref.py` 为 NumPy 参考实现；
-  `--dflash --draft-tokens N` 启用运行时投机解码，默认 K=15，贪心与正温度 coupled
-  采样分支均已跑通。实测 K=2 贪心输出与普通生成一致；K=15 小样本 raw unary 平均接受
-  4.25/15 drafts（并非官方统计）。当前仅作正确性/接入参考：权重热缓存约 1.2 s/轮，
-  目标 16-token 验证约 3.2–3.6 s/轮，远慢于普通 decode，因此**暂未默认开启**；
-  需要迁移到 C++/SYCL 并优化目标批量验证后才会成为默认路径。
+  生产路径现由 `FastDFlashDraft` 混合实现（Q4_K 矩阵乘走 C++ AVX-VNNI CPU 批量内核，
+  其余 BF16/attention/conv/selector 仍为 NumPy）提供；当主 GGUF 同目录存在
+  `dflash-*.gguf` 时 **默认自动启用**并常驻预热，`--no-dflash` 可关闭。
+  默认 K=7（`--draft-tokens` 可调）；目标特征采用与 llama.cpp 一致的
+  `layer_input` taps `[2,14,26,38,50]`，K=6 的 60 个 proposals 接受 37 个（与
+  llama.cpp 相同），K=7 平均约 5.2 tokens/round。贪心与正温度 coupled 采样分支
+  均已跑通；K=2 贪心输出与普通生成一致。
 - 需要 `Pillow` 与 `scipy`（`pip install -e ".[vision]"`）；不启用图像功能时仍不需要它们。
-- **20 tok/s 目标尚未达到**：当前短上下文无 draft decode 约 2.99 tok/s，参考 DFlash
-  路径约 1 tok/s。后续首要工作是 XMX 权重预取/流水、批量目标验证加速、C++/GPU DFlash
-  前向与 ≤32K GPU attention；在实测达标前不得宣称达到 20 tok/s。
+- **目标已下调为 10 tok/s，仍未稳定达到**：CPU AVX-VNNI 批量内核 + vecacc 后，
+  16-token `eval_all` 约 0.71 s（每轮流式读取约 14.8 GB 权重，接近主机内存带宽）；
+  预热后 K=7、48-token、ctx=512 实测最好 decode 约 8.8 tok/s、端到端约
+  6.3–7.8 tok/s（外部 WorkBuddy ffmpeg 字幕任务占 4 核时会显著波动）。
+  仍需将 T8 目标验证压到约 0.35–0.38 s 并缩短 draft/prefill，以及后续 ≤32K
+  GPU attention；在实测达标前不得宣称达到 10 tok/s。
 
 ### 数值说明
 

@@ -34,7 +34,7 @@ class RuntimeOptions:
     mmproj_path: str | None = None
     max_image_tokens: int = 4096
     dflash_path: str | None = None
-    use_dflash: bool = False
+    use_dflash: bool = True
     dflash_draft_tokens: int = 7
 
 
@@ -65,8 +65,15 @@ class LuonnotarRuntime:
         self._lock = threading.Lock()
         self._vision = None
         self._dflash = None
+        self._dflash_enabled = False
         if self.options.use_dflash:
-            self._get_dflash()
+            try:
+                self._get_dflash()
+                self._dflash_enabled = True
+            except RuntimeError:
+                if self.options.dflash_path:
+                    raise
+                self._dflash_enabled = False
 
     def close(self) -> None:
         if getattr(self, "_vision", None) is not None:
@@ -223,7 +230,7 @@ class LuonnotarRuntime:
                 f"prompt needs {len(prompt_ids)} tokens and context is {self.context_size}"
             )
         max_new = min(params.max_tokens, self.context_size - len(prompt_ids))
-        if self.options.use_dflash and mixed_embeddings is None and max_new > 0:
+        if self._dflash_enabled and mixed_embeddings is None and max_new > 0:
             yield from self._generate_spec(
                 prompt_ids, params, stop=stop, tool_mode=tool_mode, raw=raw
             )
