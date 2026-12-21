@@ -181,7 +181,7 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
         const bool use_cpu_batch = (Treal <= 16) && !std::getenv("LUONNOTAR_NO_CPU_BATCH");
         auto gemm_prof = [&](const QuantTensor& w, const float* xin, float* y) {
             const auto gstart = std::chrono::steady_clock::now();
-            if (use_cpu_batch) linear_w4a8_batch(w, xin, Treal, y);
+            if (use_cpu_batch) linear_w4a8_batch_fast(w, xin, Treal, y);
             else gpu_xmx_gemm(e.gpu, w, Tpad, Treal, y);
             if (prof) prof_gemm += secs_since(gstart);
         };
@@ -389,7 +389,7 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                         rmsnorm(hid.data() + (size_t)t * n_embd, out_norm_w, n_embd, h.rms_eps,
                                 norm_all.data() + (size_t)t * n_embd);
                     std::vector<float> lg_all((size_t)Treal * h.n_vocab);
-                    linear_w4a8_batch(wout, norm_all.data(), Treal, lg_all.data());
+                    linear_w4a8_batch_fast(wout, norm_all.data(), Treal, lg_all.data());
                     for (uint32_t t = 0; t < Treal; ++t) {
                         float* row = lg_all.data() + (size_t)t * h.n_vocab;
                         if (softcap > 0.0f) {

@@ -101,6 +101,7 @@ struct Session {
     // CPU W4A8 GEMM: x is [T][cols], y is [T][rows]. Weights are read once per
     // 16-token block, which is the fast path for prompt/verification batches.
     void linear_w4a8_batch(const QuantTensor& w, const float* x, uint32_t T, float* y);
+    void linear_w4a8_batch_fast(const QuantTensor& w, const float* x, uint32_t T, float* y);
     std::string stats_json() const;
 
 private:

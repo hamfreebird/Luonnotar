@@ -243,6 +243,8 @@ bool Engine::load(const std::filesystem::path& path, uint32_t threads_in, std::s
             }
         } else if (e.storage_type == LNF_TENSOR_F32) {
             if (e.data_bytes != e.rows * 4) { err = std::string("invalid F32 tensor bounds: ") + e.name; return false; }
+        } else if (e.storage_type == LNF_TENSOR_BF16) {
+            if (e.data_bytes != e.rows * 2) { err = std::string("invalid BF16 tensor bounds: ") + e.name; return false; }
         } else {
             err = std::string("unknown LNF1 tensor storage type for ") + e.name; return false;
         }
@@ -564,10 +566,24 @@ void Session::linear_w4a8_batch(const QuantTensor& w, const float* x, uint32_t T
     std::vector<int32_t> bxsum((size_t)T * groups);
     std::vector<float> bscale(T);
     for (uint32_t t = 0; t < T; ++t) {
-        quantize_input(x + (size_t)t * cols, cols);
-        std::memcpy(bqx.data() + (size_t)t * cols, qx.data(), cols);
-        std::memcpy(bxsum.data() + (size_t)t * groups, xsum.data(), (size_t)groups * 4);
-        bscale[t] = act_scale;
+        const float* row = x + (size_t)t * cols;
+        float amax = 0.0f;
+        for (uint32_t i = 0; i < cols; ++i) amax = std::max(amax, std::fabs(row[i]));
+        float scale = half_round(std::max(amax / 127.0f, 1.0f / 16777216.0f));
+        if (!(scale > 0.0f)) scale = 1.0f / 16777216.0f;
+        bscale[t] = scale;
+        for (uint32_t g = 0; g < groups; ++g) {
+            int32_t sum = 0;
+            const uint32_t base = g * 256;
+            for (uint32_t i = 0; i < 256; ++i) {
+                float v = std::nearbyintf(row[base + i] / scale);
+                v = std::max(-127.0f, std::min(127.0f, v));
+                const int8_t q = (int8_t)(int)v;
+                bqx[(size_t)t * cols + base + i] = q;
+                sum += q;
+            }
+            bxsum[(size_t)t * groups + g] = sum;
+        }
     }
     const uint8_t* codes = w.codes;
     const float* scales = w.scales;
@@ -635,6 +651,104 @@ void Session::linear_w4a8_batch(const QuantTensor& w, const float* x, uint32_t T
                 y[(size_t)(t0 + tt) * rows + r] = bscale[t0 + tt] * acc[tt];
         }
     }
+}
+
+void Session::linear_w4a8_batch_fast(const QuantTensor& w, const float* x, uint32_t T, float* y) {
+#if !defined(__AVXVNNI__) || (!defined(__x86_64__) && !defined(_M_X64))
+    linear_w4a8_batch(w, x, T, y);
+    return;
+#else
+    if (w.cols != w.groups * 256) throw std::runtime_error("bad batch linear tensor groups");
+    if (T == 0) return;
+    const uint32_t cols = w.cols, rows = (uint32_t)w.rows, groups = w.groups;
+    if ((rows & 1u) != 0) { linear_w4a8_batch(w, x, T, y); return; }
+    std::vector<int8_t> bqx((size_t)T * cols);
+    std::vector<int32_t> bxsum((size_t)T * groups);
+    std::vector<float> bscale(T);
+    for (uint32_t t = 0; t < T; ++t) {
+        const float* row = x + (size_t)t * cols;
+        float amax = 0.0f;
+        for (uint32_t i = 0; i < cols; ++i) amax = std::max(amax, std::fabs(row[i]));
+        float scale = half_round(std::max(amax / 127.0f, 1.0f / 16777216.0f));
+        if (!(scale > 0.0f)) scale = 1.0f / 16777216.0f;
+        bscale[t] = scale;
+        for (uint32_t g = 0; g < groups; ++g) {
+            int32_t sum = 0;
+            for (uint32_t i = 0; i < 256; ++i) {
+                float v = std::nearbyintf(row[g * 256 + i] / scale);
+                v = std::max(-127.0f, std::min(127.0f, v));
+                const int8_t q = (int8_t)(int)v;
+                bqx[(size_t)t * cols + g * 256 + i] = q;
+                sum += q;
+            }
+            bxsum[(size_t)t * groups + g] = sum;
+        }
+    }
+    const uint8_t* codes = w.codes;
+    const float* scales = w.scales;
+    const float* biases = w.biases;
+    const uint32_t row_code_bytes = cols / 2;
+    const int nthreads = (int)engine->threads;
+    constexpr int kTB = 4;
+    auto dot_of = [](__m256i prod) -> int32_t {
+        __m128i s = _mm_add_epi32(_mm256_castsi256_si128(prod), _mm256_extracti128_si256(prod, 1));
+        s = _mm_hadd_epi32(s, s);
+        s = _mm_hadd_epi32(s, s);
+        return _mm_cvtsi128_si32(s);
+    };
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+#endif
+    for (int64_t r0 = 0; r0 < (int64_t)rows; r0 += 2) {
+        const uint64_t rr0 = (uint64_t)r0, rr1 = (uint64_t)r0 + 1;
+        const uint8_t* rc0 = codes + rr0 * row_code_bytes;
+        const uint8_t* rc1 = codes + rr1 * row_code_bytes;
+        const float* rs0 = scales + rr0 * groups;
+        const float* rs1 = scales + rr1 * groups;
+        const float* rb0 = biases + rr0 * groups;
+        const float* rb1 = biases + rr1 * groups;
+        for (uint32_t t0 = 0; t0 < T; t0 += kTB) {
+            const uint32_t tb = std::min<uint32_t>(kTB, T - t0);
+            float acc0[kTB] = {0}, acc1[kTB] = {0};
+            const __m256i mask0f = _mm256_set1_epi8(0x0f);
+            for (uint32_t g = 0; g < groups; ++g) {
+                __m256i p0[kTB], p1[kTB];
+#pragma unroll
+                for (int tt = 0; tt < kTB; ++tt) { p0[tt] = _mm256_setzero_si256(); p1[tt] = _mm256_setzero_si256(); }
+                for (uint32_t c = 0; c < 4; ++c) {
+                    const __m256i pk0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rc0 + (size_t)g * 128 + c * 32));
+                    const __m256i pk1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rc1 + (size_t)g * 128 + c * 32));
+                    const __m256i lo0 = _mm256_and_si256(pk0, mask0f), lo1 = _mm256_and_si256(pk1, mask0f);
+                    const __m256i hi0 = _mm256_and_si256(_mm256_srli_epi16(pk0, 4), mask0f);
+                    const __m256i hi1 = _mm256_and_si256(_mm256_srli_epi16(pk1, 4), mask0f);
+#pragma unroll
+                    for (int tt = 0; tt < kTB; ++tt) {
+                        if ((uint32_t)tt >= tb) break;
+                        const int8_t* gx = bqx.data() + (size_t)(t0 + tt) * cols + (size_t)g * 256;
+                        const __m256i xlo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gx + c * 64));
+                        const __m256i xhi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gx + c * 64 + 32));
+                        p0[tt] = _mm256_dpbusd_epi32(p0[tt], lo0, xlo);
+                        p0[tt] = _mm256_dpbusd_epi32(p0[tt], hi0, xhi);
+                        p1[tt] = _mm256_dpbusd_epi32(p1[tt], lo1, xlo);
+                        p1[tt] = _mm256_dpbusd_epi32(p1[tt], hi1, xhi);
+                    }
+                }
+#pragma unroll
+                for (int tt = 0; tt < kTB; ++tt) {
+                    if ((uint32_t)tt >= tb) break;
+                    const float xs = (float)bxsum[(size_t)(t0 + tt) * groups + g];
+                    acc0[tt] += rs0[g] * (float)dot_of(p0[tt]) + rb0[g] * xs;
+                    acc1[tt] += rs1[g] * (float)dot_of(p1[tt]) + rb1[g] * xs;
+                }
+            }
+            for (uint32_t tt = 0; tt < tb; ++tt) {
+                const float sc = bscale[t0 + tt];
+                y[(size_t)(t0 + tt) * rows + rr0] = sc * acc0[tt];
+                y[(size_t)(t0 + tt) * rows + rr1] = sc * acc1[tt];
+            }
+        }
+    }
+#endif
 }
 
 void Session::apply_qknorm(float* x, uint32_t n_heads, const float* weight, uint32_t head_dim) {

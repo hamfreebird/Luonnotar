@@ -280,7 +280,7 @@ extern "C" LNR_API int lnr_session_linear_batch(void* session, const char* tenso
     try {
         auto* s = as_ptr<lnr::Session>(session);
         const lnr::QuantTensor w = s->engine->get_quant(tensor_name);
-        s->linear_w4a8_batch(w, x, T, y);
+        s->linear_w4a8_batch_fast(w, x, T, y);
         return LNR_OK;
     } catch (const std::exception& ex) {
         lnr::store_error(err, err_cap, ex.what());
