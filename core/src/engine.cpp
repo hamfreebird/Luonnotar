@@ -489,6 +489,11 @@ void Session::linear_w4a8(const QuantTensor& w, const float* x, float* y) {
         long m = std::atol(mv);
         if (m > 0 && m <= 255) weight_mask = (uint8_t)m;
     }
+    uint8_t weight_or = 0;
+    if (const char* ov = std::getenv("LUONNOTAR_WEIGHT_OR")) {
+        long m = std::atol(ov);
+        if (m > 0 && m <= 255) weight_or = (uint8_t)m;
+    }
     auto cpu_row = [&](uint64_t r) -> float {
         const uint8_t* row_codes = codes + r * row_code_bytes;
         const float* row_scales = scales + r * groups;
@@ -504,6 +509,8 @@ void Session::linear_w4a8(const QuantTensor& w, const float* x, float* y) {
                 __m256i packed = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gc + c * 32));
                 if (weight_mask != 0xFF)
                     packed = _mm256_and_si256(packed, _mm256_set1_epi8((char)weight_mask));
+                if (weight_or)
+                    packed = _mm256_or_si256(packed, _mm256_set1_epi8((char)weight_or));
                 const __m256i lo = _mm256_and_si256(packed, mask0f);
                 const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(packed, 4), mask0f);
                 const __m256i xlo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gx + c * 64));

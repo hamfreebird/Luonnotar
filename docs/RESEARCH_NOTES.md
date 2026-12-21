@@ -68,6 +68,11 @@ All switches are gated by environment variables and off by default.
   are full-precision, and CPU-only full precision also needed >8 tokens to reach
   visible content; a properly calibrated lower-bit cache/kernel (including GPU)
   is still required before drawing a final quality conclusion.
+- A centered odd-level Q3 mask (`(packed & 0xEE) | 0x11`, weights mapped to
+  1,3,...,15 to avoid downward bias) was also tested CPU-only with full
+  consistent layers: 48 completion tokens produced no visible/reasoning text.
+  A valid low-bit route therefore needs calibrated scales / proper Q2_K-style
+  quantization and matching CPU+GPU kernels, not bit-masking.
 
 ## Self-speculation probe
 
