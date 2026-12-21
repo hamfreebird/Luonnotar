@@ -121,6 +121,8 @@ DFlash 草稿对该事实型续写的接受长度低于重复 prompt；一般 pr
 - 旧默认 xhigh/max1024 流式复现：wall411.2s，首个reasoning1.28s、首可见正文287.0s，completion943，正文332字符。
 - 短上下文 profile（新默认）显示每个 T4 验证块约0.5s，其中 CPU W4A8 GEMM约0.4s、attention约0.05s；CPU 每块读取约15GB权重，约35GB/s，接近本机内存带宽。DFlash 对长正文的接受率常为0–2/3，单靠当前 CPU/GPU 与Dense全上下文，严格 6/5/4.5 tok/s 目标差距明显（32K Q1需约5.6×加速）。
 - 因此该节记录的是**未达标/持续优化中的严格基线**；旧的 warm-state/稀疏 64K/128K 结果（上节）不适用于本严格协议，不能用于声称严格目标已达成。
+- 按用户最新决策（默认关闭外部 DFlash、允许近似但需固定3题人工rubric）：无DFlash新默认的短“介绍一下你自己”HTTP结果 wall52.8s，completion121，可见53 tokens（1.0 tok/s），reasoning58 tokens；启用DFlash K3的旧新默认结果 wall50.1s/可见80（1.6 tok/s）。二者都未达标。
+- 近似路由质量探针（默认全部关闭，仅研究）：整层限制39/49、跳20中间层、跳20个FFN、FFN宽度50%、CPU一致Q3/Q2/Q1权重掩码等大多产生空/重复输出；跳10个中间层得到短连贯中文但未达完整rubric，速度收益也不足。说明当前模型对这些粗粒度近似非常敏感，不能直接作为默认加速。
 
 ## 4. Prefill、XMX 与长上下文
 

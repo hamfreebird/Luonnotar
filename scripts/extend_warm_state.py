@@ -39,6 +39,7 @@ def main() -> int:
         gguf_path=args.gguf, context_size=int(fixture["context"]), threads=args.threads,
         gpu_budget_mb=args.gpu_budget_mb, gpu_policy=args.gpu_policy,
         dflash_draft_tokens=15,
+        use_dflash=True,
     ))
     try:
         rt.load_warm_state(args.state_in)

@@ -8,7 +8,7 @@ A Windows-native inference runtime specialized for **Muse Glimmer 1.5 30B INT4 (
 
 - **Local LLM inference:** CLI commands `doctor`, `prepare`, `tokens`, `run`, `chat`, `bench`, and `serve`; native chat template, streaming, reasoning channel, and basic tool-call formatting.
 - **Hybrid CPU/GPU execution:** custom W4A8 AVX-VNNI CPU kernels, SYCL/Level Zero GPU GEMV, XMX int8 batched prefill, memory-budgeted weight residency.
-- **DFlash-2 speculative decoding:** automatically enabled and preloaded when a `dflash-*.gguf` drafter is next to the main GGUF; adaptive draft length, greedy and coupled positive-temperature sampling; `--no-dflash` disables it.
+- **DFlash-2 optional speculative decoding:** disabled by default for real-chat latency; enable explicitly with `--dflash` (or non-empty `LUONNOTAR_DFLASH`) when a `dflash-*.gguf` drafter is present; supports optional adaptive draft length, greedy and coupled positive-temperature sampling.
 - **Static image QA:** mmproj vision tower, prompt placeholder expansion, and visual embedding injection through CLI `--image` or OpenAI `image_url` data URLs. Video and audio are not supported.
 - **State and cache management:** local FP16 SWA ring + global INT4(g32) KV cache, prefix reuse, message and KV snapshots.
 - **OpenAI-compatible local API:** `/health`, `/v1/models`, `/v1/chat/completions` (SSE streaming and non-streaming JSON; one request at a time).

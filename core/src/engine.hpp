@@ -3,6 +3,7 @@
 #include "lnf.hpp"
 
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <unordered_map>
@@ -27,6 +28,40 @@ struct GpuBackend;
 // is the residual output of its predecessor, hence these output tap ids.
 inline constexpr uint32_t kCaptureLayerCount = 5;
 inline constexpr uint32_t kCaptureLayers[kCaptureLayerCount] = {1u, 13u, 25u, 37u, 49u};
+
+// Experimental lossy routing: comma-separated layer indices to skip entirely.
+// A skipped transformer block passes its residual stream through unchanged.
+inline bool approx_layer_skipped(uint32_t il) {
+    const char* spec = std::getenv("LUONNOTAR_SKIP_LAYERS");
+    if (!spec || !*spec) return false;
+    const char* p = spec;
+    while (*p) {
+        while (*p == ',' || *p == ' ' || *p == ';') ++p;
+        if (!*p) break;
+        char* end = nullptr;
+        long v = std::strtol(p, &end, 10);
+        if (end == p) break;
+        if (v >= 0 && (uint32_t)v == il) return true;
+        p = end;
+    }
+    return false;
+}
+
+inline bool approx_ffn_skipped(uint32_t il) {
+    const char* spec = std::getenv("LUONNOTAR_SKIP_FFN_LAYERS");
+    if (!spec || !*spec) return false;
+    const char* p = spec;
+    while (*p) {
+        while (*p == ',' || *p == ' ' || *p == ';') ++p;
+        if (!*p) break;
+        char* end = nullptr;
+        long v = std::strtol(p, &end, 10);
+        if (end == p) break;
+        if (v >= 0 && (uint32_t)v == il) return true;
+        p = end;
+    }
+    return false;
+}
 
 struct Engine {
     LNFHeader header{};

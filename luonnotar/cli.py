@@ -58,7 +58,9 @@ def _add_model_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--gpu-policy", choices=["layers", "rows"], default=None, help="GPU placement policy: whole layers/tensors (default) or row split")
     p.add_argument("--mmproj", help="vision projector GGUF (default: auto-detect mmproj-*.gguf next to the main GGUF)")
     p.add_argument("--image-max-tokens", type=int, default=4096, help="maximum merged visual tokens per image (default: 4096)")
-    p.add_argument("--dflash", action="store_true", default=True, help="enable DFlash-2 speculative decoding (default: auto when drafter GGUF is present)")
+    _dflash_env = os.environ.get("LUONNOTAR_DFLASH", "").strip().lower()
+    p.add_argument("--dflash", action="store_true", default=bool(_dflash_env and _dflash_env not in ("0", "false", "no", "off")),
+                   help="enable the optional DFlash-2 external drafter (default: off)")
     p.add_argument("--no-dflash", dest="dflash", action="store_false", help="disable DFlash and use ordinary decode")
     p.add_argument("--dflash-path", help="DFlash drafter GGUF (default: auto-detect dflash-*.gguf next to the main GGUF)")
     p.add_argument("--draft-tokens", type=int, default=3, help="DFlash draft proposals per round (1..15, default 3)")
@@ -82,7 +84,7 @@ def _make_runtime(args: argparse.Namespace) -> LuonnotarRuntime:
         mmproj_path=getattr(args, "mmproj", None),
         max_image_tokens=getattr(args, "image_max_tokens", 4096),
         dflash_path=getattr(args, "dflash_path", None),
-        use_dflash=bool(getattr(args, "dflash", True)),
+        use_dflash=bool(getattr(args, "dflash", False)),
         dflash_draft_tokens=int(getattr(args, "draft_tokens", 7)),
     ))
     if getattr(args, "warm_state", None):

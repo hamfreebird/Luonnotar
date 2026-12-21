@@ -35,7 +35,7 @@ class RuntimeOptions:
     mmproj_path: str | None = None
     max_image_tokens: int = 4096
     dflash_path: str | None = None
-    use_dflash: bool = True
+    use_dflash: bool = False
     dflash_draft_tokens: int = 3
 
 

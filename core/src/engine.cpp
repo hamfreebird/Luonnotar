@@ -484,6 +484,11 @@ void Session::linear_w4a8(const QuantTensor& w, const float* x, float* y) {
     const int8_t* qxv = qx.data();
     const int32_t* xsumv = xsum.data();
     const uint64_t row_code_bytes = cols / 2;
+    uint8_t weight_mask = 0xFF;
+    if (const char* mv = std::getenv("LUONNOTAR_WEIGHT_MASK")) {
+        long m = std::atol(mv);
+        if (m > 0 && m <= 255) weight_mask = (uint8_t)m;
+    }
     auto cpu_row = [&](uint64_t r) -> float {
         const uint8_t* row_codes = codes + r * row_code_bytes;
         const float* row_scales = scales + r * groups;
@@ -496,7 +501,9 @@ void Session::linear_w4a8(const QuantTensor& w, const float* x, float* y) {
             const int8_t* gx = qxv + (uint64_t)g * 256;
             __m256i prod = _mm256_setzero_si256();
             for (uint32_t c = 0; c < 4; ++c) {
-                const __m256i packed = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gc + c * 32));
+                __m256i packed = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gc + c * 32));
+                if (weight_mask != 0xFF)
+                    packed = _mm256_and_si256(packed, _mm256_set1_epi8((char)weight_mask));
                 const __m256i lo = _mm256_and_si256(packed, mask0f);
                 const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(packed, 4), mask0f);
                 const __m256i xlo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gx + c * 64));
@@ -753,6 +760,10 @@ void Session::linear_w4a8_batch_fast(const QuantTensor& w, const float* x, uint3
                 for (uint32_t c = 0; c < 4; ++c) {
                     const __m256i pk0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rc0 + (size_t)g * 128 + c * 32));
                     const __m256i pk1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rc1 + (size_t)g * 128 + c * 32));
+                    if (g + 1 < groups) {
+                        _mm_prefetch(reinterpret_cast<const char*>(rc0 + (size_t)(g + 1) * 128 + c * 32), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(rc1 + (size_t)(g + 1) * 128 + c * 32), _MM_HINT_T0);
+                    }
                     const __m256i lo0 = _mm256_and_si256(pk0, mask0f), lo1 = _mm256_and_si256(pk1, mask0f);
                     const __m256i hi0 = _mm256_and_si256(_mm256_srli_epi16(pk0, 4), mask0f);
                     const __m256i hi1 = _mm256_and_si256(_mm256_srli_epi16(pk1, 4), mask0f);
@@ -869,7 +880,20 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err,
 
         const uint32_t window_start = (pos + 1 > h.n_swa) ? (pos + 1 - h.n_swa) : 0u;
         const float attn_scale = 1.0f / std::sqrt((float)head_dim);
-        for (uint32_t il = 0; il < h.n_layer; ++il) {
+        uint32_t layer_limit = h.n_layer;
+        if (const char* lv = std::getenv("LUONNOTAR_LAYER_LIMIT")) {
+            long n = std::atol(lv);
+            if (n > 0 && n < (long)layer_limit) layer_limit = (uint32_t)n;
+        }
+        uint32_t ffn_keep_rows = n_ffn;
+        if (const char* fv = std::getenv("LUONNOTAR_FFN_KEEP_ROWS")) {
+            long n = std::atol(fv);
+            if (n > 0) ffn_keep_rows = (uint32_t)std::min<long>((long)n_ffn, n);
+            ffn_keep_rows = ffn_keep_rows / 256u * 256u;
+            if (ffn_keep_rows < 256u) ffn_keep_rows = 256u;
+        }
+        for (uint32_t il = 0; il < layer_limit; ++il) {
+            if (approx_layer_skipped(il)) continue;
             const bool is_local = is_local_layer(il);
             const std::string attn_norm_name = layer_tensor("attn_norm", il);
             const std::string attn_q_name = layer_tensor("attn_q", il);
@@ -1035,17 +1059,30 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err,
             rmsnorm(tmp.data(), nullptr, n_embd, h.post_eps, norm.data());
             for (uint32_t i = 0; i < n_embd; ++i) hidden[i] = residual[i] + norm[i] * post_attn_w[i];
 
-            rmsnorm(hidden.data(), ffn_norm_w, n_embd, h.rms_eps, norm.data());
-            linear_w4a8(wfg, norm.data(), ffn_gate.data());
-            linear_w4a8(wfu, norm.data(), ffn_up.data());
-            if (e.debug_ffn) {
-                for (uint32_t i = 0; i < n_ffn; ++i) ffn_act[i] = silu(ffn_up[i]) * ffn_gate[i];
-            } else {
-                for (uint32_t i = 0; i < n_ffn; ++i) ffn_act[i] = silu(ffn_gate[i]) * ffn_up[i];
+            if (!approx_ffn_skipped(il)) {
+                rmsnorm(hidden.data(), ffn_norm_w, n_embd, h.rms_eps, norm.data());
+                QuantTensor wfgp = wfg, wfup = wfu;
+                if (ffn_keep_rows < n_ffn) {
+                    // Lossy FFN neuron-width pruning: keep a contiguous prefix
+                    // of FFN rows in gate/up; skipped activations contribute 0
+                    // to the (still full-width) down projection. Force CPU for
+                    // these partial tensors because GPU slices are full-row.
+                    wfgp.rows = wfup.rows = ffn_keep_rows;
+                    wfgp.index = wfup.index = (uint32_t)-1;
+                }
+                linear_w4a8(wfgp, norm.data(), ffn_gate.data());
+                linear_w4a8(wfup, norm.data(), ffn_up.data());
+                if (e.debug_ffn) {
+                    for (uint32_t i = 0; i < n_ffn; ++i)
+                        ffn_act[i] = i < ffn_keep_rows ? silu(ffn_up[i]) * ffn_gate[i] : 0.0f;
+                } else {
+                    for (uint32_t i = 0; i < n_ffn; ++i)
+                        ffn_act[i] = i < ffn_keep_rows ? silu(ffn_gate[i]) * ffn_up[i] : 0.0f;
+                }
+                linear_w4a8(wfd, ffn_act.data(), ffn_down.data());
+                rmsnorm(ffn_down.data(), nullptr, n_embd, h.post_eps, norm.data());
+                for (uint32_t i = 0; i < n_embd; ++i) hidden[i] = hidden[i] + norm[i] * post_ffw_w[i];
             }
-            linear_w4a8(wfd, ffn_act.data(), ffn_down.data());
-            rmsnorm(ffn_down.data(), nullptr, n_embd, h.post_eps, norm.data());
-            for (uint32_t i = 0; i < n_embd; ++i) hidden[i] = hidden[i] + norm[i] * post_ffw_w[i];
             if (capture) {
                 for (uint32_t c = 0; c < kCaptureLayerCount; ++c) {
                     if (il == kCaptureLayers[c]) {

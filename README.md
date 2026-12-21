@@ -8,7 +8,7 @@
 
 - **本地文本推理**：`run`、`chat`、`bench`、`serve` 与原生聊天模板、流式输出、reasoning 通道和基础工具调用格式。
 - **CPU + GPU 混合执行**：自研 W4A8 AVX-VNNI CPU 内核、SYCL/Level Zero GPU GEMV、XMX int8 批量 prefill、局部 FP16/全局 INT4 的 SYCL GPU attention（split-K），以及按显存预算驻留权重。
-- **DFlash-2 投机解码与长上下文前缀复用**：主 GGUF 同目录存在 `dflash-*.gguf` 时**默认自动启用并常驻预热**；支持自适应草稿长度、贪心与正温度 coupled 采样、目标尾部特征缓存与跨请求 KV/上下文复用。
+- **DFlash-2 可选投机解码与长上下文前缀复用**：真实对话默认关闭外部 drafter；需要对照时显式 `--dflash`（或非空 `LUONNOTAR_DFLASH`）启用；保留目标尾部特征缓存、跨请求 KV/上下文复用与正温度 coupled 采样。
 - **长上下文近似检索稀疏（benchmark 可选）**：默认关闭，真实对话使用全稠密全局 KV；只有显式设置 `LUONNOTAR_SPARSE_GLOBAL=1` 才启用最近128-token稠密尾部+最终 query 稀有 token 的±4窗口（质量/限制见文档）。
 - **静态图像问答**：读取 mmproj，按视觉 token 展开 prompt 并注入视觉 embedding；支持 CLI `--image` 和 OpenAI `image_url` data URL（仅静态图像，不做视频/音频）。
 - **会话与缓存**：局部 FP16 SWA 环 + 全局 INT4(g32) 的混合 KV、KV 前缀复用、消息与 KV 快照持久化。
@@ -120,7 +120,7 @@ docs/              使用、架构、构建、基准、环境与限制文档
 - 主模型及视觉/DFlash 辅助权重均**不包含**在本仓库；使用前须遵守对应模型卡、许可证及 Muse Glimmer Usage Policy。
 - Q4_K 主权重在预处理中保持数值不变，只做无损预打包（LNF1）；辅助 DFlash 权重同样不修改。
 - 支持静态图像问答；视频/音频输入、训练/微调/LoRA、多请求并发、多 GPU、CUDA/ROCm 不在当前范围。
-- DFlash 默认自动启用；只有存在 drafter GGUF 时才生效，找不到则回退普通 decode。
+- DFlash 默认关闭；显式 `--dflash` 且存在 drafter GGUF 时才启用，找不到则回退普通 decode。
 
 ## 许可
 

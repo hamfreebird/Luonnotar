@@ -88,7 +88,7 @@ D:\models\muse-glimmer\
 主模型是必需的。视觉投影器和 DFlash drafter 为可选组件：
 
 - 如果同目录存在 `mmproj-*.gguf`（或唯一名字含 `mmproj` 的 GGUF），在首次图片输入时按需加载；
-- 如果同目录存在 `dflash-*.gguf`（或唯一名字含 `dflash` 的 GGUF），默认自动启用并常驻预热；`--no-dflash` 可关闭；
+- DFlash 真实对话默认关闭；显式 `--dflash`（或非空 `LUONNOTAR_DFLASH`）时从同目录 `dflash-*.gguf`（或指定路径）启用；`--no-dflash` 可显式关闭；
 - 也可以通过环境变量 `LUONNOTAR_GGUF`、`LUONNOTAR_MMPROJ`、`LUONNOTAR_DFLASH` 或 CLI 参数显式指定。
 
 ### 4.2 首次准备 LNF1 缓存

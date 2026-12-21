@@ -135,9 +135,13 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
 
     std::vector<float> hid, hnorm, hq, hk, hv, hgate, hattn, htmp;
     std::vector<float> hfg, hfu, hfa;
-    std::vector<int8_t> bqx((size_t)Tmax * kmax);
-    std::vector<int32_t> bxsum((size_t)Tmax * groups_max);
-    std::vector<float> bxscale(Tmax);
+    // Allocated lazily: small verification blocks use the CPU batch kernel and
+    // never need this multi-megabyte XMX activation staging buffer. Avoiding
+    // its zero-initialization/allocation on every DFlash round is measurable
+    // in short-chat latency.
+    std::vector<int8_t> bqx;
+    std::vector<int32_t> bxsum;
+    std::vector<float> bxscale;
     try {
         hid.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * n_embd);
         hnorm.resize((size_t)std::min(Tmax, (uint32_t)input.size()) * n_embd);
@@ -157,6 +161,9 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
     auto quantize_upload = [&](const std::vector<float>& src, uint32_t Treal, uint32_t Tpad, uint32_t cols) {
         const auto qstart = std::chrono::steady_clock::now();
         const uint32_t groups = cols / 256;
+        if (bqx.size() < (size_t)Tpad * cols) bqx.resize((size_t)Tpad * cols);
+        if (bxsum.size() < (size_t)Tpad * groups) bxsum.resize((size_t)Tpad * groups);
+        if (bxscale.size() < Tpad) bxscale.resize(Tpad);
         for (uint32_t t = 0; t < Treal; ++t) {
             quantize_input(src.data() + (size_t)t * cols, cols);
             std::memcpy(bqx.data() + (size_t)t * cols, qx.data(), cols);
@@ -225,7 +232,13 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
             }
         } catch (const std::exception& ex) { err = ex.what(); return false; }
 
-        for (uint32_t il = 0; il < h.n_layer; ++il) {
+        uint32_t layer_limit = h.n_layer;
+        if (const char* lv = std::getenv("LUONNOTAR_LAYER_LIMIT")) {
+            long n = std::atol(lv);
+            if (n > 0 && n < (long)layer_limit) layer_limit = (uint32_t)n;
+        }
+        for (uint32_t il = 0; il < layer_limit; ++il) {
+            if (approx_layer_skipped(il)) continue;
             const bool is_local = (il % 4u) != 3u;
             try {
                 const float* attn_norm_w = e.get_f32("blk." + std::to_string(il) + ".attn_norm.weight");
@@ -383,17 +396,19 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                     rmsnorm(htmp.data() + (size_t)t * n_embd, nullptr, n_embd, h.post_eps, hnorm.data());
                     for (uint32_t i = 0; i < n_embd; ++i) hid[(size_t)t * n_embd + i] += hnorm[i] * post_attn_w[i];
                 }
-                for (uint32_t t = 0; t < Treal; ++t)
-                    rmsnorm(hid.data() + (size_t)t * n_embd, ffn_norm_w, n_embd, h.rms_eps, hnorm.data() + (size_t)t * n_embd);
-                if (!use_cpu_batch && !use_fp16_xmx) quantize_upload(hnorm, Treal, Tpad, n_embd);
-                gemm_prof(wfg, hnorm.data(), hfg.data());
-                gemm_prof(wfu, hnorm.data(), hfu.data());
-                for (size_t i = 0; i < (size_t)Treal * n_ffn; ++i) hfa[i] = p_silu(hfg[i]) * hfu[i];
-                if (!use_cpu_batch && !use_fp16_xmx) quantize_upload(hfa, Treal, Tpad, n_ffn);
-                gemm_prof(wfd, hfa.data(), htmp.data());
-                for (uint32_t t = 0; t < Treal; ++t) {
-                    rmsnorm(htmp.data() + (size_t)t * n_embd, nullptr, n_embd, h.post_eps, hnorm.data());
-                    for (uint32_t i = 0; i < n_embd; ++i) hid[(size_t)t * n_embd + i] += hnorm[i] * post_ffw_w[i];
+                if (!approx_ffn_skipped(il)) {
+                    for (uint32_t t = 0; t < Treal; ++t)
+                        rmsnorm(hid.data() + (size_t)t * n_embd, ffn_norm_w, n_embd, h.rms_eps, hnorm.data() + (size_t)t * n_embd);
+                    if (!use_cpu_batch && !use_fp16_xmx) quantize_upload(hnorm, Treal, Tpad, n_embd);
+                    gemm_prof(wfg, hnorm.data(), hfg.data());
+                    gemm_prof(wfu, hnorm.data(), hfu.data());
+                    for (size_t i = 0; i < (size_t)Treal * n_ffn; ++i) hfa[i] = p_silu(hfg[i]) * hfu[i];
+                    if (!use_cpu_batch && !use_fp16_xmx) quantize_upload(hfa, Treal, Tpad, n_ffn);
+                    gemm_prof(wfd, hfa.data(), htmp.data());
+                    for (uint32_t t = 0; t < Treal; ++t) {
+                        rmsnorm(htmp.data() + (size_t)t * n_embd, nullptr, n_embd, h.post_eps, hnorm.data());
+                        for (uint32_t i = 0; i < n_embd; ++i) hid[(size_t)t * n_embd + i] += hnorm[i] * post_ffw_w[i];
+                    }
                 }
                 if (features) {
                     for (uint32_t c = 0; c < kCaptureLayerCount; ++c) {

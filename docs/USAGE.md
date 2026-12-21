@@ -28,9 +28,9 @@ python -m luonnotar --help
 - `--gpu-budget-mb <n>`：GPU 常驻权重预算，默认 5600 MiB；不足时自动回退；
 - `--gpu-policy {layers,rows}`：GPU 放置策略，默认 `layers`；
 - `--mmproj <path>`、`--image-max-tokens <n>`：视觉投影器与每张图最大合并视觉 token 数（默认 4096）；
-- `--dflash` / `--no-dflash`：DFlash 开关；存在 `dflash-*.gguf` 时默认自动启用，`--no-dflash` 显式关闭；
+- `--dflash` / `--no-dflash`：DFlash 开关；真实对话默认关闭，`--dflash`（或非空 `LUONNOTAR_DFLASH`）显式启用可选外部 drafter；
 - `--dflash-path <path>`：显式指定 drafter GGUF；
-- `--draft-tokens <n>`：DFlash 基线草稿数，1–15，默认 7（自适应 K 会以它作为回落基线）；
+- `--draft-tokens <n>`：DFlash 基线草稿数，1–15，默认 3（启用 DFlash 时默认固定 K=3；`LUONNOTAR_DFLASH_FIXED_K=0` 可打开历史自适应 K）；
 - 采样：`--max-tokens`、`--temperature`、`--top-k`、`--top-p`、`--seed`、`--stop`；
 - 聊天模板：`--reasoning-effort {low,medium,high,xhigh}`；`--show-reasoning` 把 reasoning 增量输出到 stderr；`--raw` 跳过聊天模板。
 
@@ -155,7 +155,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8080/v1/chat/completions `
 | --- | --- |
 | `LUONNOTAR_GGUF` | 默认主 GGUF 路径 |
 | `LUONNOTAR_MMPROJ` | 默认视觉投影器 GGUF |
-| `LUONNOTAR_DFLASH` | 默认 DFlash drafter GGUF |
+| `LUONNOTAR_DFLASH` | 可选 DFlash drafter GGUF 路径，或非空值（如 `1`）显式启用默认 drafter；默认为空/关闭 |
 | `LUONNOTAR_CORE_DLL` | 覆盖 `luonnotar_core.dll` 路径 |
 | `LUONNOTAR_GPU` | `0`/`1` 控制是否启用 GPU 后端 |
 | `LUONNOTAR_GPU_BUDGET_MB` | 默认 GPU 驻留预算（MiB） |
@@ -168,6 +168,8 @@ Invoke-RestMethod -Uri http://127.0.0.1:8080/v1/chat/completions `
 | `LUONNOTAR_SPARSE_TAIL` / `LUONNOTAR_SPARSE_WINDOW` | 稀疏全局 attention 的稠密尾部长度（默认128）/稀有query token历史窗口半径（默认4） |
 | `LUONNOTAR_LOG_CONTENT` | `1` 时才在服务 stderr 记录完整请求 JSON 和回复正文；默认只记配置/路径/计时/token 等元数据，不记录正文 |
 | `LUONNOTAR_NO_DIRECT_HINT` | `1` 禁用服务在无 system/developer 消息时默认注入的“请直接回答，不要冗长内部推理”提示 |
+| `LUONNOTAR_DFLASH_FIXED_K` | 默认 `1`（固定基线K）；设为 `0` 可启用DFlash历史自适应K。仅显式启用DFlash时相关 |
+| `LUONNOTAR_LAYER_LIMIT`, `LUONNOTAR_SKIP_LAYERS`, `LUONNOTAR_SKIP_FFN_LAYERS`, `LUONNOTAR_FFN_KEEP_ROWS`, `LUONNOTAR_WEIGHT_MASK` | **研究用近似诊断开关，默认全部关闭**；当前质量试验显示粗粒度跳层/跳FFN/低位权重掩码会严重退化，不能用于正式服务 |
 | `LUONNOTAR_NO_CPU_BATCH` | `1` 禁用短批次 CPU AVX-VNNI 批量路径，用于对照 |
 | `LUONNOTAR_BATCH_THREADS` | 覆盖 CPU 批量内核线程数（默认自动，最多 10） |
 | `LUONNOTAR_XMX_FP16` | 实验性 BF16 XMX 验证路径；比默认 CPU 批量慢，不建议日常使用 |

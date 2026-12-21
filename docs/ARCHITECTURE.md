@@ -138,12 +138,12 @@ CPU、SYCL GEMV 和 XMX 对上述数学定义采用不同的 FP32 累加/FMA 顺
 - `DFlashService` 负责维护 draft context、提取目标特征、生成草稿与构造验证块；`_raw_unary` 直接用目标 `output.weight` 的 CPU 批量线性得到 raw dot logits（不加 scale/softcap，供内部 selector 使用）；
 - selector 用 `argpartition` 取 top-k 并做精确边界并列处理（同分时保持 token id 升序），兼顾速度与确定性；
 - 默认行为：
-  - 存在 drafter GGUF（同目录 `dflash-*.gguf` 或 `--dflash-path`/`LUONNOTAR_DFLASH`）时自动启用并常驻预热；
-  - 基线草稿数 `--draft-tokens 7`；
-  - 自适应 K：某轮全部接受时 K += 2（上限15），接受数低于 K/2 时回落到基线；普通 decode 不受影响；
-  - `--no-dflash` 关闭，回退普通 decode。
+  - 真实对话默认关闭外部 DFlash；显式 `--dflash` 或非空 `LUONNOTAR_DFLASH` 时启用并常驻预热；
+  - 基线草稿数 `--draft-tokens 3`，默认固定 K=3；
+  - `LUONNOTAR_DFLASH_FIXED_K=0` 可启用历史自适应 K（全接受时 K += 4，上限15；接受数低于 K/2 时回落基线）；
+  - `--no-dflash` 显式关闭，回退普通 decode。
 
-DFlash 参考实现 `dflash_ref.py` 保留用于数值对照/测试；`dflash_runtime.py` 的生产类继承并覆盖线性层与 preload。K=2 贪心 smoke 与普通生成一致；最终默认配置的 8-token smoke 已逐 token 对齐（见 [BENCHMARKS.md](BENCHMARKS.md)）。
+DFlash 参考实现 `dflash_ref.py` 保留用于数值对照/测试；`dflash_runtime.py` 的生产类继承并覆盖线性层与 preload。K=2 贪心 smoke 与普通生成一致；启用 DFlash 时的 8-token smoke 已逐 token 对齐（见 [BENCHMARKS.md](BENCHMARKS.md)）。
 
 ### 5.3 正确性与无损口径
 
