@@ -595,7 +595,10 @@ void Session::linear_w4a8_batch(const QuantTensor& w, const float* x, uint32_t T
     const float* scales = w.scales;
     const float* biases = w.biases;
     const uint32_t row_code_bytes = cols / 2;
-    const int nthreads = (int)std::min<uint32_t>(std::max<uint32_t>(1, std::thread::hardware_concurrency()), 10);
+    int nthreads = (int)std::min<uint32_t>(std::max<uint32_t>(1, std::thread::hardware_concurrency()), 10);
+    if (const char* bt = std::getenv("LUONNOTAR_BATCH_THREADS")) {
+        nthreads = std::max(1, std::min(64, std::atoi(bt)));
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nthreads)
 #endif
@@ -700,7 +703,10 @@ void Session::linear_w4a8_batch_fast(const QuantTensor& w, const float* x, uint3
     const float* scales = w.scales;
     const float* biases = w.biases;
     const uint32_t row_code_bytes = cols / 2;
-    const int nthreads = (int)std::min<uint32_t>(std::max<uint32_t>(1, std::thread::hardware_concurrency()), 10);
+    int nthreads = (int)std::min<uint32_t>(std::max<uint32_t>(1, std::thread::hardware_concurrency()), 10);
+    if (const char* bt = std::getenv("LUONNOTAR_BATCH_THREADS")) {
+        nthreads = std::max(1, std::min(64, std::atoi(bt)));
+    }
     constexpr int kTB = 4;
     auto hsum_f = [](__m256 v) -> float {
         __m128 s = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));

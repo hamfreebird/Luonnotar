@@ -22,9 +22,11 @@ struct QuantTensor {
 
 struct GpuBackend;
 
-// Residual block outputs tapped by the DFlash-2 drafter.
+// DFlash-2 target_layers [2,14,26,38,50] refer to layer inputs by default
+// (llama.cpp's target_feature_tap defaults to "layer_input"). A layer's input
+// is the residual output of its predecessor, hence these output tap ids.
 inline constexpr uint32_t kCaptureLayerCount = 5;
-inline constexpr uint32_t kCaptureLayers[kCaptureLayerCount] = {2u, 14u, 26u, 38u, 50u};
+inline constexpr uint32_t kCaptureLayers[kCaptureLayerCount] = {1u, 13u, 25u, 37u, 49u};
 
 struct Engine {
     LNFHeader header{};
