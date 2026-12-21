@@ -25,6 +25,8 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -208,6 +210,34 @@ def run_in_process(args, fixture: dict) -> int:
         if len(ids) != fixture["prompt_tokens_actual"]:
             raise RuntimeError(f"fixture template mismatch: runtime={len(ids)} fixture={fixture['prompt_tokens_actual']}")
         print(f"fixture prompt_tokens={len(ids)} context={rt.context_size} expected={fixture['expected']}", flush=True)
+        if args.load_state:
+            prefix = Path(args.load_state)
+            rt.session.load(str(prefix) + ".lnrs")
+            meta = json.loads((Path(str(prefix) + ".state.json")).read_text(encoding="utf-8"))
+            feats = np.load(str(prefix) + ".features.npy")
+            rt._spec_features = np.ascontiguousarray(feats, dtype=np.float32)
+            rt._spec_feat_start = int(meta["start"])
+            rt._spec_feat_end = int(meta["end"])
+            service = rt._get_dflash()
+            service.reset()
+            w = service.sliding_window
+            take = min(rt._spec_feat_end, w)
+            rows = rt._spec_features[-take:]
+            service.update_context(rows, base_pos=rt._spec_feat_end - take)
+            print("loaded_state", {"n_past": rt.session.n_past, "feat_start": rt._spec_feat_start,
+                                    "feat_end": rt._spec_feat_end}, flush=True)
+            t0 = time.time()
+            r = rt.collect_result(rt.generate(ids, SamplingParams(max_tokens=fixture["output_tokens"], temperature=0), raw=True))
+            wall = time.time() - t0
+            ok = fixture["expected"] in r.content
+            print(json.dumps({"phase": "final", "from_state": True, "prompt_tokens": len(ids),
+                              "completion_tokens": r.completion_tokens, "wall_s": wall,
+                              "prefill_s": r.prefill_seconds, "decode_s": r.decode_seconds,
+                              "decode_tps": r.completion_tokens / max(r.decode_seconds, 1e-9),
+                              "e2e_tps": r.completion_tokens / max(wall, 1e-9),
+                              "reused_tokens": r.reused_tokens, "expected": fixture["expected"],
+                              "answer_ok": ok, "content": r.content[:200]}, ensure_ascii=False), flush=True)
+            return 0 if ok else 2
         warm_times = []
         for length in fixture.get("warmup_message_lengths", []):
             msgs = messages[:int(length)]
@@ -223,6 +253,15 @@ def run_in_process(args, fixture: dict) -> int:
         warm_full = {"wall": time.time() - t0, "prefill": wr.prefill_seconds,
                      "reused": wr.reused_tokens, "n_past": rt.session.n_past}
         print("warm_full", json.dumps(warm_full), flush=True)
+        if args.state_prefix:
+            prefix = Path(args.state_prefix)
+            rt.session.save(str(prefix) + ".lnrs")
+            np.save(str(prefix) + ".features.npy", rt._spec_features)
+            (Path(str(prefix) + ".state.json")).write_text(json.dumps({
+                "start": rt._spec_feat_start, "end": rt._spec_feat_end,
+                "n_past": rt.session.n_past, "prompt_tokens": len(ids),
+            }), encoding="utf-8")
+            print("saved_state", str(prefix), flush=True)
         # Measured final turn: same final messages, generation begins with warm KV.
         t0 = time.time()
         r = rt.collect_result(rt.generate(ids, SamplingParams(max_tokens=fixture["output_tokens"], temperature=0), raw=True))
@@ -297,6 +336,8 @@ def main() -> int:
     ap.add_argument("--gpu-policy", default="layers")
     ap.add_argument("--draft-tokens", type=int, default=15,
                     help="DFlash baseline K for the long-context benchmark (default 15)")
+    ap.add_argument("--state-prefix", default="")
+    ap.add_argument("--load-state", default="")
     ap.add_argument("--fixture-out", default="")
     ap.add_argument("--fixture-in", default="")
     args = ap.parse_args()

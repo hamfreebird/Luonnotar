@@ -25,6 +25,7 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
 - OpenBLAS thread cap for draft-side small GEMMs to avoid thread oversubscription.
 - SYCL GPU attention for local FP16 ring and global INT4 KV (FP16 predecode, query-block K/V sharing, split-K online-softmax reduction); optional CPU fallback via `LUONNOTAR_GPU_ATTENTION=0`.
 - DFlash cross-request prefix reuse: target tail-feature capture, sliding-window feature ring, KV/context rewind/rebuild, and synchronized final-anchor KV/features.
+- Retrieval-aware approximate sparse global attention for long incremental requests (dense recent tail + rare-query-token windows; `LUONNOTAR_NO_SPARSE_GLOBAL=1` opt-out).
 - LNF1 ring capacity reserve (`n_swa+256`) for safe batched chunk writes; default XMX prefill chunk 512 with `LUONNOTAR_XMX_TMAX` override.
 - OpenAI service extensions: `logprobs`/`top_logprobs`, `stream_options.include_usage` with timings, `response_format` JSON object/schema validation + corrective retries, explicit rejection for unsupported `tool_choice` values, `continue_final_message` prefix continuation, and `/v1/models/{id}`.
 - `start_server.bat` + `server.conf` + `scripts/launch_server.py` with config-file defaults, `--preset 64k|128k`, and command-line override + startup preflight checks.

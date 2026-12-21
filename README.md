@@ -9,6 +9,7 @@
 - **本地文本推理**：`run`、`chat`、`bench`、`serve` 与原生聊天模板、流式输出、reasoning 通道和基础工具调用格式。
 - **CPU + GPU 混合执行**：自研 W4A8 AVX-VNNI CPU 内核、SYCL/Level Zero GPU GEMV、XMX int8 批量 prefill、局部 FP16/全局 INT4 的 SYCL GPU attention（split-K），以及按显存预算驻留权重。
 - **DFlash-2 投机解码与长上下文前缀复用**：主 GGUF 同目录存在 `dflash-*.gguf` 时**默认自动启用并常驻预热**；支持自适应草稿长度、贪心与正温度 coupled 采样、目标尾部特征缓存与跨请求 KV/上下文复用。
+- **长上下文近似检索稀疏**：对长上下文增量请求，全局层使用最近2048-token稠密尾部加最终 query 稀有 token 的历史窗口；可用 `LUONNOTAR_NO_SPARSE_GLOBAL=1` 关闭（质量/限制见文档）。
 - **静态图像问答**：读取 mmproj，按视觉 token 展开 prompt 并注入视觉 embedding；支持 CLI `--image` 和 OpenAI `image_url` data URL（仅静态图像，不做视频/音频）。
 - **会话与缓存**：局部 FP16 SWA 环 + 全局 INT4(g32) 的混合 KV、KV 前缀复用、消息与 KV 快照持久化。
 - **OpenAI 兼容服务**：`/health`、`/v1/models`、`/v1/chat/completions`（SSE 流式与 JSON 非流式，单请求串行）。

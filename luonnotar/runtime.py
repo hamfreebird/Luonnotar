@@ -319,6 +319,9 @@ class LuonnotarRuntime:
         rare tokens from the final query. It is an approximation; the dense
         path remains available by disabling this helper.
         """
+        if os.environ.get("LUONNOTAR_NO_SPARSE_GLOBAL"):
+            self.session.clear_sparse_global()
+            return
         if not enable or len(prompt_ids) < 3072:
             self.session.clear_sparse_global()
             return

@@ -163,6 +163,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8080/v1/chat/completions `
 | `LUONNOTAR_XMX_PREFILL` | `0` 可关闭 XMX 批量 prefill（失败时自动回退） |
 | `LUONNOTAR_XMX_TMAX` | XMX prefill chunk 上限（32..4096，默认512；越大暂存越少但需更多VRAM） |
 | `LUONNOTAR_GPU_ATTENTION` | `0` 关闭 GPU attention，回退 CPU 单 query attention |
+| `LUONNOTAR_NO_SPARSE_GLOBAL` | `1` 关闭长上下文检索稀疏全局 attention，强制全稠密 KV |
 | `LUONNOTAR_NO_CPU_BATCH` | `1` 禁用短批次 CPU AVX-VNNI 批量路径，用于对照 |
 | `LUONNOTAR_BATCH_THREADS` | 覆盖 CPU 批量内核线程数（默认自动，最多 10） |
 | `LUONNOTAR_XMX_FP16` | 实验性 BF16 XMX 验证路径；比默认 CPU 批量慢，不建议日常使用 |
