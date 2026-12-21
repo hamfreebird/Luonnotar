@@ -702,11 +702,11 @@ void Session::linear_w4a8_batch_fast(const QuantTensor& w, const float* x, uint3
     const uint32_t row_code_bytes = cols / 2;
     const int nthreads = (int)std::min<uint32_t>(std::max<uint32_t>(1, std::thread::hardware_concurrency()), 10);
     constexpr int kTB = 4;
-    auto dot_of = [](__m256i prod) -> int32_t {
-        __m128i s = _mm_add_epi32(_mm256_castsi256_si128(prod), _mm256_extracti128_si256(prod, 1));
-        s = _mm_hadd_epi32(s, s);
-        s = _mm_hadd_epi32(s, s);
-        return _mm_cvtsi128_si32(s);
+    auto hsum_f = [](__m256 v) -> float {
+        __m128 s = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+        s = _mm_hadd_ps(s, s);
+        s = _mm_hadd_ps(s, s);
+        return _mm_cvtss_f32(s);
     };
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nthreads)
@@ -721,7 +721,13 @@ void Session::linear_w4a8_batch_fast(const QuantTensor& w, const float* x, uint3
         const float* rb1 = biases + rr1 * groups;
         for (uint32_t t0 = 0; t0 < T; t0 += kTB) {
             const uint32_t tb = std::min<uint32_t>(kTB, T - t0);
-            float acc0[kTB] = {0}, acc1[kTB] = {0};
+            __m256 vacc0[kTB], vacc1[kTB];
+            float bias0[kTB] = {0}, bias1[kTB] = {0};
+#pragma unroll
+            for (int tt = 0; tt < kTB; ++tt) {
+                vacc0[tt] = _mm256_setzero_ps();
+                vacc1[tt] = _mm256_setzero_ps();
+            }
             const __m256i mask0f = _mm256_set1_epi8(0x0f);
             for (uint32_t g = 0; g < groups; ++g) {
                 __m256i p0[kTB], p1[kTB];
@@ -747,14 +753,16 @@ void Session::linear_w4a8_batch_fast(const QuantTensor& w, const float* x, uint3
 #pragma unroll
                 for (int tt = 0; tt < kTB; ++tt) {
                     const float xs = (float)bxsum[(size_t)(t0 + tt) * groups + g];
-                    acc0[tt] += rs0[g] * (float)dot_of(p0[tt]) + rb0[g] * xs;
-                    acc1[tt] += rs1[g] * (float)dot_of(p1[tt]) + rb1[g] * xs;
+                    vacc0[tt] = _mm256_fmadd_ps(_mm256_set1_ps(rs0[g]), _mm256_cvtepi32_ps(p0[tt]), vacc0[tt]);
+                    vacc1[tt] = _mm256_fmadd_ps(_mm256_set1_ps(rs1[g]), _mm256_cvtepi32_ps(p1[tt]), vacc1[tt]);
+                    bias0[tt] += rb0[g] * xs;
+                    bias1[tt] += rb1[g] * xs;
                 }
             }
             for (uint32_t tt = 0; tt < tb; ++tt) {
                 const float sc = bscale[t0 + tt];
-                y[(size_t)(t0 + tt) * rows + rr0] = sc * acc0[tt];
-                y[(size_t)(t0 + tt) * rows + rr1] = sc * acc1[tt];
+                y[(size_t)(t0 + tt) * rows + rr0] = sc * (hsum_f(vacc0[tt]) + bias0[tt]);
+                y[(size_t)(t0 + tt) * rows + rr1] = sc * (hsum_f(vacc1[tt]) + bias1[tt]);
             }
         }
     }
