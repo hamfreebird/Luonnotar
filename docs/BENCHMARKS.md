@@ -187,3 +187,7 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   prepared 内核因编译代码退化 0.71→0.85 s；BF16 `conv_proj` C++ AVX2 批量
   线性反而慢于 NumPy OpenBLAS（约 10–12 ms vs 5–6 ms/次），未接入。当前最佳仍是
   K7 + 常驻预加载 + layer_input taps 修复。
+- 之后尝试 CPU/GPU 行拆分并发（CPU 主线程跑 vecacc，持久 worker 跑裁剪行的
+  旧 XMX int8 GEMM，需先上传共享激活）：数值正确，但严重变慢（K7 decode
+  1.4 tok/s、每轮数秒），怀疑 worker 内 SYCL 队列/同步开销；已全部回退。
+  当前仍无可行并发拆分方案，保留 K7 最佳路径。
