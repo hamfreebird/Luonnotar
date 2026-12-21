@@ -152,3 +152,15 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   关闭；主要受每矩阵全量 FP16/BF16 scratch 写读、以及 8GB 显存下非驻留矩阵 PCIe
   staging 限制。用户已明确授权 oneDNN/oneMKL 与 FP16/BF16 XMX 验证路径，但坚持
   A750 8GB + Muse dense 30B Q4_K 原值无损范围。
+- **目标改为 10 tok/s 后的新进展**：用户将验收目标从 20 降到 10 tok/s，并允许参考
+  其他推理框架实现。CPU 批量 W4A8 内核改为跨 group 向量浮点累加（不再每组做
+  水平归约，参考 llama.cpp 的 Q4_K×Q8_K 点积的累加方式重写）：16-token
+  `eval_all` 从约 0.94 s 降到 **0.71 s**；K=6、48-token、ctx=512 在无 CPU 争用时
+  实测 **decode 6.32 tok/s、端到端 5.07 tok/s**。发现并结束了系统里一个自
+  12 月 18 日挂起、长期占满一核的 `pip list` 进程，基准波动需注意。
+- **llama.cpp 对照**（Windows CPU 预编译 b13572，源码 `--spec-type draft-dflash2`，
+  `--spec-draft-n-max 6`，同 Model/draft GGUF）：prompt 13 tokens 1.379 s，
+  48 tokens predicted 12.571 s = **3.74 tok/s**，draft acceptance
+  **37/60 = 61.7%**、mean len 4.70。其 48-token 文本与本项目 vecacc 路径一致；
+  llama.cpp CPU 接受率略高但整机速度更慢。DFlash 参考/llama.cpp 的 Q4_K×Q8_K
+  内核可作为后续 repacked 8×8 GEMM 的参考。
