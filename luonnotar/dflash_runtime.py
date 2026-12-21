@@ -43,7 +43,10 @@ class DFlashService:
         if os.environ.get("LUONNOTAR_DFLASH_NUMPY") == "1":
             from .dflash_ref import MuseDFlashDraft
 
-            self.draft = MuseDFlashDraft(self.path, cache_weights=False)
+            self.draft = MuseDFlashDraft(
+                self.path,
+                cache_weights=os.environ.get("LUONNOTAR_DFLASH_NUMPY_CACHE") == "1",
+            )
         else:
             self.draft = FastDFlashDraft(self.path)
         self._embedding_cache: dict[int, np.ndarray] = {}

@@ -562,10 +562,16 @@ void Session::linear_w4a8_batch(const QuantTensor& w, const float* x, uint32_t T
     const uint32_t cols = w.cols;
     const uint32_t rows = (uint32_t)w.rows;
     const uint32_t groups = w.groups;
-    std::vector<int8_t> bqx((size_t)T * cols);
-    std::vector<int32_t> bxsum((size_t)T * groups);
-    std::vector<float> bscale(T);
-    for (uint32_t t = 0; t < T; ++t) {
+    const uint32_t TP = (T + 3u) & ~3u;
+    std::vector<int8_t> bqx((size_t)TP * cols);
+    std::vector<int32_t> bxsum((size_t)TP * groups);
+    std::vector<float> bscale(TP, 0.0f);
+    for (uint32_t t = 0; t < TP; ++t) {
+        if (t >= T) {
+            std::memset(bqx.data() + (size_t)t * cols, 0, cols);
+            std::memset(bxsum.data() + (size_t)t * groups, 0, (size_t)groups * 4);
+            continue;
+        }
         const float* row = x + (size_t)t * cols;
         float amax = 0.0f;
         for (uint32_t i = 0; i < cols; ++i) amax = std::max(amax, std::fabs(row[i]));
@@ -662,10 +668,16 @@ void Session::linear_w4a8_batch_fast(const QuantTensor& w, const float* x, uint3
     if (T == 0) return;
     const uint32_t cols = w.cols, rows = (uint32_t)w.rows, groups = w.groups;
     if ((rows & 1u) != 0) { linear_w4a8_batch(w, x, T, y); return; }
-    std::vector<int8_t> bqx((size_t)T * cols);
-    std::vector<int32_t> bxsum((size_t)T * groups);
-    std::vector<float> bscale(T);
-    for (uint32_t t = 0; t < T; ++t) {
+    const uint32_t TP = (T + 3u) & ~3u;
+    std::vector<int8_t> bqx((size_t)TP * cols);
+    std::vector<int32_t> bxsum((size_t)TP * groups);
+    std::vector<float> bscale(TP, 0.0f);
+    for (uint32_t t = 0; t < TP; ++t) {
+        if (t >= T) {
+            std::memset(bqx.data() + (size_t)t * cols, 0, cols);
+            std::memset(bxsum.data() + (size_t)t * groups, 0, (size_t)groups * 4);
+            continue;
+        }
         const float* row = x + (size_t)t * cols;
         float amax = 0.0f;
         for (uint32_t i = 0; i < cols; ++i) amax = std::max(amax, std::fabs(row[i]));
@@ -723,7 +735,6 @@ void Session::linear_w4a8_batch_fast(const QuantTensor& w, const float* x, uint3
                     const __m256i hi1 = _mm256_and_si256(_mm256_srli_epi16(pk1, 4), mask0f);
 #pragma unroll
                     for (int tt = 0; tt < kTB; ++tt) {
-                        if ((uint32_t)tt >= tb) break;
                         const int8_t* gx = bqx.data() + (size_t)(t0 + tt) * cols + (size_t)g * 256;
                         const __m256i xlo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gx + c * 64));
                         const __m256i xhi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gx + c * 64 + 32));
@@ -735,7 +746,6 @@ void Session::linear_w4a8_batch_fast(const QuantTensor& w, const float* x, uint3
                 }
 #pragma unroll
                 for (int tt = 0; tt < kTB; ++tt) {
-                    if ((uint32_t)tt >= tb) break;
                     const float xs = (float)bxsum[(size_t)(t0 + tt) * groups + g];
                     acc0[tt] += rs0[g] * (float)dot_of(p0[tt]) + rb0[g] * xs;
                     acc1[tt] += rs1[g] * (float)dot_of(p1[tt]) + rb1[g] * xs;
