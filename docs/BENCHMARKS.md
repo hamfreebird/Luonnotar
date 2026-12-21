@@ -139,3 +139,7 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   （不再逐行 GPU lm_head 再反 tanh）。K=2 贪心输出仍与普通生成完全一致。
   `LUONNOTAR_DFLASH_NUMPY=1`/`LUONNOTAR_DFLASH_NUMPY_CACHE=1` 保留纯 NumPy
   W4A16 对照，实测其本轮反而更慢（重复缓存/线程竞争），不用于快速路径。
+- **草稿长度调优**：同一道 48-token 续写题（上下文 512）下 K sweep：
+  K=3 decode 4.39 tok/s、K=4 4.97、K=5 5.11、**K=6 5.39**、K=7 4.85、
+  K=8 3.94、K=11 4.16、K=15 3.03；K=6 端到端约 **4.47 tok/s**，且各 K
+  输出 48 tokens 完全相同。默认 `--draft-tokens` 改为 **6**（仍可按 prompt 调整）。

@@ -35,7 +35,7 @@ class RuntimeOptions:
     max_image_tokens: int = 4096
     dflash_path: str | None = None
     use_dflash: bool = False
-    dflash_draft_tokens: int = 15
+    dflash_draft_tokens: int = 6
 
 
 class LuonnotarRuntime:
