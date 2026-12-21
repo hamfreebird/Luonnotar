@@ -181,6 +181,63 @@ def _csv(value: str) -> list[int]:
     return [int(x) for x in value.split(",") if x.strip()]
 
 
+def extend_64k_fixture(codec: FixtureCodec, base: dict, context: int,
+                       output_tokens: int, seed: int) -> dict:
+    """Extend the 64K fixture before its final question with more turns.
+
+    The shared prefix can reuse a saved 64K warm state, avoiding a fresh
+    prefill of the first ~65K tokens. Exact token padding is tuned in the
+    first inserted user message.
+    """
+    msgs = [dict(m) for m in base["messages"]]
+    tail = msgs[-2:]
+    head = msgs[:-2]
+    extra_turns = int(base.get("turns", 85))
+    rng = random.Random(seed ^ 0x5A17C0DE)
+    extra: list[dict[str, str]] = []
+    for j in range(extra_turns):
+        turn = int(base.get("turns", 85)) + j
+        extra.append({"role": "user", "content": _turn_text(rng, "user", turn, True)})
+        extra.append({"role": "assistant", "content": _turn_text(rng, "assistant", turn, False)})
+    insert_at = len(head)
+    combined = head + extra + tail
+    target = context - output_tokens
+    base_insert = combined[insert_at]["content"]
+    n0 = len(codec.encode(combined))
+    if n0 > target:
+        raise RuntimeError(f"extended fixture is already too long: {n0} > {target}")
+    lo, hi = 0, max(16, (target - n0) * 2 + 256)
+    best_k, best_len = 0, n0
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        cand = list(combined)
+        cand[insert_at] = {"role": "user", "content": base_insert + (" filler" * mid)}
+        n_tok = len(codec.encode(cand))
+        if n_tok == target:
+            best_k, best_len, combined = mid, n_tok, cand
+            break
+        if n_tok < target:
+            best_k, best_len = mid, n_tok
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if best_len != target:
+        raise RuntimeError(f"could not exact-pad extended fixture: got {best_len}, want {target}")
+    out = dict(base)
+    out.update({
+        "context": context,
+        "output_tokens": output_tokens,
+        "prompt_tokens_target": target,
+        "prompt_tokens_actual": target,
+        "turns": int(base.get("turns", 85)) + extra_turns,
+        "filler_copies": best_k,
+        "warmup_message_lengths": [],
+        "extended_from_64k": True,
+        "messages": combined,
+    })
+    return out
+
+
 def _send_http(url: str, payload: dict, timeout: float | None = None) -> tuple[int, dict]:
     import urllib.request
 
@@ -356,9 +413,19 @@ def main() -> int:
     ap.add_argument("--load-state", default="")
     ap.add_argument("--fixture-out", default="")
     ap.add_argument("--fixture-in", default="")
+    ap.add_argument("--extend-base-fixture", default="",
+                    help="build a 128K fixture by extending an existing 64K fixture before its final question")
     args = ap.parse_args()
     if args.fixture_in:
         fixture = json.loads(Path(args.fixture_in).read_text(encoding="utf-8"))
+    elif args.extend_base_fixture:
+        gguf = Path(args.gguf)
+        codec = FixtureCodec(gguf)
+        base = json.loads(Path(args.extend_base_fixture).read_text(encoding="utf-8"))
+        t0 = time.time()
+        fixture = extend_64k_fixture(codec, base, args.context, args.output_tokens, args.seed)
+        print(f"extended fixture turns={fixture['turns']} prompt_tokens={fixture['prompt_tokens_actual']} "
+              f"time={time.time()-t0:.1f}s", flush=True)
     else:
         gguf = Path(args.gguf)
         if not gguf.is_file():
