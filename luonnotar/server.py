@@ -69,6 +69,10 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
             m["content"] = ""
         normalized.append(m)
 
+    continue_final_message = bool(body.get("continue_final_message", False))
+    if continue_final_message and (not normalized or normalized[-1].get("role") != "assistant"):
+        raise RequestError("continue_final_message requires the last message to have role assistant")
+
     tools = body.get("tools")
     if tools is not None and not isinstance(tools, list):
         raise RequestError("tools must be an array")
@@ -141,6 +145,7 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
         "tools": tools,
         "reasoning_effort": reasoning_effort,
         "response_format": response_format,
+        "continue_final_message": continue_final_message,
     }
     prompt_ids, mixed_embeddings, use_embedding, image_layouts = runtime.prepare_chat_input(
         normalized, **render_kwargs
@@ -166,6 +171,8 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
         "response_format": response_format,
         "logprobs_requested": logprobs,
         "top_logprobs": top_logprobs,
+        "continue_final_message": continue_final_message,
+        "raw_parser": continue_final_message,
     }
 
 
@@ -202,7 +209,8 @@ def _generate_checked(state: "ServerState", request: dict[str, Any]) -> Any:
                 "use_embedding": request["use_embedding"],
             }
         events = state.runtime.generate(
-            prompt_ids, request["params"], stop=request["stop"], **gen_kwargs
+            prompt_ids, request["params"], stop=request["stop"],
+            raw=bool(request.get("raw_parser", False)), **gen_kwargs
         )
         result = state.runtime.collect_result(events)
         prompt_tokens_total += result.prompt_tokens
@@ -447,7 +455,8 @@ def make_handler(state: ServerState) -> type[BaseHTTPRequestHandler]:
                             "use_embedding": request["use_embedding"],
                         }
                     for event in state.runtime.generate(
-                        request["prompt_ids"], request["params"], stop=request["stop"], **gen_kwargs
+                        request["prompt_ids"], request["params"], stop=request["stop"],
+                        raw=bool(request.get("raw_parser", False)), **gen_kwargs
                     ):
                         etype = event["type"]
                         if etype == "token_logprob":

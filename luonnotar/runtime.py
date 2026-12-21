@@ -159,6 +159,7 @@ class LuonnotarRuntime:
         reasoning_effort: str = "xhigh",
         response_format: dict[str, Any] | None = None,
         max_image_tokens: int | None = None,
+        continue_final_message: bool = False,
     ) -> tuple[list[int], np.ndarray | None, np.ndarray | None, list[dict[str, Any]]]:
         """Prepare a text or static-image chat prompt.
 
@@ -169,6 +170,23 @@ class LuonnotarRuntime:
         from .vision import expand_image_prompt, extract_image_sources
 
         sources = extract_image_sources(messages)
+        if continue_final_message:
+            if not messages or messages[-1].get("role") != "assistant":
+                raise ValueError("continue_final_message requires the last message to be assistant")
+            if not isinstance(messages[-1].get("content"), str):
+                raise ValueError("continue_final_message requires string assistant content")
+            if sources:
+                raise ValueError("continue_final_message is not supported with image messages")
+            prior = messages[:-1]
+            rendered = self.render_chat(
+                prior, tools=tools, reasoning_effort=reasoning_effort,
+                response_format=response_format, add_generation_prompt=True,
+            )
+            # The Muse template's generation prompt is "<|start|>assistant".
+            # Prefill the user-recipient channel and the assistant prefix so the
+            # model continues content directly (no private reasoning segment).
+            rendered += " to=user<|message|>" + messages[-1]["content"]
+            return self.tokenizer.encode(rendered, add_bos=False), None, None, []
         if not sources:
             return self.encode_chat(
                 messages, tools=tools, reasoning_effort=reasoning_effort, response_format=response_format
@@ -234,7 +252,9 @@ class LuonnotarRuntime:
             # A gap means the cache is stale; retain only the new tail.
             cur = flat
             self._spec_feat_start = start
-        drop = max(0, cur.shape[0] - w)
+        # Keep one extra row so "re-evaluate the last prompt token" prefix
+        # reuse can rebuild a full W-position drafter window at end-1.
+        drop = max(0, cur.shape[0] - (w + 1))
         if drop:
             cur = cur[drop:]
             self._spec_feat_start += drop

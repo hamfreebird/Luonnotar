@@ -37,9 +37,10 @@ SYSTEM_BASE = (
     "在最后被询问时只给出所问的答案。"
 )
 QUESTION = (
-    "请根据以上全部对话回答：最终记忆编号是多少？请先用不少于200字详细回顾你从对话中"
-    "记住的记录和推理过程，然后在最后单独一行只输出六位数字。"
+    "请根据以上全部对话回答：最终记忆编号是多少？请写一份编号列表，每行格式为"
+    "“序号. 最终记忆编号是 六位数字。”，连续写 80 行，不要输出其他内容。"
 )
+ASSISTANT_PREFIX = "好的，下面按要求连续输出编号列表：\n1. 最终记忆编号是 "
 NEEDLE_CODE = "742619"
 NEEDLE_TEXT = "重要记录：最终记忆编号为 742619。"
 REASONING_EFFORT = "low"
@@ -81,6 +82,7 @@ def build_messages(turns: int, seed: int, *, needle_depth: float = 0.37) -> list
         messages.append({"role": "user", "content": user})
         messages.append({"role": "assistant", "content": assistant})
     messages.append({"role": "user", "content": QUESTION})
+    messages.append({"role": "assistant", "content": ASSISTANT_PREFIX})
     return messages
 
 
@@ -91,6 +93,17 @@ class FixtureCodec:
         self.reasoning_effort = reasoning_effort
 
     def encode(self, messages: list[dict[str, str]]) -> list[int]:
+        if messages and messages[-1].get("role") == "assistant":
+            prior = messages[:-1]
+            text = self.chat_template.render(
+                prior,
+                bos_token=self.tokenizer.bos_token,
+                add_generation_prompt=True,
+                reasoning_effort=self.reasoning_effort,
+                current_date=None,
+            )
+            text += " to=user<|message|>" + str(messages[-1].get("content", ""))
+            return self.tokenizer.encode(text, add_bos=False)
         text = self.chat_template.render(
             messages,
             bos_token=self.tokenizer.bos_token,
@@ -155,6 +168,8 @@ class FixtureCodec:
             "question": QUESTION,
             "expected": NEEDLE_CODE,
             "needle_depth": 0.37,
+            "continue_final_message": True,
+            "assistant_prefix": ASSISTANT_PREFIX,
             "warmup_message_lengths": [i for i in checkpoints],
             "messages": best_msgs,
         }
@@ -185,7 +200,10 @@ def run_in_process(args, fixture: dict) -> int:
         threads=args.threads, gpu_budget_mb=args.gpu_budget_mb, gpu_policy=args.gpu_policy,
     ))
     try:
-        ids = rt.encode_chat(messages, reasoning_effort=fixture["reasoning_effort"])
+        ids, _, _, _ = rt.prepare_chat_input(
+            messages, reasoning_effort=fixture["reasoning_effort"],
+            continue_final_message=bool(fixture.get("continue_final_message")),
+        )
         if len(ids) != fixture["prompt_tokens_actual"]:
             raise RuntimeError(f"fixture template mismatch: runtime={len(ids)} fixture={fixture['prompt_tokens_actual']}")
         print(f"fixture prompt_tokens={len(ids)} context={rt.context_size} expected={fixture['expected']}", flush=True)
@@ -200,13 +218,13 @@ def run_in_process(args, fixture: dict) -> int:
             print("warm_partial", json.dumps(warm_times[-1]), flush=True)
         # Last warm-up: the exact final prompt, max_tokens=0.
         t0 = time.time()
-        wr = rt.collect_result(rt.generate(ids, SamplingParams(max_tokens=0, temperature=0), raw=False))
+        wr = rt.collect_result(rt.generate(ids, SamplingParams(max_tokens=0, temperature=0), raw=True))
         warm_full = {"wall": time.time() - t0, "prefill": wr.prefill_seconds,
                      "reused": wr.reused_tokens, "n_past": rt.session.n_past}
         print("warm_full", json.dumps(warm_full), flush=True)
         # Measured final turn: same final messages, generation begins with warm KV.
         t0 = time.time()
-        r = rt.collect_result(rt.generate(ids, SamplingParams(max_tokens=fixture["output_tokens"], temperature=0), raw=False))
+        r = rt.collect_result(rt.generate(ids, SamplingParams(max_tokens=fixture["output_tokens"], temperature=0), raw=True))
         wall = time.time() - t0
         ok = fixture["expected"] in r.content
         print(json.dumps({"phase": "final", "prompt_tokens": len(ids), "completion_tokens": r.completion_tokens,
@@ -234,14 +252,16 @@ def run_http(args, fixture: dict) -> int:
                            "usage": obj.get("usage"), "timings": obj.get("timings")})
         print("warm_partial", json.dumps(warm_times[-1], ensure_ascii=False), flush=True)
     payload = {"model": model, "messages": messages, "max_tokens": 0, "temperature": 0,
-               "reasoning_effort": fixture["reasoning_effort"], "stream": False}
+               "reasoning_effort": fixture["reasoning_effort"], "stream": False,
+               "continue_final_message": bool(fixture.get("continue_final_message"))}
     t0 = time.time()
     status, obj = _send_http(url, payload, timeout=args.timeout)
     warm_full = {"status": status, "wall": time.time() - t0, "usage": obj.get("usage"),
                  "timings": obj.get("timings")}
     print("warm_full", json.dumps(warm_full, ensure_ascii=False), flush=True)
     payload = {"model": model, "messages": messages, "max_tokens": fixture["output_tokens"],
-               "temperature": 0, "reasoning_effort": fixture["reasoning_effort"], "stream": False}
+               "temperature": 0, "reasoning_effort": fixture["reasoning_effort"], "stream": False,
+               "continue_final_message": bool(fixture.get("continue_final_message"))}
     t0 = time.time()
     status, obj = _send_http(url, payload, timeout=args.timeout)
     wall = time.time() - t0

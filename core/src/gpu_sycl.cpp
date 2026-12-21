@@ -780,27 +780,44 @@ bool gpu_attention(GpuBackend* gpu, bool is_local, uint32_t Treal, uint32_t base
         const float* gpu_attn_q = gpu->attn_q;
         float* gpu_attn_out = gpu->attn_out;
         const uint8_t* kv_dev = gpu->attn_kv;
+        constexpr uint32_t QB = 4;
+        const uint32_t qblocks = (Treal + QB - 1u) / QB;
         q.submit([&](sycl::handler& h) {
             h.parallel_for<GpuAttentionKernel>(
-                sycl::nd_range<1>((size_t)Treal * n_head * 32, 32),
+                sycl::nd_range<1>((size_t)qblocks * n_head * 32, 32),
                 [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(32)]] {
                     const auto sg = it.get_sub_group();
                     const uint32_t lane = (uint32_t)it.get_local_linear_id() & 31u;
                     const uint32_t job = (uint32_t)it.get_group(0);
-                    const uint32_t t = job / n_head;
+                    const uint32_t qb = job / n_head;
                     const uint32_t qh = job % n_head;
                     const uint32_t kvh = qh / gqa;
-                    const uint32_t pos = base_pos + t;
-                    const float* qr = gpu_attn_q + (size_t)job * 128;
-                    const float q0 = qr[lane * 4 + 0];
-                    const float q1 = qr[lane * 4 + 1];
-                    const float q2 = qr[lane * 4 + 2];
-                    const float q3 = qr[lane * 4 + 3];
-                    float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f;
-                    float m = -1.0e30f, l = 0.0f;
-                    const uint32_t start = is_local && (pos + 1 > n_swa) ? pos + 1 - n_swa : 0u;
+                    const uint32_t t0 = qb * QB;
+                    const uint32_t tcnt = sycl::min(QB, Treal - t0);
+                    float qv[QB][4];
+                    float ov[QB][4];
+                    float mv[QB], lv[QB];
+#pragma unroll
+                    for (uint32_t qi = 0; qi < QB; ++qi) {
+                        if (qi < tcnt) {
+                            const float* qr = gpu_attn_q + ((size_t)(t0 + qi) * n_head + qh) * 128;
+                            qv[qi][0] = qr[lane * 4 + 0];
+                            qv[qi][1] = qr[lane * 4 + 1];
+                            qv[qi][2] = qr[lane * 4 + 2];
+                            qv[qi][3] = qr[lane * 4 + 3];
+                        } else {
+                            qv[qi][0] = qv[qi][1] = qv[qi][2] = qv[qi][3] = 0.0f;
+                        }
+                        ov[qi][0] = ov[qi][1] = ov[qi][2] = ov[qi][3] = 0.0f;
+                        mv[qi] = -1.0e30f;
+                        lv[qi] = 0.0f;
+                    }
+                    const uint32_t pos_first = base_pos + t0;
+                    const uint32_t pos_last = base_pos + t0 + tcnt - 1u;
+                    const uint32_t min_start = is_local && (pos_first + 1 > n_swa)
+                        ? pos_first + 1 - n_swa : 0u;
                     const sycl::half* lh = reinterpret_cast<const sycl::half*>(kv_dev);
-                    for (uint32_t j = start; j <= pos; ++j) {
+                    for (uint32_t j = min_start; j <= pos_last; ++j) {
                         float k0, k1, k2, k3, v0, v1, v2, v3;
                         if (is_local) {
                             const uint32_t slot = j % ring;
@@ -830,29 +847,43 @@ bool gpu_attention(GpuBackend* gpu, bool is_local, uint32_t Treal, uint32_t base
                             k0 = kk[0]; k1 = kk[1]; k2 = kk[2]; k3 = kk[3];
                             v0 = vv[0]; v1 = vv[1]; v2 = vv[2]; v3 = vv[3];
                         }
-                        float dot = q0 * k0 + q1 * k1 + q2 * k2 + q3 * k3;
-                        for (int off = 16; off > 0; off >>= 1)
-                            dot += sycl::shift_group_left(sg, dot, off);
-                        dot = sycl::group_broadcast(sg, dot, 0);
-                        const float score = dot * 0.08838834764831845f;
-                        if (score > m) {
-                            const float alpha = sycl::exp(m - score);
-                            l = l * alpha + 1.0f;
-                            o0 = o0 * alpha + v0; o1 = o1 * alpha + v1;
-                            o2 = o2 * alpha + v2; o3 = o3 * alpha + v3;
-                            m = score;
-                        } else {
-                            const float p = sycl::exp(score - m);
-                            l += p;
-                            o0 += p * v0; o1 += p * v1; o2 += p * v2; o3 += p * v3;
+                        for (uint32_t qi = 0; qi < tcnt; ++qi) {
+                            const uint32_t pos = base_pos + t0 + qi;
+                            if (j > pos) continue;
+                            if (is_local) {
+                                const uint32_t st = (pos + 1 > n_swa) ? pos + 1 - n_swa : 0u;
+                                if (j < st) continue;
+                            }
+                            float dot = qv[qi][0] * k0 + qv[qi][1] * k1
+                                      + qv[qi][2] * k2 + qv[qi][3] * k3;
+                            for (int off = 16; off > 0; off >>= 1)
+                                dot += sycl::shift_group_left(sg, dot, off);
+                            dot = sycl::group_broadcast(sg, dot, 0);
+                            const float score = dot * 0.08838834764831845f;
+                            if (score > mv[qi]) {
+                                const float alpha = sycl::exp(mv[qi] - score);
+                                lv[qi] = lv[qi] * alpha + 1.0f;
+                                ov[qi][0] = ov[qi][0] * alpha + v0;
+                                ov[qi][1] = ov[qi][1] * alpha + v1;
+                                ov[qi][2] = ov[qi][2] * alpha + v2;
+                                ov[qi][3] = ov[qi][3] * alpha + v3;
+                                mv[qi] = score;
+                            } else {
+                                const float p = sycl::exp(score - mv[qi]);
+                                lv[qi] += p;
+                                ov[qi][0] += p * v0; ov[qi][1] += p * v1;
+                                ov[qi][2] += p * v2; ov[qi][3] += p * v3;
+                            }
                         }
                     }
-                    const float inv = 1.0f / l;
-                    float* yr = gpu_attn_out + (size_t)job * 128;
-                    yr[lane * 4 + 0] = o0 * inv;
-                    yr[lane * 4 + 1] = o1 * inv;
-                    yr[lane * 4 + 2] = o2 * inv;
-                    yr[lane * 4 + 3] = o3 * inv;
+                    for (uint32_t qi = 0; qi < tcnt; ++qi) {
+                        const float inv = 1.0f / lv[qi];
+                        float* yr = gpu_attn_out + ((size_t)(t0 + qi) * n_head + qh) * 128;
+                        yr[lane * 4 + 0] = ov[qi][0] * inv;
+                        yr[lane * 4 + 1] = ov[qi][1] * inv;
+                        yr[lane * 4 + 2] = ov[qi][2] * inv;
+                        yr[lane * 4 + 3] = ov[qi][3] * inv;
+                    }
                 });
         });
         q.memcpy(attn_host, gpu->attn_out, q_elems * sizeof(float));
