@@ -31,5 +31,10 @@ void gpu_xmx_upload(GpuBackend* gpu, const int8_t* qx, const int32_t* xsum,
                     const float* xscale, uint32_t tpad, uint32_t treal, uint32_t cols);
 void gpu_xmx_gemm(GpuBackend* gpu, const QuantTensor& w, uint32_t tpad, uint32_t treal,
                   float* y_host);
+// FP16 XMX W4A16 GEMM for small verification blocks (T <= 16): dequantizes the
+// group-256 int4 weight matrix on the GPU into BF16/FP16 scratch and accumulates
+// in FP32. Input is host row-major [treal][w.cols] FP32; output [treal][w.rows].
+void gpu_xmx_fp16_gemm(GpuBackend* gpu, const QuantTensor& w, const float* x_host,
+                       uint32_t treal, float* y_host);
 
 }  // namespace lnr

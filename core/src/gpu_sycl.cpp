@@ -4,6 +4,7 @@
 
 #include <sycl/sycl.hpp>
 #include <sycl/ext/oneapi/matrix/matrix.hpp>
+#include <sycl/ext/intel/experimental/grf_size_properties.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -62,6 +63,9 @@ struct GpuBackend {
     size_t xmx_stage_bytes = 0;
     size_t xmx_stage_scale_off = 0;
     size_t xmx_stage_bias_off = 0;
+    sycl::ext::oneapi::bfloat16* xmx_f16_w = nullptr;
+    sycl::ext::oneapi::bfloat16* xmx_f16_x = nullptr;
+    size_t xmx_f16_w_elems = 0;
 };
 
 namespace {
@@ -305,6 +309,7 @@ GpuBackend* gpu_create(Engine* engine, std::string& err) {
             const uint64_t xs_b = (uint64_t)backend->xmx_tmax * (backend->xmx_kmax / 256);
             const uint64_t y_b = (uint64_t)backend->xmx_tmax * backend->xmx_nmax * sizeof(float);
             size_t max_stage = 0;
+            size_t max_f16_elems = 0;
             for (size_t i = 0; i < engine->entries.size(); ++i) {
                 const auto& e = engine->entries[i];
                 if (e.storage_type != LNF_TENSOR_Q4_GROUP256) continue;
@@ -313,6 +318,7 @@ GpuBackend* gpu_create(Engine* engine, std::string& err) {
                 const size_t sc_off = (size_t)((codes_b + 255) / 256 * 256);
                 const size_t total = sc_off + (size_t)(e.rows * ((e.cols / 256)) * 8);
                 max_stage = std::max(max_stage, total);
+                max_f16_elems = std::max(max_f16_elems, (size_t)(e.rows * e.cols));
             }
             backend->xmx_qx = sycl::malloc_device<int8_t>((size_t)qx_b, q);
             backend->xmx_xsum = sycl::malloc_device<int32_t>((size_t)xs_b, q);
@@ -321,6 +327,9 @@ GpuBackend* gpu_create(Engine* engine, std::string& err) {
             // Reserve 256-byte slack at the start so scale/bias regions align.
             backend->xmx_stage_bytes = max_stage + 512;
             backend->xmx_stage = sycl::malloc_device<uint8_t>(backend->xmx_stage_bytes, q);
+            backend->xmx_f16_w = sycl::malloc_device<sycl::ext::oneapi::bfloat16>(max_f16_elems, q);
+            backend->xmx_f16_x = sycl::malloc_device<sycl::ext::oneapi::bfloat16>((size_t)16 * backend->xmx_kmax, q);
+            backend->xmx_f16_w_elems = max_f16_elems;
             backend->xmx_ok = true;
         } catch (const std::exception&) {
             backend->xmx_ok = false;
@@ -339,6 +348,8 @@ void gpu_destroy(GpuBackend* gpu) {
     try {
         auto& q = *gpu->queue;
         if (gpu->dev_out) sycl::free(gpu->dev_out, q);
+        if (gpu->xmx_f16_x) sycl::free(gpu->xmx_f16_x, q);
+        if (gpu->xmx_f16_w) sycl::free(gpu->xmx_f16_w, q);
         if (gpu->xmx_stage) sycl::free(gpu->xmx_stage, q);
         if (gpu->xmx_y) sycl::free(gpu->xmx_y, q);
         if (gpu->xmx_scale) sycl::free(gpu->xmx_scale, q);
@@ -575,6 +586,147 @@ void gpu_xmx_gemm(GpuBackend* gpu, const QuantTensor& w, uint32_t tpad, uint32_t
     if (gemm_prof) {
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - gemm_start).count();
         std::fprintf(stderr, "[xmx-gemm] T=%u N=%u K=%u resident=%d gemm=%.6fs\n",
+                     treal, N, K, (int)(s.rows == w.rows), secs);
+    }
+}
+
+namespace {
+
+struct XmxF16DequantKernel {
+    const uint8_t* codes;
+    const float* scales;
+    const float* biases;
+    sycl::ext::oneapi::bfloat16* out;
+    uint32_t K;
+
+    void operator()(sycl::id<2> id) const {
+        const uint32_t row = (uint32_t)id[0];
+        const uint32_t jj = (uint32_t)id[1];
+        const uint8_t b = codes[(size_t)row * (K / 2) + jj];
+        const uint32_t g = jj >> 7;
+        const uint32_t rem = jj & 127u;
+        const uint32_t c = rem >> 5;
+        const uint32_t l = rem & 31u;
+        const size_t gi = (size_t)row * (K / 256) + g;
+        const float sc = scales[gi];
+        const float bi = biases[gi];
+        const size_t dst = (size_t)row * K + (size_t)g * 256 + (size_t)c * 64 + l;
+        out[dst] = sycl::ext::oneapi::bfloat16(sc * (float)(b & 15) + bi);
+        out[dst + 32] = sycl::ext::oneapi::bfloat16(sc * (float)(b >> 4) + bi);
+    }
+};
+
+struct XmxF16GemmKernel {
+    const sycl::ext::oneapi::bfloat16* x;
+    const sycl::ext::oneapi::bfloat16* w;
+    float* y;
+    uint32_t N;
+    uint32_t K;
+
+    auto get(sycl::ext::oneapi::experimental::properties_tag) const {
+        return sycl::ext::oneapi::experimental::properties{
+            sycl::ext::intel::experimental::grf_size<256>,
+            sycl::ext::oneapi::experimental::sub_group_size<8>};
+    }
+
+    void operator()(sycl::nd_item<1> it) const {
+        auto sg = it.get_sub_group();
+        const int sgid = (int)(it.get_local_linear_id() / 8);
+        const int sgs = (int)(it.get_local_range(0) / 8);
+        const int total_sg = (int)(it.get_group_range(0) * sgs);
+        const uint32_t jobs = N / 32;
+        constexpr int TM = 8, TN = 8, TK = 16, SGM = 2, SGN = 4;
+        joint_matrix<sycl::sub_group, sycl::ext::oneapi::bfloat16, use::a, TM, TK, layout::row_major> a[SGM];
+        joint_matrix<sycl::sub_group, sycl::ext::oneapi::bfloat16, use::b, TK, TN, layout::col_major> b[SGN];
+        joint_matrix<sycl::sub_group, float, use::accumulator, TM, TN> c[SGM][SGN];
+        for (uint32_t job = (uint32_t)(it.get_group(0) * sgs + sgid); job < jobs; job += total_sg) {
+            const uint32_t n0 = job * 32;
+            for (int s = 0; s < SGM; ++s)
+                for (int j = 0; j < SGN; ++j) joint_matrix_fill(sg, c[s][j], 0.0f);
+            for (uint32_t k = 0; k < K; k += TK) {
+                for (int j = 0; j < SGN; ++j) {
+                    auto pB = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
+                        const_cast<sycl::ext::oneapi::bfloat16*>(w) + (size_t)(n0 + j * TN) * K + k);
+                    joint_matrix_load(sg, b[j], pB, K);
+                }
+                for (int s = 0; s < SGM; ++s) {
+                    auto pA = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
+                        const_cast<sycl::ext::oneapi::bfloat16*>(x) + (size_t)(s * TM) * K + k);
+                    joint_matrix_load(sg, a[s], pA, K);
+                }
+                for (int j = 0; j < SGN; ++j)
+                    for (int s = 0; s < SGM; ++s)
+                        joint_matrix_mad(sg, c[s][j], a[s], b[j], c[s][j]);
+            }
+            for (int s = 0; s < SGM; ++s)
+                for (int j = 0; j < SGN; ++j)
+                    joint_matrix_store(
+                        sg, c[s][j],
+                        sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
+                            y + (size_t)(s * TM) * N + n0 + j * TN),
+                        N, layout::row_major);
+        }
+    }
+};
+
+}  // namespace
+
+void gpu_xmx_fp16_gemm(GpuBackend* gpu, const QuantTensor& w, const float* x_host,
+                       uint32_t treal, float* y_host) {
+    if (!gpu_xmx_available(gpu)) throw std::runtime_error("XMX FP16 backend is not available");
+    const uint32_t K = w.cols;
+    const uint32_t N = (uint32_t)w.rows;
+    if ((K % 256) != 0 || (N % 32) != 0 || treal == 0 || treal > 16 || K > gpu->xmx_kmax || N > gpu->xmx_nmax) {
+        throw std::runtime_error("XMX FP16 GEMM shape is unsupported");
+    }
+    if ((size_t)N * K > gpu->xmx_f16_w_elems) throw std::runtime_error("XMX FP16 weight scratch is too small");
+    const bool gemm_prof = std::getenv("LUONNOTAR_PROFILE_GEMM") != nullptr;
+    const auto gemm_start = std::chrono::steady_clock::now();
+    auto& q = *gpu->queue;
+    const GpuSlice& s = gpu->slices[w.index];
+    const uint8_t* d_codes = nullptr;
+    const float* d_scales = nullptr;
+    const float* d_biases = nullptr;
+    if (s.rows == w.rows) {
+        d_codes = s.codes;
+        d_scales = s.scales;
+        d_biases = s.biases;
+    } else {
+        const uint64_t codes_b = (uint64_t)N * (K / 2);
+        const size_t sc_off = (size_t)((codes_b + 255) / 256 * 256);
+        const size_t bi_off = sc_off + (size_t)N * w.groups * 4;
+        if (bi_off + (size_t)N * w.groups * 4 > gpu->xmx_stage_bytes)
+            throw std::runtime_error("XMX staging buffer is too small for FP16 GEMM");
+        uint8_t* stage = gpu->xmx_stage;
+        q.memcpy(stage, w.codes, (size_t)codes_b);
+        q.memcpy(stage + sc_off, w.scales, (size_t)N * w.groups * sizeof(float));
+        q.memcpy(stage + bi_off, w.biases, (size_t)N * w.groups * sizeof(float));
+        d_codes = stage;
+        d_scales = reinterpret_cast<const float*>(stage + sc_off);
+        d_biases = reinterpret_cast<const float*>(stage + bi_off);
+    }
+    std::vector<sycl::ext::oneapi::bfloat16> hx((size_t)16 * K, sycl::ext::oneapi::bfloat16(0.0f));
+    for (uint32_t t = 0; t < treal; ++t)
+        for (uint32_t i = 0; i < K; ++i) hx[(size_t)t * K + i] = sycl::ext::oneapi::bfloat16(x_host[(size_t)t * K + i]);
+    q.memcpy(gpu->xmx_f16_x, hx.data(), (size_t)16 * K * sizeof(sycl::ext::oneapi::bfloat16));
+    q.submit([&](sycl::handler& h) {
+        h.parallel_for<XmxF16DequantKernel>(
+            sycl::range<2>((size_t)N, (size_t)(K / 2)),
+            XmxF16DequantKernel{d_codes, d_scales, d_biases, gpu->xmx_f16_w, K});
+    });
+    const uint32_t jobs = N / 32;
+    constexpr uint32_t kWG = 128;
+    const uint32_t blocks = std::max<uint32_t>(1, (jobs + 15) / 16);
+    q.submit([&](sycl::handler& h) {
+        h.parallel_for<XmxF16GemmKernel>(
+            sycl::nd_range<1>((size_t)blocks * kWG, kWG),
+            XmxF16GemmKernel{gpu->xmx_f16_x, gpu->xmx_f16_w, gpu->xmx_y, N, K});
+    });
+    q.memcpy(y_host, gpu->xmx_y, (size_t)treal * N * sizeof(float));
+    q.wait();
+    if (gemm_prof) {
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - gemm_start).count();
+        std::fprintf(stderr, "[xmx-f16-gemm] T=%u N=%u K=%u resident=%d total=%.6fs\n",
                      treal, N, K, (int)(s.rows == w.rows), secs);
     }
 }

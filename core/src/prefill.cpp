@@ -178,10 +178,13 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
         const uint32_t Treal = std::min<uint32_t>(Tmax, (uint32_t)input.size() - offset);
         const uint32_t Tpad = (Treal + 31) / 32 * 32;
         const uint32_t base = n_past;
-        const bool use_cpu_batch = (Treal <= 16) && !std::getenv("LUONNOTAR_NO_CPU_BATCH");
+        const char* fp16_env = std::getenv("LUONNOTAR_XMX_FP16");
+        const bool use_fp16_xmx = (Treal <= 16) && fp16_env && std::strcmp(fp16_env, "0") != 0;
+        const bool use_cpu_batch = (Treal <= 16) && !use_fp16_xmx && !std::getenv("LUONNOTAR_NO_CPU_BATCH");
         auto gemm_prof = [&](const QuantTensor& w, const float* xin, float* y) {
             const auto gstart = std::chrono::steady_clock::now();
-            if (use_cpu_batch) linear_w4a8_batch_fast(w, xin, Treal, y);
+            if (use_fp16_xmx) gpu_xmx_fp16_gemm(e.gpu, w, xin, Treal, y);
+            else if (use_cpu_batch) linear_w4a8_batch_fast(w, xin, Treal, y);
             else gpu_xmx_gemm(e.gpu, w, Tpad, Treal, y);
             if (prof) prof_gemm += secs_since(gstart);
         };
@@ -234,7 +237,7 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                 // Pre-attention RMSNorm over the chunk, then one shared W4A8 activation quantization.
                 for (uint32_t t = 0; t < Treal; ++t)
                     rmsnorm(hid.data() + (size_t)t * n_embd, attn_norm_w, n_embd, h.rms_eps, hnorm.data() + (size_t)t * n_embd);
-                if (!use_cpu_batch) quantize_upload(hnorm, Treal, Tpad, n_embd);
+                if (!use_cpu_batch && !use_fp16_xmx) quantize_upload(hnorm, Treal, Tpad, n_embd);
                 gemm_prof(wq, hnorm.data(), hq.data());
                 gemm_prof(wk, hnorm.data(), hk.data());
                 gemm_prof(wv, hnorm.data(), hv.data());
@@ -339,7 +342,7 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                 }
                 if (prof) prof_attn += secs_since(attn_start);
                 for (size_t i = 0; i < (size_t)Treal * nd; ++i) hattn[i] *= p_sigmoid(hgate[i]);
-                if (!use_cpu_batch) quantize_upload(hattn, Treal, Tpad, nd);
+                if (!use_cpu_batch && !use_fp16_xmx) quantize_upload(hattn, Treal, Tpad, nd);
                 gemm_prof(wo, hattn.data(), htmp.data());
                 for (uint32_t t = 0; t < Treal; ++t) {
                     rmsnorm(htmp.data() + (size_t)t * n_embd, nullptr, n_embd, h.post_eps, hnorm.data());
@@ -347,11 +350,11 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                 }
                 for (uint32_t t = 0; t < Treal; ++t)
                     rmsnorm(hid.data() + (size_t)t * n_embd, ffn_norm_w, n_embd, h.rms_eps, hnorm.data() + (size_t)t * n_embd);
-                if (!use_cpu_batch) quantize_upload(hnorm, Treal, Tpad, n_embd);
+                if (!use_cpu_batch && !use_fp16_xmx) quantize_upload(hnorm, Treal, Tpad, n_embd);
                 gemm_prof(wfg, hnorm.data(), hfg.data());
                 gemm_prof(wfu, hnorm.data(), hfu.data());
                 for (size_t i = 0; i < (size_t)Treal * n_ffn; ++i) hfa[i] = p_silu(hfg[i]) * hfu[i];
-                if (!use_cpu_batch) quantize_upload(hfa, Treal, Tpad, n_ffn);
+                if (!use_cpu_batch && !use_fp16_xmx) quantize_upload(hfa, Treal, Tpad, n_ffn);
                 gemm_prof(wfd, hfa.data(), htmp.data());
                 for (uint32_t t = 0; t < Treal; ++t) {
                     rmsnorm(htmp.data() + (size_t)t * n_embd, nullptr, n_embd, h.post_eps, hnorm.data());
@@ -383,7 +386,7 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                 const QuantTensor wout = e.get_quant("output.weight");
                 const float softcap = h.logit_softcap;
                 const float mul = h.output_multiplier;
-                if (want_all_logits && use_cpu_batch) {
+                if (want_all_logits && (use_cpu_batch || use_fp16_xmx)) {
                     std::vector<float> norm_all((size_t)Treal * n_embd);
                     for (uint32_t t = 0; t < Treal; ++t)
                         rmsnorm(hid.data() + (size_t)t * n_embd, out_norm_w, n_embd, h.rms_eps,
