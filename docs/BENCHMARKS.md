@@ -133,3 +133,9 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   端到端 9.26 s、decode 7.54 s（约 **3.2 tok/s decode / 2.6 tok/s 端到端**）。
   selector 并列边界测试与现有 26 passed/1 skipped 单元测试、11 passed/1 skipped
   DFlash 实验测试均通过。
+- 批量 kernel 的 token 块补齐到 4 的倍数，去掉内层 `tt >= tb` 分支；16-token
+  verify 约 **0.91–0.99 s**。DFlash 的 unary 打分也改为对目标 `output.weight`
+  一次 CPU 批量线性，直接得到未乘 output_multiplier、未 softcap 的 raw logits
+  （不再逐行 GPU lm_head 再反 tanh）。K=2 贪心输出仍与普通生成完全一致。
+  `LUONNOTAR_DFLASH_NUMPY=1`/`LUONNOTAR_DFLASH_NUMPY_CACHE=1` 保留纯 NumPy
+  W4A16 对照，实测其本轮反而更慢（重复缓存/线程竞争），不用于快速路径。

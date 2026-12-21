@@ -49,6 +49,7 @@ class DFlashService:
             )
         else:
             self.draft = FastDFlashDraft(self.path)
+        self._n_vocab = int(self.engine.info()["n_vocab"])
         self._embedding_cache: dict[int, np.ndarray] = {}
 
     def reset(self) -> None:
@@ -77,15 +78,13 @@ class DFlashService:
     def _raw_unary(self, mask_hidden):
         # The reference DFlash unary convention with best measured acceptance is
         # raw target-head logits (before output_multiplier and softcap).
-        rows = []
-        scale = self._LOGIT_SCALE
-        cap = self._LOGIT_SOFTCAP
-        for hidden in mask_hidden:
-            final = self.session.lm_head_hidden(np.asarray(hidden, dtype=np.float32))
-            z = np.clip(final / cap, -0.9999999, 0.9999999)
-            raw = (cap / scale) * np.arctanh(z)
-            rows.append(raw.astype(np.float32))
-        return np.stack(rows).astype(np.float32)
+        hidden = np.ascontiguousarray(mask_hidden, dtype=np.float32)
+        if hidden.ndim == 1:
+            hidden = hidden.reshape(1, -1)
+        final = self.session.linear_batch("output.weight", hidden, self._n_vocab)
+        # linear_batch returns the raw output.weight dot product, i.e. exactly
+        # the target-head logits before output_multiplier and softcap.
+        return np.asarray(final, dtype=np.float32)
 
     def propose(self, anchor: int, k: int) -> list[int]:
         return list(
