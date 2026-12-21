@@ -18,6 +18,7 @@
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 模型图、LNF1、CPU/GPU 内核、KV、DFlash、视觉与前端架构 |
 | [LNF1.md](LNF1.md) | 权重缓存格式与 Q4_K group-256 无损重打包定义 |
 | [BENCHMARKS.md](BENCHMARKS.md) | 基准环境、结果、复现方式、数值校验 |
+| [RESEARCH_NOTES.md](RESEARCH_NOTES.md) | 严格真实对话目标的瓶颈、近似路由/自投机实验记录与后续方向 |
 
 ## 项目治理
 

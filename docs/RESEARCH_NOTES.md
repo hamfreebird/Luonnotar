@@ -1,0 +1,90 @@
+# Real-chat latency research notes (2026-12-22)
+
+These notes record the negative/positive probes behind the current strict-target
+work. They are not claims of achieved targets. See [BENCHMARKS.md](BENCHMARKS.md)
+for the authoritative strict baseline.
+
+## Confirmed user decisions
+
+- Hardware is fixed to the current Arc A750 + i5-12490F + 32GB DDR4 desktop.
+  - i5-12490F is Alder Lake: no Intel AMX.
+  - No CXL/DIMM-NDP device is available.
+  - TwinCore (arXiv:2612.28716) and TriMoE-style CPU/GPU/NDP placement target
+    MoE cold experts; Muse Glimmer 30B is dense and has no experts to route.
+- OpenVINO: only its graph-fusion/heterogeneous-scheduling ideas may be used;
+  no new runtime dependency.
+- Kernel rewriting/fusion and approximate math are allowed.
+- Approximate final output is allowed (need not be verified by the full target),
+  but the same fixed three questions must pass the manual rubric: complete
+  Chinese answer, no severe repetition/truncation, about 256–400 characters,
+  covering identity/capabilities/limitations.
+- DFlash is now opt-in, off by default; its code and weights are retained for A/B.
+- Targets remain strict: visible-content tokens / complete wall =
+  6/5/4.5 tok/s at 32K/64K/128K, real history, no WARM_STATE, no benchmark-only
+  sparse attention, stream and non-stream.
+
+## Measured bottleneck
+
+Short low-effort request profile, T4 target-verification block (~0.50 s):
+
+- CPU W4A8 batch GEMM: ~0.40 s per block
+- GPU attention: ~0.05 s per block
+- other/quantization: ~0.03–0.05 s
+
+The block reads roughly 15 GB of Q4_K weights on CPU; 15 GB / 0.4 s ≈ 35 GB/s,
+close to this dual-channel DDR4 desktop's practical bandwidth. Kernel fusion
+alone cannot reduce those weight bytes. GPU budget 3072→5120 selected 9→12
+layers but batch verification still executes CPU batch for all layers; an
+attempt to force resident layers through XMX GEMM made the same request slower
+(36.4 s → 48.8 s), due to per-GEMM synchronization/copy overhead, and was
+reverted. KMP_BLOCKTIME=200 made no measurable difference.
+
+## Default/response probes
+
+- Old default xhigh/max512, “介绍一下你自己”: wall 156.2 s, completion 512,
+  visible content 0 chars (all hidden reasoning).
+- xhigh/max1024 stream: wall 411.2 s, first reasoning 1.28 s, first visible
+  content 287.0 s, completion 943, visible 332 Chinese characters.
+- New default low + direct-answer system hint + max 2048:
+  - with optional DFlash fixed K=3: wall 50.1 s, visible 80 tokens (1.60 tok/s)
+  - DFlash disabled (current default): wall 52.8 s, completion 121, visible
+    53 tokens (1.0 tok/s), reasoning 58 tokens.
+- Strict 32K real multi-turn Q1 before the system hint: wall 196.81 s,
+  visible 212 tokens = 1.08 tok/s; target 6 needs ~5.6×.
+
+## Approximate-routing quality probes
+
+All switches are gated by environment variables and off by default.
+
+- Layer limit 39/52 or 49/52 (early exit, dropping the last layers): raw output
+  was degenerate/repetitive (“friendly friendly…”, “repeated repeated…”).
+- Skip 20 middle transformer blocks: empty/degenerate answer.
+- Skip 10 selected middle blocks: a short coherent Chinese reply was produced,
+  but it did not meet the complete-answer rubric and the speed gain was modest.
+- Skip 20 FFN blocks (any tested set) or first 10 FFN blocks: empty output.
+- Keep only 50% of FFN gate/up neuron rows (contiguous prefix): empty output.
+- Q4 nibble mask experiments (Q3 0xEE, Q2 0xCC, Q1 0x88) in the CPU path:
+  no usable visible content in tested paths. Caveat: mixed GPU-resident layers
+  are full-precision, and CPU-only full precision also needed >8 tokens to reach
+  visible content; a properly calibrated lower-bit cache/kernel (including GPU)
+  is still required before drawing a final quality conclusion.
+
+## Self-speculation probe
+
+Offline prompt/ngram-lookup simulation over the actual no-DFlash 111-token output
+(58 reasoning + 53 visible tokens, prompt 177 tokens): 108 target passes for 111
+tokens, average 1.03 tokens/pass. Simple prompt/ngram lookup has essentially no
+coverage on this natural self-introduction, so it is not a worthwhile default
+speculator by itself.
+
+## Next candidates
+
+1. Dense-compatible, calibrated lower-bit derived cache (Q2/Q3) with matching
+   CPU and GPU kernels, measured against the fixed manual rubric and target.
+2. Early-exit/self-draft proposals verified by the full target, if a useful
+   draft accuracy can be found; coarse layer skipping currently fails.
+3. Native CPU-GPU scheduling/fusion that reduces synchronization and shares
+   quantized activations/layouts; must demonstrate simultaneous CPU/GPU work,
+   not sequential XMX calls.
+4. More aggressive mathematical approximations only after a quality checkpoint
+   is established; the current model is very sensitive to coarse perturbations.
