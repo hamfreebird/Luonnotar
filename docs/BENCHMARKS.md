@@ -199,3 +199,6 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
 - DFlash 现为**默认自动启用**：RuntimeOptions.use_dflash 默认 true；Runtime
   初始化时若同目录找到 drafter 就预载常驻，找不到则安全回退普通 decode；
   CLI 增加 `--no-dflash`，`--draft-tokens` 默认 7。
+- 尝试为 K=7/T=8 的目标验证与 draft 矩阵乘添加编译期 T8 特化（去掉 T/tb 分支），
+  在同一外部负载下 4 对交替测量中位数 T8特化 0.912 s、通用路径 0.880 s，无收益，
+  已回退。外部 WorkBuddy ffmpeg 仍持续占用约 4 核，期间绝对基准仅作相对参考。
