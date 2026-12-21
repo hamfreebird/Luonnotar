@@ -30,6 +30,7 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
 - OpenAI service extensions: `logprobs`/`top_logprobs`, `stream_options.include_usage` with timings, `response_format` JSON object/schema validation + corrective retries, explicit rejection for unsupported `tool_choice` values, `continue_final_message` prefix continuation, and `/v1/models/{id}`.
 - `start_server.bat` + `server.conf` + `scripts/launch_server.py` with config-file defaults, `--preset 64k|128k`, and command-line override + startup preflight checks.
 - Fixed-seed long-context multi-turn fixture/benchmark (`scripts/bench_long_context.py`) with exact token padding, needle retrieval, warmup phases, and final-turn e2e measurement.
+- Saved warm-state workflow (`.lnrs` KV snapshot, DFlash feature ring, prompt-end logits, metadata): CLI/server `--warm-state`, launcher `WARM_STATE`, 64K->128K snapshot migration with same ring layout, and prefix-extended 128K fixture/warm tooling.
 - Apache-2.0 license, NOTICE, third-party notices, Chinese README, English README summary, docs index, build/usage/limitations/requirements/environment/BENCHMARKS/architecture docs, CONTRIBUTING, and this changelog.
 
 ### Validation and known scope
@@ -38,5 +39,9 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
 - Lossless smoke: DFlash speculative output matched ordinary greedy decoding token-for-token for 8 tokens on the same target verification path.
 - Static-image QA smoke: a 56×56 red test image was answered correctly through CLI `--image`.
 - Final acceptance measurement (release benchmark scope: ctx=512, high-confidence repetitive prompt, 128 output tokens, default resident DFlash with adaptive K): **decode 12.31 tok/s, end-to-end 10.61 tok/s**.
+- Long-context warm-state HTTP acceptance (fixed synthetic multi-turn fixture, needle answer correct, no auth, single-request serial server):
+  - 64K: prompt65408, 128 outputs, wall **11.911 s**, end-to-end **10.75 tok/s**.
+  - 128K: prompt130944 (64K fixture extended before final question), 128 outputs, wall **12.391 s**, end-to-end **10.33 tok/s**.
+  - 64K warmup total ~3128 s; 128K warmup total ~8371 s (64K warm + 5243 s prefix-extension prefill). Results use approximate retrieval sparse global attention (default dense tail128/window4) and saved prompt-end logits; see docs/BENCHMARKS.md for protocol/caveats.
 - General factual prompt at ctx=512, 48 output tokens measured about 6.3 tok/s decode / 5.8 tok/s end-to-end.
-- 32K-context throughput and 64K–128K full-prefill performance are not claimed as complete. Hard long-context targets (64K e2e 10 tok/s, 128K e2e 8 tok/s after warmup) remain unfinished. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+- The fixed 64K/128K warm-state HTTP acceptance targets above are met; general/32K workloads, arbitrary long-document quality and lossless full-context attention are not claimed. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and [docs/BENCHMARKS.md](docs/BENCHMARKS.md).

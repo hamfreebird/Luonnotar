@@ -141,6 +141,8 @@ GPU 是否可用、驻留层数等信息会出现在 `doctor` 与启动日志中
 
 优先级：命令行 > `--preset` > `server.conf`。相对 `GGUF` 路径按仓库根目录解析；MMPROJ/DFlash路径留空则按主 GGUF 同目录自动发现。配置文件可在运行时编辑，然后重启 bat。当前服务单请求串行、无 API key（仅应绑定可信本地/内网地址）。
 
+长上下文热启动：先在 `server.conf` 设置 `WARM_STATE=<前缀>`（或命令行 `--warm-state <前缀>`）和 `DRAFT_TOKENS=15`，启动时恢复 `.lnrs` KV、DFlash 特征和 prompt-end logits；前缀由 `scripts/bench_long_context.py --state-prefix` 或 `scripts/extend_warm_state.py` 生成。warm state 与模型/context/DFlash 配置需匹配；恢复后的最终轮不再重复计算已完成 prompt 的 prefill。
+
 ## 7. 常见问题
 
 | 现象 | 排查 |

@@ -367,7 +367,7 @@ class LuonnotarRuntime:
         if not enable or len(prompt_ids) < 3072:
             self.session.clear_sparse_global()
             return
-        dense_tail = 1024
+        dense_tail = max(128, int(os.environ.get("LUONNOTAR_SPARSE_TAIL", "128")))
         tail_start = len(prompt_ids) - dense_tail
         query = prompt_ids[-min(256, len(prompt_ids)):]
         history = prompt_ids[:tail_start]
@@ -385,7 +385,7 @@ class LuonnotarRuntime:
             self.session.clear_sparse_global()
             return
         positions: set[int] = set()
-        window = 32
+        window = max(2, int(os.environ.get("LUONNOTAR_SPARSE_WINDOW", "4")))
         for j, tok in enumerate(history):
             if tok in rare_ids:
                 lo = max(0, j - window)

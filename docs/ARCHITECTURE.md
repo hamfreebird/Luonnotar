@@ -107,7 +107,7 @@ CPU、SYCL GEMV 和 XMX 对上述数学定义采用不同的 FP32 累加/FMA 顺
 - **SYCL/Level Zero GEMV**：用于权重驻留或按行分配的普通 decode 线性层；USM/设备缓冲由 `gpu_sycl.cpp` 管理；
 - **XMX int8 批量 prefill**：当 T>16 且 XMX 可用时，`prefill.cpp` 使用自研 int8 `joint_matrix` 8×8×32 内核（A750 支持的组合），按 32-token M 子块复用 B tile，默认最大 512-token 块（`LUONNOTAR_XMX_TMAX` 可调 32..4096）；非驻留权重按矩阵暂存后经 PCIe 上传，完成后取回。不能使用时自动回退 CPU 顺序路径；`LUONNOTAR_XMX_PREFILL=0` 可强制关闭；
 - **GPU attention**：`gpu_attention()` 支持局部 FP16 ring 和全局 INT4 KV（预反量化为 FP16 后读入）；查询以 4-token 块共享 K/V，解码时按上下文长度用 split-K 多子组并行并经第二内核在线合并 softmax；T>16 的 prefill 使用不拆分路径。head_dim=128 时启用；`LUONNOTAR_GPU_ATTENTION=0` 可回退 CPU attention；
-- **长上下文近似稀疏（可选自动）**：当长 prompt 命中前缀复用且只需评估小后缀时，全局层保留最近 2048-token 稠密尾部，并检索最终 query 中稀有 token 在旧历史的出现位置窗口（±64）；其余全局 KV 不参与本轮 attention。`LUONNOTAR_NO_SPARSE_GLOBAL=1` 可强制全稠密。该策略是近似，质量/误差需按 workload 实测（验收 fixture 的 needle 检索保持正确）。
+- **长上下文近似稀疏（可选自动）**：当长 prompt 命中前缀复用且只需评估小后缀时，全局层默认保留最近128-token稠密尾部，并检索最终 query 中稀有 token 在旧历史的出现位置窗口（±4）；其余全局 KV 不参与生成阶段 attention。`LUONNOTAR_SPARSE_TAIL`/`LUONNOTAR_SPARSE_WINDOW` 可调，`LUONNOTAR_NO_SPARSE_GLOBAL=1` 可强制全稠密。该策略是近似，质量/误差需按 workload 实测（验收 fixture 的 needle 检索保持正确）。
 - **实验性 BF16/FP16 XMX 目标验证**：`LUONNOTAR_XMX_FP16` 启用 int4→BF16 临时转换和目标批量验证路径；不是默认路径，实测慢于 CPU 批量，仅作对照，详见限制文档。
 
 ### 4.4 KV cache

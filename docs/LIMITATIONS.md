@@ -20,9 +20,9 @@
 
 ## 上下文与性能
 
-- 混合 KV（局部 FP16 环 + 全局 INT4 g32）已实现，128K session 初始化成功；DFlash 目标特征尾部捕获与跨请求 KV/上下文前缀复用已实现。**64K 固定 fixture 在“warm_full + 近似 sparse global + 状态加载”协议下已测到 decode10.33 / e2e10.31 tok/s**；这依赖近似 attention 与不重复计入预热请求的协议。128K 最终结果尚待完成。
-- attention 默认走 SYCL GPU：局部 FP16 ring、全局 INT4 预反量化为 FP16、QB4 共享 K/V 和 split-K 在线合并；`LUONNOTAR_GPU_ATTENTION=0` 可回退 CPU 单 query 扫描。长上下文下 attention/权重暂存仍是主要瓶颈，**64K 端到端10与128K端到端8 tok/s硬目标尚未达到**。
-- 长上下文增量请求启用**近似检索稀疏**：全局层保留最近2048-token稠密尾部，并选取最终 query 中稀有 token 在旧历史的±64窗口；可用 `LUONNOTAR_NO_SPARSE_GLOBAL=1` 关闭。它是近似 attention，已在固定 needle fixture 上验证检索正确，但未对通用长文任务做完整质量/误差扫描；不能把它当成无损全上下文注意力。
+- 混合 KV（局部 FP16 环 + 全局 INT4 g32）已实现，128K session 初始化成功；DFlash 目标特征尾部捕获与跨请求 KV/上下文前缀复用已实现。**固定 fixture 的 HTTP 验收：64K wall11.911s/e2e10.75 tok/s，128K wall12.391s/e2e10.33 tok/s**；结果依赖“warm_full/64K前缀扩展 + 近似 sparse global + warm state 状态加载”的协议，预热和状态加载不计入最终请求墙钟，不能外推为任意长文本的无损通用质量。
+- attention 默认走 SYCL GPU：局部 FP16 ring、全局 INT4 预反量化为 FP16、QB4 共享 K/V 和 split-K 在线合并；`LUONNOTAR_GPU_ATTENTION=0` 可回退 CPU 单 query 扫描。固定验收目标已在上述 warm-state/近似协议下达到，但一般负载的端到端与全量 attention 成本仍有限制。
+- 长上下文增量请求启用**近似检索稀疏**：默认全局层保留最近128-token稠密尾部，并选取最终 query 中稀有 token 在旧历史的±4窗口；可用 `LUONNOTAR_SPARSE_TAIL`/`LUONNOTAR_SPARSE_WINDOW` 调整，`LUONNOTAR_NO_SPARSE_GLOBAL=1` 关闭。它是近似 attention，已在固定 needle fixture 上验证检索正确，但未对通用长文任务做完整质量/误差扫描；不能把它当成无损全上下文注意力。
 - DFlash 加速高度依赖草稿接受率；本版本在 ctx=512、11-token 高确定性重复 prompt、128-token 输出上达到 decode 12.31 / 端到端 10.61 tok/s；一般事实型 48-token prompt 约 decode 6.3 / 端到端 5.8 tok/s。**不保证一般负载达到 10 tok/s。**
 - 最大吞吐测试使用 128-token 输出；更短输出会被 prefill 成本摊薄，更长输出会受上下文与缓存状态影响。
 - XMX int8 批量 prefill 主要服务大于短批次阈值的 prompt；很短的 prompt 上 XMX 暂存/同步开销可能大于收益，可按环境变量关闭或自动回退。

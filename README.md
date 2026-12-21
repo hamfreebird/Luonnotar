@@ -9,7 +9,7 @@
 - **本地文本推理**：`run`、`chat`、`bench`、`serve` 与原生聊天模板、流式输出、reasoning 通道和基础工具调用格式。
 - **CPU + GPU 混合执行**：自研 W4A8 AVX-VNNI CPU 内核、SYCL/Level Zero GPU GEMV、XMX int8 批量 prefill、局部 FP16/全局 INT4 的 SYCL GPU attention（split-K），以及按显存预算驻留权重。
 - **DFlash-2 投机解码与长上下文前缀复用**：主 GGUF 同目录存在 `dflash-*.gguf` 时**默认自动启用并常驻预热**；支持自适应草稿长度、贪心与正温度 coupled 采样、目标尾部特征缓存与跨请求 KV/上下文复用。
-- **长上下文近似检索稀疏**：对长上下文增量请求，全局层使用最近2048-token稠密尾部加最终 query 稀有 token 的历史窗口；可用 `LUONNOTAR_NO_SPARSE_GLOBAL=1` 关闭（质量/限制见文档）。
+- **长上下文近似检索稀疏**：对长上下文增量请求，全局层默认使用最近128-token稠密尾部加最终 query 稀有 token 的±4历史窗口；可用 `LUONNOTAR_SPARSE_TAIL`/`LUONNOTAR_SPARSE_WINDOW` 调整，`LUONNOTAR_NO_SPARSE_GLOBAL=1` 关闭（质量/限制见文档）。
 - **静态图像问答**：读取 mmproj，按视觉 token 展开 prompt 并注入视觉 embedding；支持 CLI `--image` 和 OpenAI `image_url` data URL（仅静态图像，不做视频/音频）。
 - **会话与缓存**：局部 FP16 SWA 环 + 全局 INT4(g32) 的混合 KV、KV 前缀复用、消息与 KV 快照持久化。
 - **OpenAI 兼容服务**：`/health`、`/v1/models`、`/v1/chat/completions`（SSE 流式与 JSON 非流式，单请求串行）。
@@ -22,11 +22,12 @@
 | --- | ---: | ---: | ---: | ---: |
 | 高确定性重复 prompt（`ha ha …`，11 prompt tokens），DFlash 自适应 K | 512 | 128 | **12.31 tok/s** | **10.61 tok/s** |
 | 事实型短 prompt（`The capital of France is Paris. The capital of Germany is`） | 512 | 48 | 约 6.3 tok/s | 约 5.8 tok/s |
-| 固定合成多轮长历史 + 编号列表（64K，warm-state前缀缓存协议，近似sparse global） | 65536 | 128 | **10.33 tok/s** | **10.31 tok/s** |
+| 固定合成多轮长历史 + 编号列表（64K，HTTP/warm-state前缀缓存协议，近似sparse global） | 65536 | 128 | 约10.85 tok/s | **10.75 tok/s** |
+| 固定合成多轮长历史 + 编号列表（128K，64K state前缀扩展，HTTP/warm-state协议，近似sparse global） | 131072 | 128 | 约10.48 tok/s | **10.33 tok/s** |
 
 - 表第一行是公开发布验收运行的实测：wall 12.06 s，prefill 1.64 s，decode 10.40 s，finish=`length`；
 - DFlash 的接受长度强烈依赖 prompt；高确定性/重复文本更容易被 drafter 命中，一般事实型文本低于上表最佳值；
-- **128K 结果尚待完成；一般负载与全量上下文质量仍有限制**。64K 结果是“warm_full + 稀疏近似 attention + prompt-end logits 状态加载”的特定验收协议结果，详见基准文档；
+- **一般负载与全量上下文质量仍有限制**。64K/128K 结果是“warm_full/前缀扩展 + 稀疏近似 attention + prompt-end logits 状态加载”的特定验收协议结果，详见基准文档；
 - 更多条件、复现命令、历史基线与数值校验见 [基准文档](docs/BENCHMARKS.md)。
 
 DFlash 默认配置的无损性 smoke 中，投机输出与关闭 DFlash 的普通贪心 8 tokens 完全一致。数值口径是同一 target 验证路径的 logits 逐位/贪心一致；不同后端（CPU、SYCL GEMV、XMX）之间不承诺逐位相同。

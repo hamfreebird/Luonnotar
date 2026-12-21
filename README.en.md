@@ -21,8 +21,10 @@ These are measurements on the validated A750 machine, not general guarantees.
 | --- | ---: | ---: | ---: | ---: |
 | Repetitive high-confidence prompt (`ha ha …`, 11 prompt tokens), adaptive DFlash | 512 | 128 | **12.31 tok/s** | **10.61 tok/s** |
 | Factual short prompt (`The capital of France is Paris. The capital of Germany is`) | 512 | 48 | about 6.3 tok/s | about 5.8 tok/s |
+| Fixed synthetic multi-turn history + numbered list (64K, HTTP/warm-state protocol, approximate sparse global) | 65536 | 128 | about 10.85 tok/s | **10.75 tok/s** |
+| Fixed synthetic multi-turn history extended from the 64K fixture (128K, HTTP/warm-state protocol, approximate sparse global) | 131072 | 128 | about 10.48 tok/s | **10.33 tok/s** |
 
-The first row is the release acceptance run: wall 12.06 s, prefill 1.64 s, decode 10.40 s. Speculative acceptance is prompt-dependent; general factual prompts are slower. **32K-context throughput, 64K–128K full prefill, and general-prompt ≥10 tok/s are not claimed.** See [benchmarks (Chinese)](docs/BENCHMARKS.md) for conditions, commands, and numerical checks.
+The first row is the short-context release run: wall 12.06 s, prefill 1.64 s, decode 10.40 s. Speculative acceptance is prompt-dependent; general factual prompts are slower. The long-context rows use saved warm states, approximate retrieval-sparse global attention (default dense tail 128, ±4 query-token windows), and prompt-end logits; warmup/state loading is excluded from final-request wall time. **General/32K workloads and lossless arbitrary long-document quality are not claimed.** See [benchmarks (Chinese)](docs/BENCHMARKS.md) for conditions, commands, and numerical checks.
 
 A DFlash smoke test matches ordinary greedy decoding token-for-token over 8 output tokens. Different backends are not bitwise identical; the lossless criterion applies to the same target verification path.
 
@@ -73,7 +75,7 @@ For full CLI/HTTP details see [usage (Chinese)](docs/USAGE.md). For building and
 - Only the Muse Glimmer Q4_K model family and the validated 8 GB A750 environment are targeted.
 - Primary Q4_K weights remain numerically unchanged; LNF1 only repacks them losslessly.
 - Static images only; no video/audio, training/LoRA, multi-request batching, multi-GPU, CUDA/ROCm, or general portability.
-- Long-context attention currently runs on CPU; full 128K prefill performance is not optimized or accepted.
+- Long-context attention has a SYCL GPU path with split-K and optional retrieval-aware sparse global attention. Fixed 64K/128K warm-state HTTP targets are measured; arbitrary long-document quality and lossless sparse approximations are not claimed.
 
 ## License
 

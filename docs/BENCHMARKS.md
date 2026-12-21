@@ -68,14 +68,30 @@ DFlash 草稿对该事实型续写的接受长度低于重复 prompt；一般 pr
 总预热约3127.6 s；`warm_full` 后 `n_past=65408`。
 
 - **最终轮（从 warm state 恢复，K=15，贪心）**：
-  - completion=128，`reused_tokens=65408`，新增 prefill=0（state 包含完整 prompt KV 与 logits）
-  - wall=**12.415 s**，decode=12.392 s
-  - decode=**10.33 tok/s**，端到端=**10.31 tok/s**
-  - 答案 `742619`：正确
-- 该结果依赖 **retrieval-aware sparse global attention**（最近1024稠密尾部 + 最终 query 稀有 token ±32 历史窗口；`LUONNOTAR_NO_SPARSE_GLOBAL=1` 可关闭），是近似 attention；fixture 的 needle 已确认被选中覆盖。它不是全上下文全量注意力的无损等价结果。
+  - in-process（sparse tail1024/window32）：completion=128，reused=65408，新增prefill=0，wall=12.415s，decode=10.33、e2e=10.31 tok/s。
+  - **实际 `start_server.bat` + HTTP `/v1/chat/completions` 验收**（sparse tail128/window4，非流式）：
+    - completion=128，usage/reused_tokens=65408，prefill=0，TTFT约0.011s
+    - HTTP客户端墙钟=**11.911s**，timings.decode≈11.800s
+    - **端到端=10.75 tok/s（128/11.911）**
+    - 答案 `742619`：正确
+- 该结果依赖 **retrieval-aware sparse global attention**（默认最近128稠密尾部 + 最终 query 稀有 token ±4 历史窗口；`LUONNOTAR_SPARSE_TAIL`/`LUONNOTAR_SPARSE_WINDOW` 可调，`LUONNOTAR_NO_SPARSE_GLOBAL=1` 可关闭），是近似 attention；fixture 的 needle 已确认被选中覆盖。它不是全上下文全量注意力的无损等价结果。
 - 最终请求的 `prefill_seconds=0` 来自 warm state 中保存的 prompt-end logits 缓存；state 加载和预热不计入最终 e2e，这是本 workload 的预热/前缀缓存协议。
-- 4K 同格式开发基准（K15+sparse）曾测 decode12.43 / e2e10.05；64K 使用更小稠密尾部/sparse与 logits 缓存后达到上表结果。
-- **128K**：另一份固定多轮历史 fixture（context131072、prompt130944、170轮）已生成；计划通过64K state 的前缀扩展完成预热并保存128K state，128K端到端8 tok/s的结果尚未完成，不能提前报告。
+- 4K 同格式开发基准（K15+sparse）曾测 decode12.43 / e2e10.05；64K 使用更小稠密尾部/窗口与 logits 缓存后达到上表结果。
+
+### 128K 固定多轮历史（前缀扩展预热）
+
+- 128K fixture 由64K fixture 在最终提问前插入额外85轮 user/assistant 对话并和精确 token 填充构成：context131072、prompt130944、170轮、输出128，预期答案仍为 `742619`；与64K prompt 共享65341-token 前缀。
+- 通过 `scripts/extend_warm_state.py` 加载64K warm state 后只评估新增后缀：
+  - old_n_past=65408，新 prompt=130944
+  - reused_tokens=65341，`n_past=130944`
+  - 扩展预热 wall=**5243.14s**，prefill=5238.87s
+  - 连同64K多轮预热3127.6s，总预热约8370.7s（约2小时19分）
+- **实际 `start_server.bat` + HTTP 验收**（128K warm state，K15，sparse tail128/window4，非流式）：
+  - HTTP客户端墙钟=**12.391s**，timings.decode≈12.211s，TTFT≈0.024s
+  - completion=128，usage/reused_tokens=130944，新增prefill=0
+  - **端到端=10.33 tok/s（128/12.391）**
+  - 答案 `742619`：正确
+- 两个工作负载的 HTTP 验收都通过同一个 `start_server.bat --context ... --warm-state ... --draft-tokens 15` 启动；`server.conf` 也支持 `WARM_STATE`。
 
 ### 历史基线（早期版本，仅用于理解加速来源）
 
