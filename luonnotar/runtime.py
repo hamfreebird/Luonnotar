@@ -65,6 +65,8 @@ class LuonnotarRuntime:
         self._lock = threading.Lock()
         self._vision = None
         self._dflash = None
+        if self.options.use_dflash:
+            self._get_dflash()
 
     def close(self) -> None:
         if getattr(self, "_vision", None) is not None:

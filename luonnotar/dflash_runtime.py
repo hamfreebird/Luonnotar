@@ -120,6 +120,16 @@ class FastDFlashDraft(MuseDFlashDraft):
                 os.environ.pop("LUONNOTAR_GPU", None)
             else:
                 os.environ["LUONNOTAR_GPU"] = old_gpu
+        self.preload()
+
+    def preload(self) -> None:
+        """Resident drafter: decode/cache all non-Q4 (BF16/F32) weights."""
+        if getattr(self, "_preloaded", False):
+            return
+        for name, info in self.reader.tensors.items():
+            if info.type_code != 12:
+                self._weight(name)
+        self._preloaded = True
 
     def _weight(self, name: str) -> np.ndarray:
         info = self.reader.tensors[name]
