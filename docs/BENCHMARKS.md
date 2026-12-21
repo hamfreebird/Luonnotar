@@ -164,3 +164,14 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   **37/60 = 61.7%**、mean len 4.70。其 48-token 文本与本项目 vecacc 路径一致；
   llama.cpp CPU 接受率略高但整机速度更慢。DFlash 参考/llama.cpp 的 Q4_K×Q8_K
   内核可作为后续 repacked 8×8 GEMM 的参考。
+- **DFlash target-feature tap 修正**：对照 llama.cpp 的 `common_speculative.cpp`
+  发现其默认 `dflash.target_feature_tap = "layer_input"`，即元数据
+  `target_layers [2,14,26,38,50]` 取的是进入这些层的 residual（上一层输出）；
+  原实现错误地取了这些层的输出（晚一层）。已将捕获 tap 改为
+  `{1,13,25,37,49}` 的输出。修正后 K=6 接受数从 36/66 提升到
+  **37/60，与 llama.cpp 完全一致**，mean len 约 4.70。
+  重扫草稿长度后 K=7 最优：48-token、ctx=512 开启 DFlash 运行约
+  **decode 6.4–6.6 tok/s、端到端约 5.3 tok/s**（有系统波动；预热后单次约 5.9/5.4）。
+  另测 llama.cpp SYCL b13572（A750，`-ngl 16 -ngld 99`）：prompt 1.57 tok/s、
+  predicted 4.02 tok/s、接受 37/60；仍慢于当前 Luonnotar。默认 `--draft-tokens`
+  随之为 **7**。

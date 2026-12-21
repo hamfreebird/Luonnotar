@@ -51,7 +51,7 @@ def _add_model_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--image-max-tokens", type=int, default=4096, help="maximum merged visual tokens per image (default: 4096)")
     p.add_argument("--dflash", action="store_true", help="enable experimental DFlash-2 speculative decoding")
     p.add_argument("--dflash-path", help="DFlash drafter GGUF (default: auto-detect dflash-*.gguf next to the main GGUF)")
-    p.add_argument("--draft-tokens", type=int, default=6, help="DFlash draft proposals per round (1..15, default 6)")
+    p.add_argument("--draft-tokens", type=int, default=7, help="DFlash draft proposals per round (1..15, default 7)")
 
 
 def _make_runtime(args: argparse.Namespace) -> LuonnotarRuntime:
@@ -72,7 +72,7 @@ def _make_runtime(args: argparse.Namespace) -> LuonnotarRuntime:
         max_image_tokens=getattr(args, "image_max_tokens", 4096),
         dflash_path=getattr(args, "dflash_path", None),
         use_dflash=bool(getattr(args, "dflash", False)),
-        dflash_draft_tokens=int(getattr(args, "draft_tokens", 6)),
+        dflash_draft_tokens=int(getattr(args, "draft_tokens", 7)),
     ))
     print(
         f"[luonnotar] loaded in {time.perf_counter()-t0:.2f}s; "
