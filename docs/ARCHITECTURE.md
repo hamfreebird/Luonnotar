@@ -105,15 +105,16 @@ CPU、SYCL GEMV 和 XMX 对上述数学定义采用不同的 FP32 累加/FMA 顺
 
 - **驻留策略**：`gpu_policy=layers` 在显存预算内驻留整层张量/lm_head（默认）；`gpu_policy=rows` 是行拆分策略。预算不足时自动减少驻留，不会因分配失败直接退出；
 - **SYCL/Level Zero GEMV**：用于权重驻留或按行分配的普通 decode 线性层；USM/设备缓冲由 `gpu_sycl.cpp` 管理；
-- **XMX int8 批量 prefill**：当 T>16 且 XMX 可用时，`prefill.cpp` 使用自研 int8 `joint_matrix` 8×8×32 内核（A750 支持的组合），按 32-token M 子块复用 B tile，最大 256-token 块；非驻留权重按矩阵暂存后经 PCIe 上传，完成后取回。不能使用时自动回退 CPU 顺序路径；`LUONNOTAR_XMX_PREFILL=0` 可强制关闭；
+- **XMX int8 批量 prefill**：当 T>16 且 XMX 可用时，`prefill.cpp` 使用自研 int8 `joint_matrix` 8×8×32 内核（A750 支持的组合），按 32-token M 子块复用 B tile，默认最大 512-token 块（`LUONNOTAR_XMX_TMAX` 可调 32..4096）；非驻留权重按矩阵暂存后经 PCIe 上传，完成后取回。不能使用时自动回退 CPU 顺序路径；`LUONNOTAR_XMX_PREFILL=0` 可强制关闭；
+- **GPU attention**：`gpu_attention()` 支持局部 FP16 ring 和全局 INT4 KV（预反量化为 FP16 后读入）；查询以 4-token 块共享 K/V，解码时按上下文长度用 split-K 多子组并行并经第二内核在线合并 softmax；T>16 的 prefill 使用不拆分路径。head_dim=128 时启用；`LUONNOTAR_GPU_ATTENTION=0` 可回退 CPU attention；
 - **实验性 BF16/FP16 XMX 目标验证**：`LUONNOTAR_XMX_FP16` 启用 int4→BF16 临时转换和目标批量验证路径；不是默认路径，实测慢于 CPU 批量，仅作对照，详见限制文档。
 
 ### 4.4 KV cache
 
-- **局部层（39 层）**：只保留 window=2048 的 FP16 K/V，按环形缓存管理，超出窗口回绕；
+- **局部层（39 层）**：逻辑窗口保持 window=2048 的 FP16 K/V；物理 ring 容量为 `min(ctx, n_swa+256)`，额外256槽用于防止一个256-token prefill chunk 提前写入未来 token 时覆盖较早 query 仍需要的 key；
 - **全局层（13 层）**：保存全部历史的 group-32 非对称 INT4 K/V；
-- 128K 上下文分配约 `654,311,424` 字节（局部 FP16 环 109,051,904 + 全局 INT4 545,259,520），会话初始化已实测成功；
-- CPU attention 当前逐 query 计算在线 softmax；长上下文 attention 仍需扫描历史，因此长上下文效率是已知限制。`n_swa=2048` 固定在模型配置中。
+- KV 字节数随物理 ring 容量增加；128K session 初始化已实测成功，新布局下由 `session.stats()`/C ABI 报告实际 `kv_bytes`。
+- attention 默认走 GPU（FP32 累加/在线 softmax）；不能用 GPU 时回退 CPU 逐 query 扫描。长上下文下 attention 代价仍然显著，完整64K/128K 性能目标见 [LIMITATIONS.md](LIMITATIONS.md)。`n_swa=2048` 固定在模型配置中。
 
 ## 5. DFlash-2 投机解码
 
@@ -121,6 +122,8 @@ CPU、SYCL GEMV 和 XMX 对上述数学定义采用不同的 FP32 累加/FMA 顺
 
 - 主模型保留目标隐藏特征捕获接口；层输入 residual 特征 taps 固定为 `[1,13,25,37,49]`，对应模型元数据中 `dflash.target_layers=[2,14,26,38,50]` 的 **layer_input**（与 llama.cpp 参考行为一致）；
 - 每个 round 对当前 anchor + K 个 draft token 组成 `T=K+1` 的块，调用 `eval_capture`/`eval_all` 一次完成目标验证与 logits；
+- 目标特征支持尾部捕获（`lnr_session_eval_capture_tail`），长 prompt 只保留 DFlash 滑动窗口所需的后缀特征；
+- Runtime 维护 DFlash 滑动窗口目标特征 ring（比窗口多保留一行），可在同一引擎内对会话做 KV/上下文 rewind 并重建 drafter context；连续请求的公共前缀复用同一 target KV；
 - 验证采用目标模型的原始 logits（W4A8 路径和相同的 target verification 语义），接受长度由贪心/采样验证决定。
 
 ### 5.2 Drafter

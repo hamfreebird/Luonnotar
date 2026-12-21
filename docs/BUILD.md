@@ -124,7 +124,24 @@ python -m luonnotar tokens --gguf D:\models\muse-glimmer\model-ded20b3bb3e9.gguf
 
 GPU 是否可用、驻留层数等信息会出现在 `doctor` 与启动日志中。若显存不足，程序会根据预算回退，不会把失败分配当成致命错误；显式 `--cpu-only` 可完全禁用 SYCL GPU 后端。
 
-## 6. 常见问题
+## 6. 一键启动 OpenAI 兼容服务
+
+仓库根目录提供：
+
+- `start_server.bat`：双击或命令行运行；自动寻找 Python（优先 `LUONNOTAR_PYTHON`，其次 PATH，最后 `D:\Dev\Python\python.exe`）；
+- `server.conf`：KEY=VALUE 配置，默认模型、host/port、context、线程、GPU预算、DFlash、视觉和预设；
+- `scripts/launch_server.py`：解析配置、合并预设与命令行、检查模型与核心 DLL，再启动 `python -m luonnotar serve`。
+
+```powershell
+.\start_server.bat                       # 使用 server.conf 的 PRESET（默认64k）
+.\start_server.bat --preset 128k         # 覆盖为128K上下文
+.\start_server.bat --port 8081 --context 4096 --no-dflash   # 命令行最终覆盖
+.\start_server.bat --config D:\configs\luonnotar-server.conf --preset 64k
+```
+
+优先级：命令行 > `--preset` > `server.conf`。相对 `GGUF` 路径按仓库根目录解析；MMPROJ/DFlash路径留空则按主 GGUF 同目录自动发现。配置文件可在运行时编辑，然后重启 bat。当前服务单请求串行、无 API key（仅应绑定可信本地/内网地址）。
+
+## 7. 常见问题
 
 | 现象 | 排查 |
 | --- | --- |

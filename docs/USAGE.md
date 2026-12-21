@@ -129,20 +129,23 @@ Invoke-RestMethod -Uri http://127.0.0.1:8080/v1/chat/completions `
   -Method Post -ContentType 'application/json' -Body $body
 ```
 
-流式请求设置 `"stream": true`；SSE 以 `data: {...}` 事件返回，并以 `[DONE]` 结束。`"stream_options": {"include_usage": true}` 可在流式末尾包含 usage。
+流式请求设置 `"stream": true`；SSE 以 `data: {...}` 事件返回，并以 `[DONE]` 结束。`"stream_options": {"include_usage": true}` 可在流式末尾包含 usage；finish chunk 与 usage chunk 同时带 `timings`。
 
 支持的请求字段：
 
 - `messages`（必需，非空数组）：`system`、`developer`、`user`、`assistant`、`tool` 角色；`content` 可为字符串或内容分段数组（`text`、`input_text`、`output_text`、`image`、`input_image`、`image_url`）；
-- `tools`、`tool_choice`：透传/按模板处理；`tool_choice: "none"` 表示不传工具。当前无硬约束解码开关，`required`/`any` 只按模板处理，不保证强制调用；
+- `tools`、`tool_choice`：`auto`（默认）与 `none` 可用；`none` 不传工具。`required` / `any` / named function **当前明确返回 400**（无硬约束工具解码开关，不假装支持）；
 - `reasoning_effort`：`low`、`medium`、`high`、`xhigh`（默认 `xhigh`）；
 - `max_completion_tokens` 优先于 `max_tokens`，默认 512；
 - `temperature`（默认 1.0）、`top_p`（默认 0.95）、`top_k`（默认 64）、`seed`（默认 0）；
 - `stop`：字符串或字符串数组；
 - `stream`、`stream_options.include_usage`；
-- `response_format`：按聊天模板/模型行为处理。
+- `logprobs`、`top_logprobs`（0–20）：非流式与流式 delta 均带 token 级 logprob/top candidates；响应与请求都会使用；
+- `response_format`：`text`（默认）、`json_object`、`json_schema`；后两者会解析并验证输出，无效时带纠正反馈最多重试两次，仍无效返回 400；成功时正文为规范化 JSON；
+- `continue_final_message`（扩展）：最后一条消息必须是 `assistant` 且 `content` 为字符串；会预填该 assistant 的正文前缀并直接续写，跳过 reasoning 通道（不可与图片消息/`response_format` 重试混用）；
+- `n`：当前仅支持 1；其他值返回 400。
 
-响应包含 `id`、`object`、`created`、`model`、`choices`、`usage`，以及 `timings`（prefill/decode 秒数、TTFT、reused tokens）。流式正文在 `choices[0].delta`；思考内容在 `reasoning_content`；工具调用在 `tool_calls`；结束原因在 `finish_reason`。
+响应包含 `id`、`object`、`created`、`model`、`choices`、`usage`，以及 `timings`（prefill/decode 秒数、TTFT、reused tokens）。流式正文在 `choices[0].delta`；思考内容在 `reasoning_content`；工具调用在 `tool_calls`；结束原因在 `finish_reason`；`logprobs` 在 choice/logprobs.content；`GET /v1/models/{id}` 也支持查询当前模型。
 
 **限制**：服务对引擎访问加锁，单请求串行，不实现并发调度/连续批处理；不实现完整 OpenAI Responses/Assistants 协议；仅支持有限错误字段；图像只支持 data URL（不支持远程 URL 下载）；不支持 video/audio 输入。详见 [LIMITATIONS.md](LIMITATIONS.md)。
 
@@ -158,6 +161,8 @@ Invoke-RestMethod -Uri http://127.0.0.1:8080/v1/chat/completions `
 | `LUONNOTAR_GPU_BUDGET_MB` | 默认 GPU 驻留预算（MiB） |
 | `LUONNOTAR_GPU_POLICY` | `layers` 或 `rows` |
 | `LUONNOTAR_XMX_PREFILL` | `0` 可关闭 XMX 批量 prefill（失败时自动回退） |
+| `LUONNOTAR_XMX_TMAX` | XMX prefill chunk 上限（32..4096，默认512；越大暂存越少但需更多VRAM） |
+| `LUONNOTAR_GPU_ATTENTION` | `0` 关闭 GPU attention，回退 CPU 单 query attention |
 | `LUONNOTAR_NO_CPU_BATCH` | `1` 禁用短批次 CPU AVX-VNNI 批量路径，用于对照 |
 | `LUONNOTAR_BATCH_THREADS` | 覆盖 CPU 批量内核线程数（默认自动，最多 10） |
 | `LUONNOTAR_XMX_FP16` | 实验性 BF16 XMX 验证路径；比默认 CPU 批量慢，不建议日常使用 |

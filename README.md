@@ -7,8 +7,8 @@
 ## 主要功能
 
 - **本地文本推理**：`run`、`chat`、`bench`、`serve` 与原生聊天模板、流式输出、reasoning 通道和基础工具调用格式。
-- **CPU + GPU 混合执行**：自研 W4A8 AVX-VNNI CPU 内核、SYCL/Level Zero GPU GEMV、XMX int8 批量 prefill，以及按显存预算驻留权重。
-- **DFlash-2 投机解码**：主 GGUF 同目录存在 `dflash-*.gguf` 时**默认自动启用并常驻预热**；支持自适应草稿长度、贪心与正温度 coupled 采样，`--no-dflash` 可关闭。
+- **CPU + GPU 混合执行**：自研 W4A8 AVX-VNNI CPU 内核、SYCL/Level Zero GPU GEMV、XMX int8 批量 prefill、局部 FP16/全局 INT4 的 SYCL GPU attention（split-K），以及按显存预算驻留权重。
+- **DFlash-2 投机解码与长上下文前缀复用**：主 GGUF 同目录存在 `dflash-*.gguf` 时**默认自动启用并常驻预热**；支持自适应草稿长度、贪心与正温度 coupled 采样、目标尾部特征缓存与跨请求 KV/上下文复用。
 - **静态图像问答**：读取 mmproj，按视觉 token 展开 prompt 并注入视觉 embedding；支持 CLI `--image` 和 OpenAI `image_url` data URL（仅静态图像，不做视频/音频）。
 - **会话与缓存**：局部 FP16 SWA 环 + 全局 INT4(g32) 的混合 KV、KV 前缀复用、消息与 KV 快照持久化。
 - **OpenAI 兼容服务**：`/health`、`/v1/models`、`/v1/chat/completions`（SSE 流式与 JSON 非流式，单请求串行）。
@@ -70,6 +70,9 @@ python -m luonnotar run --image .\red.png --prompt "What is the dominant color? 
 
 # 8. 本地 OpenAI 兼容服务（单请求串行）
 python -m luonnotar serve --host 127.0.0.1 --port 8080 --context 4096 --gpu-budget-mb 3072
+
+# 9. 或使用一键启动脚本（server.conf + --preset 64k/128k + 命令行覆盖）
+.\start_server.bat --preset 64k
 ```
 
 更多 CLI 参数、会话续聊、HTTP 请求格式和环境变量见 [使用文档](docs/USAGE.md)；构建排错见 [构建文档](docs/BUILD.md)。

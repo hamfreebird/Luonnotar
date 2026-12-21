@@ -23,13 +23,19 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
   - greedy and positive-temperature coupled verification;
   - adaptive draft length (K=7 baseline, up to 15 on fully accepted rounds) and K=7 default.
 - OpenBLAS thread cap for draft-side small GEMMs to avoid thread oversubscription.
+- SYCL GPU attention for local FP16 ring and global INT4 KV (FP16 predecode, query-block K/V sharing, split-K online-softmax reduction); optional CPU fallback via `LUONNOTAR_GPU_ATTENTION=0`.
+- DFlash cross-request prefix reuse: target tail-feature capture, sliding-window feature ring, KV/context rewind/rebuild, and synchronized final-anchor KV/features.
+- LNF1 ring capacity reserve (`n_swa+256`) for safe batched chunk writes; default XMX prefill chunk 512 with `LUONNOTAR_XMX_TMAX` override.
+- OpenAI service extensions: `logprobs`/`top_logprobs`, `stream_options.include_usage` with timings, `response_format` JSON object/schema validation + corrective retries, explicit rejection for unsupported `tool_choice` values, `continue_final_message` prefix continuation, and `/v1/models/{id}`.
+- `start_server.bat` + `server.conf` + `scripts/launch_server.py` with config-file defaults, `--preset 64k|128k`, and command-line override + startup preflight checks.
+- Fixed-seed long-context multi-turn fixture/benchmark (`scripts/bench_long_context.py`) with exact token padding, needle retrieval, warmup phases, and final-turn e2e measurement.
 - Apache-2.0 license, NOTICE, third-party notices, Chinese README, English README summary, docs index, build/usage/limitations/requirements/environment/BENCHMARKS/architecture docs, CONTRIBUTING, and this changelog.
 
 ### Validation and known scope
 
-- Unit tests: 26 passed, 1 skipped.
+- Unit tests: 29 passed, 1 skipped.
 - Lossless smoke: DFlash speculative output matched ordinary greedy decoding token-for-token for 8 tokens on the same target verification path.
 - Static-image QA smoke: a 56×56 red test image was answered correctly through CLI `--image`.
 - Final acceptance measurement (release benchmark scope: ctx=512, high-confidence repetitive prompt, 128 output tokens, default resident DFlash with adaptive K): **decode 12.31 tok/s, end-to-end 10.61 tok/s**.
 - General factual prompt at ctx=512, 48 output tokens measured about 6.3 tok/s decode / 5.8 tok/s end-to-end.
-- 32K-context throughput and 64K–128K full-prefill performance are not claimed as complete. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+- 32K-context throughput and 64K–128K full-prefill performance are not claimed as complete. Hard long-context targets (64K e2e 10 tok/s, 128K e2e 8 tok/s after warmup) remain unfinished. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and [docs/BENCHMARKS.md](docs/BENCHMARKS.md).

@@ -20,13 +20,13 @@
 
 ## 上下文与性能
 
-- 混合 KV（局部 FP16 环 + 全局 INT4 g32）已实现，128K session 初始化成功；已完成的最长真实 prefill 为约 2106 tokens。**完整 128K 全量 prefill / decode 的性能与端到端验收尚未完成**。
-- attention 当前为 CPU 单 query 扫描；上下文越长，prefill/attention 成本越高。32K、64K–128K 的端到端吞吐未做验收，不应把短上下文的性能外推到长上下文。
+- 混合 KV（局部 FP16 环 + 全局 INT4 g32）已实现，128K session 初始化成功；DFlash 目标特征尾部捕获与跨请求 KV/上下文前缀复用已实现，但 **64K/128K 完整预热与固定验收尚未完成**。开发中 4K 固定多轮 fixture 最终轮曾测约 decode 11 / 端到端9 tok/s；它不是正式64K/128K验收。
+- attention 默认走 SYCL GPU：局部 FP16 ring、全局 INT4 预反量化为 FP16、QB4 共享 K/V 和 split-K 在线合并；`LUONNOTAR_GPU_ATTENTION=0` 可回退 CPU 单 query 扫描。长上下文下 attention/权重暂存仍是主要瓶颈，**64K 端到端10与128K端到端8 tok/s硬目标尚未达到**。
 - DFlash 加速高度依赖草稿接受率；本版本在 ctx=512、11-token 高确定性重复 prompt、128-token 输出上达到 decode 12.31 / 端到端 10.61 tok/s；一般事实型 48-token prompt 约 decode 6.3 / 端到端 5.8 tok/s。**不保证一般负载达到 10 tok/s。**
 - 最大吞吐测试使用 128-token 输出；更短输出会被 prefill 成本摊薄，更长输出会受上下文与缓存状态影响。
 - XMX int8 批量 prefill 主要服务大于短批次阈值的 prompt；很短的 prompt 上 XMX 暂存/同步开销可能大于收益，可按环境变量关闭或自动回退。
 - 实验性 BF16/FP16 XMX 目标验证路径（`LUONNOTAR_XMX_FP16`）不是默认路径，实测比 CPU 批量慢，仅用于对照/实验。
-- 长上下文与 32K 级别的 GPU attention、双缓冲 PCIe 预取、CPU/GPU 行级并发优化尚未完成。
+- 大 chunk XMX prefill、双缓冲 PCIe 预取、层/专家式权重流式复用、进一步 FlashAttention/XMX attention 优化仍在进行；dense 模型无 MoE 专家，不能直接套用 expert routing。
 
 ## DFlash 与视觉
 

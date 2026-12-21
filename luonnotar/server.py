@@ -96,6 +96,10 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
             raise RequestError("response_format.type must be text, json_object, or json_schema")
         if rf_type == "json_schema" and not isinstance(response_format.get("json_schema"), dict):
             raise RequestError("json_schema response_format requires a json_schema object")
+    if continue_final_message and tools is not None:
+        raise RequestError("continue_final_message cannot be combined with tools in this build")
+    if continue_final_message and response_format is not None and response_format.get("type") not in (None, "text"):
+        raise RequestError("continue_final_message cannot be combined with JSON response_format in this build")
 
     reasoning_effort = str(body.get("reasoning_effort", "xhigh"))
     if reasoning_effort not in ("low", "medium", "high", "xhigh"):
