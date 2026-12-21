@@ -38,7 +38,7 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
 
 ### Validation and known scope
 
-- Unit tests: 37 passed, 1 skipped with model files present. After removing the original main GGUF, model-dependent tests skip automatically; the non-model suite is 19 passed, 19 skipped.
+- Unit tests: the earlier model-present suite was 34 passed, 1 skipped; the 5 metadata/sidecar-focused tests pass. After removing the original main GGUF, model-dependent tests skip automatically (non-model suite: 19 passed, 19 skipped).
 - Lossless smoke: DFlash speculative output matched ordinary greedy decoding token-for-token for 8 tokens on the same target verification path.
 - Static-image QA smoke: a 56×56 red test image was answered correctly through CLI `--image`.
 - Final acceptance measurement (release benchmark scope: ctx=512, high-confidence repetitive prompt, 128 output tokens, default resident DFlash with adaptive K): **decode 12.31 tok/s, end-to-end 10.61 tok/s**.
