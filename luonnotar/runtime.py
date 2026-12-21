@@ -69,6 +69,12 @@ class LuonnotarRuntime:
         if getattr(self, "_vision", None) is not None:
             self._vision.close()
             self._vision = None
+        if getattr(self, "_dflash", None) is not None:
+            try:
+                self._dflash.close()
+            except Exception:
+                pass
+            self._dflash = None
         if getattr(self, "session", None) is not None:
             self.session.close()
             self.session = None

@@ -12,6 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .dflash_ref import MuseDFlashDraft
+
 
 def find_dflash_path(gguf_path: str | Path) -> Path | None:
     if os.environ.get("LUONNOTAR_DFLASH"):
@@ -35,16 +37,24 @@ class DFlashService:
     _LOGIT_SOFTCAP = 20.0
 
     def __init__(self, path: str | Path, engine, session):
-        from .dflash_ref import MuseDFlashDraft
-
         self.path = str(path)
         self.engine = engine
         self.session = session
-        self.draft = MuseDFlashDraft(self.path)
+        if os.environ.get("LUONNOTAR_DFLASH_NUMPY") == "1":
+            from .dflash_ref import MuseDFlashDraft
+
+            self.draft = MuseDFlashDraft(self.path, cache_weights=False)
+        else:
+            self.draft = FastDFlashDraft(self.path)
         self._embedding_cache: dict[int, np.ndarray] = {}
 
     def reset(self) -> None:
         self.draft.reset()
+
+    def close(self) -> None:
+        close = getattr(self.draft, "close", None)
+        if close is not None:
+            close()
 
     def update_context(self, features: np.ndarray) -> None:
         f = np.asarray(features, dtype=np.float32)
@@ -83,3 +93,63 @@ class DFlashService:
                 embedding_fn=self._embedding,
             )
         )
+
+
+class FastDFlashDraft(MuseDFlashDraft):
+    """Hybrid drafter: DFlash math/ops in NumPy, Q4_K matmuls in C++ AVX-VNNI.
+
+    The draft LNF1 cache stores the same group-256 Q4_K weights. The C++ batch
+    linear quantizes draft activations to W4A8; this is a proposer, so target
+    verification still owns every committed token and full losslessness.
+    """
+
+    def __init__(self, path: str | Path, threads: int = 8):
+        from .core import CoreEngine, ensure_prepared
+
+        super().__init__(path, cache_weights=False)
+        self._linf = ensure_prepared(path)
+        old_gpu = os.environ.get("LUONNOTAR_GPU")
+        os.environ["LUONNOTAR_GPU"] = "0"
+        try:
+            self.cpu_engine = CoreEngine.open(self._linf, threads=threads)
+            self.cpu_session = self.cpu_engine.session(4)
+        finally:
+            if old_gpu is None:
+                os.environ.pop("LUONNOTAR_GPU", None)
+            else:
+                os.environ["LUONNOTAR_GPU"] = old_gpu
+
+    def _weight(self, name: str) -> np.ndarray:
+        info = self.reader.tensors[name]
+        if info.type_code == 12:
+            raise RuntimeError(f"Q4_K weight {name} must go through the C++ linear path")
+        cached = self._weight_cache.get(name)
+        if cached is not None:
+            return cached
+        arr = np.asarray(self.reader.load_tensor(name), dtype=np.float32)
+        self._weight_cache[name] = arr
+        return arr
+
+    def _linear(self, x: np.ndarray, name: str) -> np.ndarray:
+        info = self.reader.tensors[name]
+        if info.type_code != 12:
+            return super()._linear(x, name)
+        xf = np.asarray(x, dtype=np.float32)
+        if xf.ndim not in (1, 2):
+            raise ValueError(f"linear input must be 1D or 2D, got {xf.shape}")
+        out_rows = int(info.dims[1])
+        if xf.ndim == 1:
+            y = self.cpu_session.linear_batch(name, xf, out_rows)
+            return np.asarray(y, dtype=np.float32)
+        return np.asarray(self.cpu_session.linear_batch(name, xf, out_rows), dtype=np.float32)
+
+    def close(self) -> None:
+        if getattr(self, "cpu_session", None) is not None:
+            self.cpu_session.close()
+            self.cpu_session = None
+        if getattr(self, "cpu_engine", None) is not None:
+            self.cpu_engine.close()
+            self.cpu_engine = None
+        close = getattr(self.reader, "close", None)
+        if close is not None:
+            close()

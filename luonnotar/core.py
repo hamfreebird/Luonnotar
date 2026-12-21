@@ -130,6 +130,11 @@ def _load_dll() -> ctypes.CDLL:
             ctypes.c_char_p, ctypes.c_size_t,
         ]
         lib.lnr_session_lm_head_hidden.restype = ctypes.c_int
+        lib.lnr_session_linear_batch.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_float),
+            ctypes.c_uint32, ctypes.POINTER(ctypes.c_float), ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.lnr_session_linear_batch.restype = ctypes.c_int
         lib.lnr_session_stats.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
         lib.lnr_session_stats.restype = ctypes.c_int
         lib.lnr_session_save.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
@@ -396,6 +401,28 @@ class CoreSession:
         if code != 0:
             raise CoreError(_error_text(self._lib, err, code))
         return out
+
+    def linear_batch(self, tensor_name: str, x: np.ndarray, out_rows: int) -> np.ndarray:
+        """CPU W4A8 batch linear on an arbitrary LNF tensor (draft helper)."""
+        xa = np.ascontiguousarray(x, dtype=np.float32)
+        if xa.ndim == 1:
+            x2 = xa.reshape(1, -1)
+            squeeze = True
+        elif xa.ndim == 2:
+            x2 = xa
+            squeeze = False
+        else:
+            raise CoreError("linear_batch expects a 1-D or 2-D array")
+        out = np.empty((xa.shape[0] if xa.ndim == 1 else xa.shape[0], int(out_rows)), dtype=np.float32)
+        err = ctypes.create_string_buffer(4096)
+        code = self._lib.lnr_session_linear_batch(
+            self._handle, tensor_name.encode("utf-8"),
+            x2.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), int(x2.shape[0]),
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), err, len(err),
+        )
+        if code != 0:
+            raise CoreError(_error_text(self._lib, err, code))
+        return out.reshape(-1) if squeeze else out
 
     def stats(self) -> dict[str, Any]:
         buf = ctypes.create_string_buffer(8192)
