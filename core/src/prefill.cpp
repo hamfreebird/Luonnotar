@@ -301,7 +301,10 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                             (size_t)(il / 4) * 2 * n_kv * ctx * 80;
                         gpu_attn_ok = gpu_attention(e.gpu, false, Treal, base, n_head, n_kv, gqa,
                                                     ring, h.n_swa, ctx, hq.data(), nullptr,
-                                                    layer_global, hattn.data());
+                                                    layer_global, hattn.data(),
+                                                    sparse_global_active ? sparse_global_positions.data() : nullptr,
+                                                    sparse_global_active ? (uint32_t)sparse_global_positions.size() : 0u,
+                                                    sparse_global_active ? sparse_global_tail_start : 0u);
                     }
                 }
                 if (!gpu_attn_ok) {

@@ -47,6 +47,8 @@ bool gpu_attention(GpuBackend* gpu, bool is_local, uint32_t Treal, uint32_t base
                    uint32_t n_head, uint32_t n_kv, uint32_t gqa, uint32_t ring,
                    uint32_t n_swa, uint32_t ctx,
                    const float* q_host, const uint16_t* local_layer,
-                   const uint8_t* global_layer, float* attn_host);
+                   const uint8_t* global_layer, float* attn_host,
+                   const uint32_t* sparse_positions = nullptr,
+                   uint32_t sparse_count = 0, uint32_t sparse_tail_start = 0);
 
 }  // namespace lnr

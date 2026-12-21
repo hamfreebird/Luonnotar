@@ -85,6 +85,14 @@ LNR_API int lnr_session_eval_capture(void* session, const uint32_t* tokens, uint
 LNR_API int lnr_session_eval_capture_tail(void* session, const uint32_t* tokens, uint32_t count,
                                           uint32_t tail_count, float* features,
                                           char* err, size_t err_cap);
+/* Optional retrieval-aware global-layer KV sparsity. Positions before
+ * tail_start are restricted to the sorted selected positions; positions at or
+ * after tail_start remain dense. Intended for long-context incremental
+ * decoding; callers remain responsible for evaluating approximation error. */
+LNR_API int lnr_session_set_sparse_global(void* session, const uint32_t* positions,
+                                          uint32_t count, uint32_t tail_start,
+                                          char* err, size_t err_cap);
+LNR_API int lnr_session_clear_sparse_global(void* session);
 /* Evaluate a verification block, returning logits for every input token
  * ([count][n_vocab]) and optionally features ([count][5][n_embd]). All tokens
  * are committed; callers may rewind to retain only an accepted prefix. */

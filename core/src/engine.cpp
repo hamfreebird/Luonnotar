@@ -950,7 +950,10 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err,
                         (size_t)(il / 4) * 2 * n_kv * ctx * 80;
                     gpu_attn_ok = gpu_attention(e.gpu, false, 1, pos, n_head, n_kv, gqa,
                                                 ring, h.n_swa, ctx, q.data(), nullptr,
-                                                layer_global, attn.data());
+                                                layer_global, attn.data(),
+                                                sparse_global_active ? sparse_global_positions.data() : nullptr,
+                                                sparse_global_active ? (uint32_t)sparse_global_positions.size() : 0u,
+                                                sparse_global_active ? sparse_global_tail_start : 0u);
                 }
             }
             if (!gpu_attn_ok) {

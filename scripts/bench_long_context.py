@@ -198,6 +198,7 @@ def run_in_process(args, fixture: dict) -> int:
     rt = LuonnotarRuntime(RuntimeOptions(
         gguf_path=args.gguf, context_size=args.context_size or fixture["context"],
         threads=args.threads, gpu_budget_mb=args.gpu_budget_mb, gpu_policy=args.gpu_policy,
+        dflash_draft_tokens=args.draft_tokens,
     ))
     try:
         ids, _, _, _ = rt.prepare_chat_input(
@@ -294,6 +295,8 @@ def main() -> int:
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--gpu-budget-mb", type=int, default=3072)
     ap.add_argument("--gpu-policy", default="layers")
+    ap.add_argument("--draft-tokens", type=int, default=15,
+                    help="DFlash baseline K for the long-context benchmark (default 15)")
     ap.add_argument("--fixture-out", default="")
     ap.add_argument("--fixture-in", default="")
     args = ap.parse_args()

@@ -234,6 +234,42 @@ extern "C" LNR_API int lnr_session_eval_capture_tail(void* session, const uint32
     }
 }
 
+extern "C" LNR_API int lnr_session_set_sparse_global(void* session, const uint32_t* positions,
+                                                     uint32_t count, uint32_t tail_start,
+                                                     char* err, size_t err_cap) {
+    if (!session) {
+        lnr::store_error(err, err_cap, "session is required");
+        return LNR_ERR_INVALID_ARGUMENT;
+    }
+    try {
+        auto* s = as_ptr<lnr::Session>(session);
+        if (count > 0 && !positions) {
+            lnr::store_error(err, err_cap, "positions are required when count>0");
+            return LNR_ERR_INVALID_ARGUMENT;
+        }
+        s->sparse_global_positions.assign(positions, positions + count);
+        std::sort(s->sparse_global_positions.begin(), s->sparse_global_positions.end());
+        s->sparse_global_positions.erase(
+            std::unique(s->sparse_global_positions.begin(), s->sparse_global_positions.end()),
+            s->sparse_global_positions.end());
+        s->sparse_global_tail_start = tail_start;
+        s->sparse_global_active = count > 0 && tail_start > 0;
+        return LNR_OK;
+    } catch (const std::exception& ex) {
+        lnr::store_error(err, err_cap, ex.what());
+        return LNR_ERR_INTERNAL;
+    }
+}
+
+extern "C" LNR_API int lnr_session_clear_sparse_global(void* session) {
+    if (!session) return LNR_ERR_INVALID_ARGUMENT;
+    auto* s = as_ptr<lnr::Session>(session);
+    s->sparse_global_positions.clear();
+    s->sparse_global_tail_start = 0;
+    s->sparse_global_active = false;
+    return LNR_OK;
+}
+
 extern "C" LNR_API int lnr_session_eval_all(void* session, const uint32_t* tokens,
                                            uint32_t count, float* logits, float* features,
                                            char* err, size_t err_cap) {

@@ -119,6 +119,13 @@ def _load_dll() -> ctypes.CDLL:
             ctypes.c_uint32, ctypes.POINTER(ctypes.c_float), ctypes.c_char_p, ctypes.c_size_t,
         ]
         lib.lnr_session_eval_capture_tail.restype = ctypes.c_int
+        lib.lnr_session_set_sparse_global.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
+            ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.lnr_session_set_sparse_global.restype = ctypes.c_int
+        lib.lnr_session_clear_sparse_global.argtypes = [ctypes.c_void_p]
+        lib.lnr_session_clear_sparse_global.restype = ctypes.c_int
         lib.lnr_session_eval_all.argtypes = [
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
             ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
@@ -344,6 +351,21 @@ class CoreSession:
         if code != 0:
             raise CoreError(_error_text(self._lib, err, code))
         return feats
+
+    def set_sparse_global(self, positions: list[int], tail_start: int) -> None:
+        arr_items = [int(p) for p in positions]
+        arr = (ctypes.c_uint32 * len(arr_items))(*arr_items) if arr_items else None
+        err = ctypes.create_string_buffer(4096)
+        code = self._lib.lnr_session_set_sparse_global(
+            self._handle, arr, len(arr_items), int(tail_start), err, len(err)
+        )
+        if code != 0:
+            raise CoreError(_error_text(self._lib, err, code))
+
+    def clear_sparse_global(self) -> None:
+        code = self._lib.lnr_session_clear_sparse_global(self._handle)
+        if code != 0:
+            raise CoreError("failed to clear sparse global KV mask")
 
     def eval_mixed(self, tokens: list[int] | tuple[int, ...], embeddings: np.ndarray,
                    use_embedding: np.ndarray | None = None) -> None:

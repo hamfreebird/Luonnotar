@@ -75,6 +75,9 @@ struct Session {
     std::vector<int8_t> qx;
     std::vector<int32_t> xsum;
     float act_scale = 1.0f;
+    std::vector<uint32_t> sparse_global_positions;
+    uint32_t sparse_global_tail_start = 0;
+    bool sparse_global_active = false;
 
     uint64_t last_logits_count = 0;
     uint64_t total_prompt_tokens = 0;

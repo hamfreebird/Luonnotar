@@ -7,6 +7,7 @@ import random
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -311,6 +312,47 @@ class LuonnotarRuntime:
             self._spec_remember(flat, tail_start)
         return elapsed
 
+    def _configure_sparse_global(self, prompt_ids: list[int], enable: bool) -> None:
+        """Retrieval-aware global KV mask for long incremental requests.
+
+        Keeps the recent dense tail plus small windows around occurrences of
+        rare tokens from the final query. It is an approximation; the dense
+        path remains available by disabling this helper.
+        """
+        if not enable or len(prompt_ids) < 3072:
+            self.session.clear_sparse_global()
+            return
+        dense_tail = 2048
+        tail_start = len(prompt_ids) - dense_tail
+        query = prompt_ids[-min(256, len(prompt_ids)):]
+        history = prompt_ids[:tail_start]
+        counts = Counter(history)
+        rare = []
+        for tok in set(query):
+            if tok >= 200000:  # special/template control tokens
+                continue
+            c = counts.get(tok, 0)
+            if 0 < c <= 6:
+                rare.append((c, tok))
+        rare.sort()
+        rare_ids = {tok for _, tok in rare[:12]}
+        if not rare_ids:
+            self.session.clear_sparse_global()
+            return
+        positions: set[int] = set()
+        window = 64
+        for j, tok in enumerate(history):
+            if tok in rare_ids:
+                lo = max(0, j - window)
+                hi = min(tail_start, j + window + 1)
+                positions.update(range(lo, hi))
+                if len(positions) > 8192:
+                    break
+        if not positions:
+            self.session.clear_sparse_global()
+            return
+        self.session.set_sparse_global(sorted(positions), tail_start)
+
     def _spec_canonicalize_anchor(self, anchor: int) -> None:
         """Store the final emitted token's KV and target feature for prefix reuse."""
         pos = int(self.session.n_past)
@@ -542,6 +584,10 @@ class LuonnotarRuntime:
             self.session.rewind(common)
         reused = common
         suffix = prompt_ids[common:]
+        self._configure_sparse_global(
+            prompt_ids,
+            reuse_ok and len(prompt_ids) >= 3072 and len(suffix) <= 2048,
+        )
         prefill_seconds = self._spec_eval_suffix(suffix, common)
         rng = random.Random(int(params.seed) if params.seed is not None else 0)
         parser = RawStreamParser(self.tokenizer) if raw else ChatStreamParser(self.tokenizer)
@@ -689,7 +735,7 @@ class LuonnotarRuntime:
                     if not round_stop:
                         accepted = len(outputs) - 1
                         if accepted == k:
-                            next_k = min(15, k + 2)
+                            next_k = min(15, k + 4)
                         elif accepted * 2 < k:
                             next_k = base_k
                     if os.environ.get("LUONNOTAR_DSPEC_DEBUG"):

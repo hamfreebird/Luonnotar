@@ -72,12 +72,14 @@ struct GpuBackend {
     float* attn_ml = nullptr;
     uint8_t* attn_kv = nullptr;
     sycl::half* attn_kv_f16 = nullptr;
+    uint32_t* sparse_dev = nullptr;
     size_t attn_q_elems = 0;
     size_t attn_out_elems = 0;
     size_t attn_part_elems = 0;
     size_t attn_ml_elems = 0;
     size_t attn_kv_bytes = 0;
     size_t attn_kv_f16_bytes = 0;
+    size_t sparse_cap = 0;
 };
 
 namespace {
@@ -376,6 +378,7 @@ void gpu_destroy(GpuBackend* gpu) {
         if (gpu->attn_ml) sycl::free(gpu->attn_ml, q);
         if (gpu->attn_kv) sycl::free(gpu->attn_kv, q);
         if (gpu->attn_kv_f16) sycl::free(gpu->attn_kv_f16, q);
+        if (gpu->sparse_dev) sycl::free(gpu->sparse_dev, q);
         if (gpu->xmx_f16_x) sycl::free(gpu->xmx_f16_x, q);
         if (gpu->xmx_f16_w) sycl::free(gpu->xmx_f16_w, q);
         if (gpu->xmx_stage) sycl::free(gpu->xmx_stage, q);
@@ -771,7 +774,8 @@ bool gpu_attention(GpuBackend* gpu, bool is_local, uint32_t Treal, uint32_t base
                    uint32_t n_head, uint32_t n_kv, uint32_t gqa, uint32_t ring,
                    uint32_t n_swa, uint32_t ctx, const float* q_host,
                    const uint16_t* local_layer, const uint8_t* global_layer,
-                   float* attn_host) {
+                   float* attn_host, const uint32_t* sparse_positions,
+                   uint32_t sparse_count, uint32_t sparse_tail_start) {
     if (!gpu_attention_available(gpu) || !q_host || !attn_host || Treal == 0 ||
         n_head == 0 || n_kv == 0 || gqa == 0 || n_head != n_kv * gqa) return false;
     try {
@@ -779,10 +783,14 @@ bool gpu_attention(GpuBackend* gpu, bool is_local, uint32_t Treal, uint32_t base
         constexpr uint32_t QB = 4;
         const uint32_t qblocks = (Treal + QB - 1u) / QB;
         const uint32_t base_groups = qblocks * n_head;
+        const bool use_sparse = !is_local && sparse_positions && sparse_count > 0 &&
+            sparse_tail_start > 0 && base_pos >= sparse_tail_start;
         uint32_t splits = 1;
         if (Treal <= 16) {
             const uint32_t span = is_local
-                ? std::min<uint32_t>(n_swa, base_pos + Treal) : (base_pos + Treal);
+                ? std::min<uint32_t>(n_swa, base_pos + Treal)
+                : (use_sparse ? (sparse_count + base_pos + Treal - sparse_tail_start)
+                              : (base_pos + Treal));
             const uint32_t occupancy_split = (512u + base_groups - 1u) / base_groups;
             const uint32_t length_split = (span + 1023u) / 1024u;
             splits = std::min<uint32_t>(64u, std::max<uint32_t>(1u,
@@ -827,11 +835,19 @@ bool gpu_attention(GpuBackend* gpu, bool is_local, uint32_t Treal, uint32_t base
                 gpu->attn_ml_elems = ml_elems;
             }
         }
+        if (use_sparse) {
+            if (gpu->sparse_cap < sparse_count) {
+                if (gpu->sparse_dev) sycl::free(gpu->sparse_dev, q);
+                gpu->sparse_dev = sycl::malloc_device<uint32_t>(sparse_count, q);
+                gpu->sparse_cap = sparse_count;
+            }
+        }
         if (!is_local && !global_layer) return false;
         if (is_local && !local_layer) return false;
         q.memcpy(gpu->attn_q, q_host, q_elems * sizeof(float));
         q.memcpy(gpu->attn_kv, is_local ? reinterpret_cast<const void*>(local_layer)
                                        : reinterpret_cast<const void*>(global_layer), kv_bytes);
+        if (use_sparse) q.memcpy(gpu->sparse_dev, sparse_positions, (size_t)sparse_count * sizeof(uint32_t));
         const sycl::half* gpu_kv_half = is_local
             ? reinterpret_cast<const sycl::half*>(gpu->attn_kv) : gpu->attn_kv_f16;
         const uint32_t kv_stride = is_local ? ring : kv_seq;
@@ -868,6 +884,7 @@ bool gpu_attention(GpuBackend* gpu, bool is_local, uint32_t Treal, uint32_t base
         float* gpu_attn_part = gpu->attn_part;
         float* gpu_attn_ml = gpu->attn_ml;
         const uint8_t* kv_dev = gpu->attn_kv;
+        const uint32_t* sparse_dev = gpu->sparse_dev;
         q.submit([&](sycl::handler& h) {
             h.parallel_for<GpuAttentionKernel>(
                 sycl::nd_range<1>((size_t)qblocks * n_head * splits * 32, 32),
@@ -904,12 +921,19 @@ bool gpu_attention(GpuBackend* gpu, bool is_local, uint32_t Treal, uint32_t base
                     const uint32_t pos_last = base_pos + t0 + tcnt - 1u;
                     const uint32_t min_start = is_local && (pos_first + 1 > n_swa)
                         ? pos_first + 1 - n_swa : 0u;
-                    const uint32_t nkeys = pos_last - min_start + 1u;
+                    const uint32_t dense_len = use_sparse && pos_last >= sparse_tail_start
+                        ? pos_last - sparse_tail_start + 1u : 0u;
+                    const uint32_t nkeys = use_sparse
+                        ? sparse_count + dense_len : (pos_last - min_start + 1u);
                     const uint32_t chunk = (nkeys + splits - 1u) / splits;
-                    const uint32_t j_lo = min_start + split * chunk;
-                    const uint32_t j_hi = sycl::min(pos_last, j_lo + chunk - 1u);
+                    const uint32_t idx_lo = split * chunk;
+                    const uint32_t idx_hi = sycl::min(nkeys - 1u, idx_lo + chunk - 1u);
                     const sycl::half* lh = gpu_kv_half;
-                    for (uint32_t j = j_lo; j <= j_hi && j_lo <= j_hi; ++j) {
+                    for (uint32_t idx = idx_lo; idx <= idx_hi && idx_lo < nkeys; ++idx) {
+                        const uint32_t j = use_sparse
+                            ? (idx < sparse_count ? sparse_dev[idx]
+                                                  : sparse_tail_start + (idx - sparse_count))
+                            : (min_start + idx);
                         const uint32_t slot = is_local ? (j % ring) : j;
                         const sycl::half* kp = lh + ((size_t)kvh * kv_stride + slot) * 128;
                         const sycl::half* vp = lh + ((size_t)n_kv * kv_stride
