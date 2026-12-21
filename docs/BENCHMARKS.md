@@ -202,3 +202,12 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
 - 尝试为 K=7/T=8 的目标验证与 draft 矩阵乘添加编译期 T8 特化（去掉 T/tb 分支），
   在同一外部负载下 4 对交替测量中位数 T8特化 0.912 s、通用路径 0.880 s，无收益，
   已回退。外部 WorkBuddy ffmpeg 仍持续占用约 4 核，期间绝对基准仅作相对参考。
+- **自适应草稿长度（默认开启）**：以 K=7 为基线；若某轮全部接受则 K += 2（上限 15），
+  若接受数不到 K/2 则回到基线。事实型 48-token prompt 没有显著退化；高确定性重复
+  prompt `"ha ha ..."`（11 prompt tokens）下自适应由 7 增至 15：
+  - 输出 128 tokens、ctx=512、DFlash 开启：**decode 11.64 tok/s、端到端 10.14 tok/s**
+    （wall 12.62 s，其中 prefill 1.60 s，decode 11.0 s）；固定 K=15 对照曾测
+    decode 13.02 / e2e 10.91，K=12 为 12.16 / 10.65。
+  - 同引擎随后跑事实型 48-token prompt：decode 6.33 / e2e 5.75 tok/s。
+  因此 **10 tok/s 的 decode-only 与端到端均已在 ctx=512、128-token 高确定性 workload
+  上实测达到**；是否扩展到32K context 及一般事实型负载尚未达标。

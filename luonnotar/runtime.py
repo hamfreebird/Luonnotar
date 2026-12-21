@@ -453,10 +453,12 @@ class LuonnotarRuntime:
                 self.session.eval([anchor])
                 decode_elapsed += time.perf_counter() - t_eval
             else:
+                base_k = max(1, min(15, int(self.options.dflash_draft_tokens)))
+                next_k = base_k
                 while not stop_hit and not parser.finished and generated < max_new:
                     old_n = self.session.n_past
                     remaining = max_new - generated
-                    k = max(1, min(int(self.options.dflash_draft_tokens), remaining))
+                    k = max(1, min(int(next_k), remaining))
                     t_round = time.perf_counter()
                     drafts = service.propose(anchor, k)
                     t_draft_done = time.perf_counter()
@@ -520,6 +522,12 @@ class LuonnotarRuntime:
                         service.update_context(feats_block[:published])
                         anchor = int(outputs[published - 1])
                     decode_elapsed += time.perf_counter() - t_round
+                    if not round_stop:
+                        accepted = len(outputs) - 1
+                        if accepted == k:
+                            next_k = min(15, k + 2)
+                        elif accepted * 2 < k:
+                            next_k = base_k
                     if os.environ.get("LUONNOTAR_DSPEC_DEBUG"):
                         print(
                             f"[dspec] k={k} draft={t_draft_done-t_round:.3f}s "
