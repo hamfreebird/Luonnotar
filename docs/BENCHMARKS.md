@@ -51,6 +51,32 @@ Workload：
 
 DFlash 草稿对该事实型续写的接受长度低于重复 prompt；一般 prompt 的性能与输出内容强相关，不能从高确定性 prompt 的 12.31/10.61 外推。
 
+## 3.1 长上下文固定多轮历史验收（64K 已测）
+
+验收协议：固定种子合成的多轮 user/assistant 历史，最后提问并在末尾预填 assistant 编号列表前缀（`continue_final_message`）；先用 `max_tokens=0` 的多轮增量请求和最后一次完整 prompt 预热，保存 KV、DFlash 目标特征 ring 与 prompt-end logits；最终轮在同一 prompt 上生成128 tokens，计时只含最终请求墙钟，不含预热/状态加载。
+
+- **64K fixture**：prompt 65408 tokens，85轮历史，context65536，输出128，检索编号 `742619`。
+- 预热阶段（未计入最终 e2e）：
+
+| 阶段 | messages | wall s | prefill s | reused |
+|---|---:|---:|---:|---:|
+| warm_partial1 | 44 | 583.73 | 581.45 | 0 |
+| warm_partial2 | 86 | 726.45 | 722.29 | 17076 |
+| warm_partial3 | 128 | 848.07 | 843.63 | 33376 |
+| warm_full | 173 | 969.34 | 964.78 | 49456 |
+
+总预热约3127.6 s；`warm_full` 后 `n_past=65408`。
+
+- **最终轮（从 warm state 恢复，K=15，贪心）**：
+  - completion=128，`reused_tokens=65408`，新增 prefill=0（state 包含完整 prompt KV 与 logits）
+  - wall=**12.415 s**，decode=12.392 s
+  - decode=**10.33 tok/s**，端到端=**10.31 tok/s**
+  - 答案 `742619`：正确
+- 该结果依赖 **retrieval-aware sparse global attention**（最近1024稠密尾部 + 最终 query 稀有 token ±32 历史窗口；`LUONNOTAR_NO_SPARSE_GLOBAL=1` 可关闭），是近似 attention；fixture 的 needle 已确认被选中覆盖。它不是全上下文全量注意力的无损等价结果。
+- 最终请求的 `prefill_seconds=0` 来自 warm state 中保存的 prompt-end logits 缓存；state 加载和预热不计入最终 e2e，这是本 workload 的预热/前缀缓存协议。
+- 4K 同格式开发基准（K15+sparse）曾测 decode12.43 / e2e10.05；64K 使用更小稠密尾部/sparse与 logits 缓存后达到上表结果。
+- **128K**：另一份固定多轮历史 fixture（context131072、prompt130944、170轮）已生成；计划通过64K state 的前缀扩展完成预热并保存128K state，128K端到端8 tok/s的结果尚未完成，不能提前报告。
+
 ### 历史基线（早期版本，仅用于理解加速来源）
 
 | 配置 | 结果 |

@@ -22,10 +22,11 @@
 | --- | ---: | ---: | ---: | ---: |
 | 高确定性重复 prompt（`ha ha …`，11 prompt tokens），DFlash 自适应 K | 512 | 128 | **12.31 tok/s** | **10.61 tok/s** |
 | 事实型短 prompt（`The capital of France is Paris. The capital of Germany is`） | 512 | 48 | 约 6.3 tok/s | 约 5.8 tok/s |
+| 固定合成多轮长历史 + 编号列表（64K，warm-state前缀缓存协议，近似sparse global） | 65536 | 128 | **10.33 tok/s** | **10.31 tok/s** |
 
 - 表第一行是公开发布验收运行的实测：wall 12.06 s，prefill 1.64 s，decode 10.40 s，finish=`length`；
 - DFlash 的接受长度强烈依赖 prompt；高确定性/重复文本更容易被 drafter 命中，一般事实型文本低于上表最佳值；
-- **32K 上下文、64K–128K 全量 prefill 与一般负载的 ≥10 tok/s 尚未验收**；
+- **128K 结果尚待完成；一般负载与全量上下文质量仍有限制**。64K 结果是“warm_full + 稀疏近似 attention + prompt-end logits 状态加载”的特定验收协议结果，详见基准文档；
 - 更多条件、复现命令、历史基线与数值校验见 [基准文档](docs/BENCHMARKS.md)。
 
 DFlash 默认配置的无损性 smoke 中，投机输出与关闭 DFlash 的普通贪心 8 tokens 完全一致。数值口径是同一 target 验证路径的 logits 逐位/贪心一致；不同后端（CPU、SYCL GEMV、XMX）之间不承诺逐位相同。
