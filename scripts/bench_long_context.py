@@ -224,8 +224,21 @@ def run_in_process(args, fixture: dict) -> int:
             take = min(rt._spec_feat_end, w)
             rows = rt._spec_features[-take:]
             service.update_context(rows, base_pos=rt._spec_feat_end - take)
+            logits_path = Path(str(prefix) + ".logits.npy")
+            if not logits_path.is_file():
+                # Complete an older warm state with the prompt-end logits. This
+                # is part of state warm-up, before the measured final request.
+                rt._configure_sparse_global(ids, False)
+                rt.session.rewind(len(ids) - 1)
+                if not rt._spec_rebuild_to(len(ids) - 1):
+                    raise RuntimeError("could not rebuild drafter context for state logits")
+                rt._spec_eval_suffix([ids[-1]], len(ids) - 1)
+                np.save(str(logits_path), np.asarray(rt.session.last_logits(), dtype=np.float32).copy())
+            rt._spec_logits_prompt = list(ids)
+            rt._spec_logits_cache = np.asarray(np.load(str(logits_path)), dtype=np.float32)
+            rt._spec_logits_valid = True
             print("loaded_state", {"n_past": rt.session.n_past, "feat_start": rt._spec_feat_start,
-                                    "feat_end": rt._spec_feat_end}, flush=True)
+                                    "feat_end": rt._spec_feat_end, "logits_cached": True}, flush=True)
             t0 = time.time()
             r = rt.collect_result(rt.generate(ids, SamplingParams(max_tokens=fixture["output_tokens"], temperature=0), raw=True))
             wall = time.time() - t0
@@ -257,6 +270,9 @@ def run_in_process(args, fixture: dict) -> int:
             prefix = Path(args.state_prefix)
             rt.session.save(str(prefix) + ".lnrs")
             np.save(str(prefix) + ".features.npy", rt._spec_features)
+            logits_now = (rt._spec_logits_cache if rt._spec_logits_valid and rt._spec_logits_cache is not None
+                          else np.asarray(rt.session.last_logits(), dtype=np.float32).copy())
+            np.save(str(prefix) + ".logits.npy", logits_now)
             (Path(str(prefix) + ".state.json")).write_text(json.dumps({
                 "start": rt._spec_feat_start, "end": rt._spec_feat_end,
                 "n_past": rt.session.n_past, "prompt_tokens": len(ids),

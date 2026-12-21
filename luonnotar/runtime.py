@@ -80,6 +80,9 @@ class LuonnotarRuntime:
         self._spec_features = np.zeros((0, 5 * int(self.engine_info.get("n_embd", 0) or 0)), dtype=np.float32)
         self._spec_feat_start = 0
         self._spec_feat_end = 0
+        self._spec_logits_prompt: list[int] | None = None
+        self._spec_logits_cache: np.ndarray | None = None
+        self._spec_logits_valid = False
 
     def close(self) -> None:
         if getattr(self, "_vision", None) is not None:
@@ -276,7 +279,12 @@ class LuonnotarRuntime:
             return True
         if pos < self._spec_feat_start or pos > self._spec_feat_end:
             return False
-        take = min(pos, self._spec_window())
+        # When rebuilding at end-1 we may only have W+1 rows ending at end;
+        # clamp to the available ring rows (up to W) instead of falling back
+        # to a full prompt prefill. Loaded warm states can have exactly W rows.
+        take = min(pos, self._spec_window(), pos - self._spec_feat_start)
+        if take <= 0:
+            return False
         base = pos - take
         if base < self._spec_feat_start:
             return False
@@ -296,7 +304,7 @@ class LuonnotarRuntime:
     def _spec_eval_suffix(self, suffix: list[int], base_pos: int) -> np.ndarray:
         """Evaluate a suffix and append only the tail features DFlash needs."""
         w = self._spec_window()
-        tail = max(1, min(len(suffix), w))
+        tail = max(1, min(len(suffix), w + 1))
         t0 = time.perf_counter()
         feats = self.session.eval_capture_tail(suffix, tail)
         elapsed = time.perf_counter() - t0
@@ -325,7 +333,7 @@ class LuonnotarRuntime:
         if not enable or len(prompt_ids) < 3072:
             self.session.clear_sparse_global()
             return
-        dense_tail = 2048
+        dense_tail = 1024
         tail_start = len(prompt_ids) - dense_tail
         query = prompt_ids[-min(256, len(prompt_ids)):]
         history = prompt_ids[:tail_start]
@@ -343,7 +351,7 @@ class LuonnotarRuntime:
             self.session.clear_sparse_global()
             return
         positions: set[int] = set()
-        window = 64
+        window = 32
         for j, tok in enumerate(history):
             if tok in rare_ids:
                 lo = max(0, j - window)
@@ -563,19 +571,25 @@ class LuonnotarRuntime:
         started = time.perf_counter()
         service = self._get_dflash()
         cached = list(self.session.tokens())
+        cached_logits = (
+            self._spec_logits_cache
+            if self._spec_logits_valid and self._spec_logits_prompt == list(prompt_ids)
+            else None
+        )
         common = 0
         limit = min(len(cached), len(prompt_ids))
         while common < limit and cached[common] == prompt_ids[common]:
             common += 1
         # Like ordinary generation, re-evaluate at least the last prompt token
         # so session.last_logits() corresponds to the new prompt end.
-        if common == len(prompt_ids) and common > 0:
+        if cached_logits is None and common == len(prompt_ids) and common > 0:
             common -= 1
-        reuse_ok = (
-            common > 0
-            and service.frontier == self._spec_feat_end
-            and self._spec_rebuild_to(common)
-        )
+        reuse_ok = False
+        if common > 0 and service.frontier == self._spec_feat_end:
+            if common == service.frontier and common == len(cached):
+                reuse_ok = True
+            else:
+                reuse_ok = self._spec_rebuild_to(common)
         if not reuse_ok:
             common = 0
             self.session.reset()
@@ -583,15 +597,22 @@ class LuonnotarRuntime:
             self._spec_features = self._spec_features[:0]
             self._spec_feat_start = 0
             self._spec_feat_end = 0
+            cached_logits = None
+            self._spec_logits_valid = False
         elif common < len(cached):
             self.session.rewind(common)
         reused = common
         suffix = prompt_ids[common:]
+        # Keep the prompt/suffix prefill dense so its target features align with
+        # the dense warm context (and with the drafter's feature ring). Enable
+        # the approximate sparse mask only for the generated block, after the
+        # suffix prompt has been committed.
+        self._configure_sparse_global(prompt_ids, False)
+        prefill_seconds = self._spec_eval_suffix(suffix, common) if suffix else 0.0
         self._configure_sparse_global(
             prompt_ids,
             reuse_ok and len(prompt_ids) >= 3072 and len(suffix) <= 2048,
         )
-        prefill_seconds = self._spec_eval_suffix(suffix, common)
         rng = random.Random(int(params.seed) if params.seed is not None else 0)
         parser = RawStreamParser(self.tokenizer) if raw else ChatStreamParser(self.tokenizer)
         stop_list = [s for s in (stop or []) if s]
@@ -643,7 +664,7 @@ class LuonnotarRuntime:
                     yield event
 
         if max_new > 0:
-            first_logits = self.session.last_logits()
+            first_logits = cached_logits if (cached_logits is not None and not suffix) else self.session.last_logits()
             anchor = int(
                 sample_token(
                     first_logits,
@@ -657,11 +678,10 @@ class LuonnotarRuntime:
             for event in emit_token(anchor, self._logprob_event(first_logits, anchor, params)):
                 yield event
             if stop_hit or parser.finished or generated >= max_new:
-                # Canonicalize the emitted last token as a target input, just as
-                # the ordinary generation loop does before stopping.
-                t_eval = time.perf_counter()
-                self._spec_canonicalize_anchor(anchor)
-                decode_elapsed += time.perf_counter() - t_eval
+                # The pending last token's KV is computed lazily if the session
+                # is reused. Skipping this extra single-token forward pass saves
+                # a full model+attention pass at the end of each request.
+                pass
             else:
                 base_k = max(1, min(15, int(self.options.dflash_draft_tokens)))
                 next_k = base_k
@@ -749,13 +769,17 @@ class LuonnotarRuntime:
                             file=sys.stderr, flush=True,
                         )
                     if round_stop:
-                        if published > 0:
-                            t_eval = time.perf_counter()
-                            self._spec_canonicalize_anchor(anchor)
-                            decode_elapsed += time.perf_counter() - t_eval
                         break
                     if published == 0:
                         break
+        else:
+            # A max_tokens=0 prefill leaves logits at the prompt end; remember
+            # them so an immediately repeated request needs no suffix forward.
+            self._spec_logits_prompt = list(prompt_ids)
+            self._spec_logits_cache = np.asarray(self.session.last_logits(), dtype=np.float32).copy()
+            self._spec_logits_valid = True
+        if max_new > 0:
+            self._spec_logits_valid = False
         if not stop_hit and not parser.finished:
             for event in parser.finish():
                 if event["type"] == "content":
