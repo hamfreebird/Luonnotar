@@ -109,6 +109,15 @@ class FastDFlashDraft(MuseDFlashDraft):
         from .core import CoreEngine, ensure_prepared
 
         super().__init__(path, cache_weights=False)
+        # Small draft GEMMs (conv_proj etc.) are fastest with 4 OpenBLAS
+        # threads on this CPU and they stop competing with the 10-thread
+        # AVX-VNNI batch kernel between calls.
+        self._blas_guard = None
+        try:
+            from threadpoolctl import threadpool_limits
+            self._blas_guard = threadpool_limits(limits=4)
+        except Exception:
+            self._blas_guard = None
         self._linf = ensure_prepared(path)
         old_gpu = os.environ.get("LUONNOTAR_GPU")
         os.environ["LUONNOTAR_GPU"] = "0"

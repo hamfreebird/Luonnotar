@@ -191,3 +191,8 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   旧 XMX int8 GEMM，需先上传共享激活）：数值正确，但严重变慢（K7 decode
   1.4 tok/s、每轮数秒），怀疑 worker 内 SYCL 队列/同步开销；已全部回退。
   当前仍无可行并发拆分方案，保留 K7 最佳路径。
+- draft 非 Q4 小矩阵（conv_proj 10 次/轮）使用 NumPy OpenBLAS；对 8×6656×1664
+  做隔离基准：1 线程 10.54 ms、4 线程 4.16 ms、8 线程 5.24 ms、12 线程 6.10 ms。
+  在 `FastDFlashDraft` 中用 threadpoolctl 把该进程 BLAS 限制为 4 线程后，同负载下
+  propose 由约 0.19–0.20 s 降到 0.16–0.17 s（约15%）。外部 WorkBuddy 的 ffmpeg
+  字幕任务会占用4核，令绝对吞吐基准波动很大；需等其结束再取最终数。
