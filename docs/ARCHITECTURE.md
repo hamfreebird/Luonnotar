@@ -1,29 +1,34 @@
-# Luonnotar 架构设计（Arc A750 专用）
+# 架构
 
-状态：设计基线，2026-12-21。实现和调优过程中如有偏差，更新本文档而不是隐藏差异。
+本文描述 Luonnotar `0.1.0a0` 的已实现架构。项目是 Windows 原生、硬件特化的 Muse Glimmer 1.5 30B INT4 推理运行时：C++20/SYCL 核心负责模型计算和内存管理，Python 前端负责 tokenizer、聊天模板、采样、流式解析、CLI、HTTP 和辅助模型（DFlash/视觉）编排。
 
-## 1. 设计摘要
+## 1. 分层与代码布局
 
-Luonnotar 是一个 Windows 原生的 **C++20 + SYCL/Level Zero 推理核心** 加 **Python 前端**
-（CLI、tokenizer/聊天模板、最小 OpenAI 兼容 HTTP 服务）。核心只做模型推理与内存/调度；
-前端不参与逐 token 的数值计算。
+```text
+core/
+  include/luonnotar.h        C ABI
+  src/gguf_reader.*          GGUF v3 读取与元数据/张量定位
+  src/prepare.cpp            GGUF → LNF1 无损预打包
+  src/lnf.hpp                LNF1 头、entry 与常量
+  src/engine.{hpp,cpp}       Engine/Session、CPU 内核、层前向、KV、会话快照
+  src/gpu_sycl.cpp           SYCL/Level Zero 设备、驻留权重、GPU GEMV/XMX
+  src/prefill.cpp            批量 prefill / XMX int8 / CPU 短批次选择
+  src/api.cpp                C ABI 包装
+luonnotar/
+  core.py                    DLL 加载与 ctypes 会话绑定
+  tokenizer.py gguf_meta.py  GGUF 元数据、字节级 BPE 与聊天模板
+  runtime.py                 RuntimeOptions、模型/辅助模型编排、普通与投机生成
+  sampling.py generation.py  采样与流式通道/工具调用解析
+  dflash_ref.py              纯 NumPy DFlash-2 参考实现
+  dflash_runtime.py          生产混合 FastDFlashDraft 与 DFlashService
+  muse_vision_ref.py vision.py  视觉塔参考实现与图片 prompt/embedding 集成
+  chat.py cli.py server.py   聊天、命令行与本地 OpenAI 兼容服务
+scripts/                     构建和会话 smoke 脚本
+tests/                       pytest 单元测试
+experiments/                 参考探针、对比脚本与实验说明
+```
 
-三道关键约束决定了整体设计：
-
-1. **权重放不进显存**。Q4_K 主模型 14.61 GiB，A750 只有约 8 GB 显存、7.3 GiB 可用预算量级。
-   单流 decode 是内存带宽受限问题：每 token 必须读取几乎全部 27.855 B 权重。
-2. **不能浪费一台机器里的多条带宽来源**。A750 本地显存、PCIe Gen4 ×16（理论约 31.5 GB/s）、
-   CPU 双通道 DDR4 与 AVX-VNNI/AVX2 可以同时工作。只把一部分层放 GPU、其余交给 CPU 的朴素分层，
-   会让 CPU 单侧成为瓶颈。本设计以“合作式 GEMV（cooperative GEMV）”为主路线：
-   每个大矩阵的行被分给 GPU 显存驻留、GPU 从主机流式读取、CPU 计算三类执行者并发完成。
-3. **128K 下 KV 不能全用 FP16**。按官方 QAT 的混合 KV 方案：39 个局部层只保留 2048 窗口的
-   FP16 K/V（环形缓存），13 个全局层使用 group-size-32 的非对称 INT4 K/V。
-   128K 时 KV 共约 0.6 GiB，可全部驻留显存并支持前缀缓存。
-
-从零实现意味着不依赖 ggml/llama.cpp 的图、内核或数据布局。代码只使用 oneAPI DPC++/Level Zero、
-Windows/MSVC 运行库、C++ 标准库和 Python 通用库。
-
-## 2. 模型计算图（官方配置 + GGUF 实测）
+## 2. 模型计算图
 
 ### 2.1 超参数
 
@@ -33,291 +38,135 @@ Windows/MSVC 运行库、C++ 标准库和 Python 通用库。
 | 层数 | 52 |
 | hidden | 6656 |
 | FFN intermediate | 19968（SwiGLU：`down(silu(gate(x)) * up(x))`） |
-| Q heads / KV heads / head_dim | 32 / 2 / 128（GQA 16:1） |
-| 层型 | 索引 `i % 4 != 3`：局部 sliding-window，window=2048，RoPE θ=500000；`i % 4 == 3`：全局 full attention，**NoPE** |
-| 层索引 | 全局 3,7,11,...,51（13 层）；局部其余 39 层 |
-| 归一化 | RMSNorm，主 eps=1e-5；post-attention / post-FFN eps=1e-8；Q/K per-head RMSNorm（无额外尺度权重，仅乘 Q 的 3.87） |
-| QK 缩放 | `1/sqrt(128)`，Q 在 QK-norm 后另乘 qk_scale_factor=3.87 |
-| 注意力门 | 每个注意力层有 `attn_gate` 投影（输出 32×128=4096），`sigmoid(gate(x_normed)) * attn_out` 后进入 `o_proj` |
-| 输出 | final RMSNorm → `lm_head`（不与 embedding 共享）→ 乘 output_multiplier=0.19611613513818404 → `20 * tanh(x/20)` |
-| 最大上下文 | 配置标称 1,048,576；Luonnotar v1 验证 131,072 |
+| Q / KV head / head_dim | 32 / 2 / 128（GQA 16:1） |
+| 层型 | `i % 4 != 3` 为局部 sliding-window（window=2048，RoPE θ=500000）；`i % 4 == 3` 为全局 full attention（NoPE） |
+| 全局层索引 | 3, 7, 11, …, 51（13 层）；其余 39 层为局部层 |
+| 归一化 | RMSNorm；主 eps=1e-5，post-attention/post-FFN eps=1e-8；Q/K per-head RMSNorm（GGUF 权重已带缩放） |
+| QK 缩放 | `1/sqrt(128)`，Q 在 QK-norm 后另乘 `qk_scale_factor=3.87` |
+| 注意力门 | `sigmoid(gate(x_normed)) * attn_out` 后进入 `o_proj` |
+| 输出 | final RMSNorm → `output.weight` → 乘 output_multiplier=0.19611613513818404 → `20 * tanh(x/20)` |
+| 最大训练上下文 | 1,048,576（v0.1 验证档为 128K 分配 / 最长真实 prefill 约2106 tokens） |
 | 词表 | 202,048（200000 BPE + 2048 special） |
 
-张量命名（GGUF）：`token_embd.weight`、`output.weight`、`output_norm.weight`、每层
-`attn_q/k/v/output/gate`、`attn_q_norm/k_norm`、`attn_norm`、`ffn_norm`、
-`post_attention_norm`、`post_ffw_norm`、`ffn_gate/up/down`。
-GGUF 中 `attn_norm` 与 `ffn_norm` 已包含模型定义里的 `weight + 1` 预处理；运行时直接作为 RMSNorm
-权重使用。`attn_q_norm` 权重的 128 个值均为 3.87，`attn_k_norm` 均为 1.0（首层实测，后续需全量验证）。
+GGUF 张量命名：`token_embd.weight`、`output.weight`、`output_norm.weight`，每层 `attn_q/k/v/output/gate`、`attn_q_norm/k_norm`、`attn_norm`、`ffn_norm`、`post_attention_norm`、`post_ffw_norm`、`ffn_gate/up/down`。GGUF 中 `attn_norm`/`ffn_norm` 已包含模型定义里的 `weight + 1` 预处理；运行时直接作为 RMSNorm 权重使用。
 
-### 2.2 单层前向（输入 x，shape [hidden] 或 [T, hidden]）
+### 2.2 单层前向
 
-1. `h = RMSNorm(x; attn_norm, eps=1e-5)`。
-2. `Q = Linear(h; attn_q)` → reshape 32 头、每头 128 维；`K = Linear(h; attn_k)` → 2 个 KV 头；
-   `V = Linear(h; attn_v)`；`G = Linear(h; attn_gate)`。
-3. 对每个 Q 头做 RMSNorm（乘 3.87）；对每个 K 头做 RMSNorm（乘 1.0）。
-4. 局部层：Q/K 应用 **相邻维成对（interleaved：`(2i, 2i+1)`）的 RoPE**，theta=500000。全局层：跳过 RoPE。
-5. 因果注意力；局部层只允许当前 token 及其之前至多 window 内（2048 个位置，含自身）的 key；
-   全局层看全部前缀。GQA：Q 头 h 使用 KV 头 `h / 16`。
-   注意力输出 `A = softmax(q·k / sqrt(128)) · v`。
-6. `g = sigmoid(G)`，`A_gated = A * g`；`attn_out = Linear(A_gated; attn_output)`。
-7. `x = x + post_attention_norm(RMSNorm_no_weight(attn_out; eps=1e-8))`（post-norm 的乘法权重即
-   `post_attention_norm`；先无权重 RMSNorm 再乘权重，然后残差相加）。
-8. `f = RMSNorm(x; ffn_norm, eps=1e-5)`；`ffn_out = down(silu(gate(f)) * up(f))`。
-9. `x = x + post_ffw_norm_with_RMSNorm(ffn_out; eps=1e-8)`。
+输入 `x`（[hidden] 或 [T, hidden]）：
 
-初始 token embedding 之后有一次性无权重 RMSNorm（eps=1e-5）；最终输出有带 `output_norm` 权重的
-RMSNorm（eps=1e-5）。这些“无权重/带权重 + 残差前 post norm”的组合由官方文档与 GGUF 权重统计共同确定；
-实现后必须用数值单元测试固定。
+1. `h = RMSNorm(x; attn_norm, eps=1e-5)`；
+2. 计算 `Q/K/V/G` 线性投影和每头 Q/K RMSNorm；
+3. 局部层对相邻维成对 `(2i,2i+1)` 应用 RoPE；全局层跳过；
+4. 因果注意力：局部层只看位置时至多 window=2048 个 key（含自身），全局层看全部前缀；Q head h 使用 KV head `h/16`；`A = softmax(q·k / sqrt(128)) · v`；
+5. `A_gated = A * sigmoid(G)`；`attn_out = Linear(A_gated; attn_output)`；
+6. 残差 + 无权重 RMSNorm 的 post-norm：`x = x + post_attention_norm(no_weight_rmsnorm(attn_out, eps=1e-8))`；
+7. FFN：`f = RMSNorm(x; ffn_norm)`；`ffn_out = down(silu(gate(f)) * up(f))`；再执行 post-FFN norm 与残差。
 
-RoPE 配对布局说明：GGUF 的 Q/K 行布局保留了官方 INT4 检查点的行顺序（首层 q_proj 第 0 行已逐 code
-核对）。以“相邻维成对”方式应用 RoPE 后，模型在 “The capital of France is Paris. The capital of Germany is”
-上给出正确的 ` Berlin` 并继续连贯续写；半对半配对则退化为重复 token。因此本实现的 GGUF 路径以实验和
-输出质量确认采用相邻维配对。该结论必须由后续 logits 对照/更多端到端样例继续验证。
+初始 token embedding 后有一次无权重 RMSNorm（eps=1e-5）；最终输出使用带 `output_norm` 权重的 RMSNorm（eps=1e-5）。上述归一化/残差顺序、局部/全局层和输出缩放均按 Muse Glimmer 配置/GGUF 元数据实现。
 
-### 2.3 Q4_K 布局与无损 group-256 重打包（LNF1）
+## 3. 权重：Q4_K、LNF1 与 W4A8
 
-GGUF 中 418 个线性/嵌入矩阵均为 Q4_K。每个 Q4_K block = 256 权重 = 144 字节：
-2 个 fp16 超尺度（d, dmin）+ 12 字节 6-bit scales/mins + 128 字节 codes。
-每个 64 权重使用 32 字节：低半字节为权重 `[64c .. 64c+31]`，高半字节为 `[64c+32 .. 64c+63]`。
-对首层多个 block 实测：8 个子块 scale 相同且 min 相同，即官方 INT4 的 group-size-256 仿射量化：
+### 3.1 LNF1 无损预打包
 
-```
-w_i = q_i * scale_g + bias_g       q_i ∈ [0, 15]
-scale_g = float(d * ds)           （这些块里 ds=1）
-bias_g  = -float(dmin * m)
-```
+`prepare.cpp` 将主 GGUF 的 731 个张量转换为约 14.8 GB 的 `weights.lnf`：
 
-`LNF1` 预打包只改变存储与排布，不改变数值。计划每个矩阵存：
+- 418 个 Q4_K 权重逐 block 校验并转为 group-256 仿射布局：`w_i = q_i * scale_g + bias_g`，其中 256 权重组共享 scale/bias，codes 与原始 Q4_K 的 nibble codes 完全一致；
+- 313 个 F32 张量（norm 权重等）保留原值；
+- 另为 DFlash 辅助模型保存原始 BF16 字（不在此阶段重舍入）。
 
-- codes：保持每 32 字节-64 权重的高低半字节布局（利于 AVX2 将低/高半字节直接展开为 32 字节）；
-- 每 256 权重的 FP32 `scale_g` 与 `bias_g`；
-- 行主序；Q/K 的行序保持官方检查点布局（与 RoPE NEOX 配合），嵌入/输出行维度遵守 GGUF `[K,N]` 约定；
-- 每个 blob 的对齐、偏移、dims、类型、量化组大小、校验和与全局 manifest。
+LNF1 文件由 136 字节 `LNFHeader`、152 字节/个 `LNFTensorEntry` 目录和 256 字节对齐的张量数据组成，具体在 [LNF1.md](LNF1.md)。`Engine::load` 用 Windows `CreateFileMappingW(PAGE_READONLY)`/`MapViewOfFile` mmap 整个缓存，不产生私有 15 GB 副本；页缓存按访问换入。
 
-预打包器必须对全部 418 个矩阵验证“8 子块尺度/最小值等价”条件；若偶有不相等，保留逐 32 组参数回退，
-不得静默重舍入。首层 q_proj 与官方 packed INT4 的第 0 行 codes 逐项一致，已证明可无损转换。
+### 3.2 W4A8 数值定义
 
-### 2.4 线性层数值方案：W4A8（官方 QAT 对齐）
+- 权重：Q4_K 的 4-bit code `q∈[0,15]` 与每 256 组的 FP32 `scale_g`/`bias_g`（未重新量化）。
+- 激活：动态每 token 对称 INT8，scale 由该 token 激活向量的 amax 决定，并计算每组 q 和（`xsum`）；单个 token 的 scale 在组间共享，组偏差在 FP32 中补偿。
+- 计算：`Σ_g (scale_g * Σ_i q_i x_i + bias_g * Σ_i x_i)`，FP32 累加；CPU 批量内核使用向量累加器跨组累加，最后水平归约。
+- Q4_K 权重数值保持不变；W4A8 量化的是运行时激活，不是训练后权重重压缩。
 
-官方 INT4 模型训练/蒸馏时对线性层使用动态 per-token 对称 INT8 激活：
+CPU、SYCL GEMV 和 XMX 对上述数学定义采用不同的 FP32 累加/FMA 顺序，因此 logits 不保证逐位相同；详见 [BENCHMARKS.md](BENCHMARKS.md) 的数值校验。
 
-```
-act_scale = fp16(max(max|x| / 127, 2^-24))
-qx = clamp(rtne(x / act_scale), -127, 127)
-```
+## 4. 执行路径与内核
 
-权重保留 4-bit code 和 group-256 仿射参数。对一行权重、一个 token 的组：
+### 4.1 Engine / Session
 
-```
-y_partial = Σ_i w_i * x_i
-          = Σ_i (scale_g * q_i + bias_g) * (act_scale * qx_i)
-          = act_scale * [ scale_g * Σ_i q_i*qx_i + bias_g * Σ_i qx_i ]
-```
+- `Engine` 负责 GGUF/LNF 加载、张量索引和 GPU 后端生命周期；
+- `Session` 维护上下文长度、混合 KV、层运行缓冲、token 历史、统计量和 `reset/rewind/eval`；
+- 模型会话计算入口包括 `eval`、`eval_capture`（目标特征捕获）、`eval_all`（批量 logits 与目标特征验证）、`eval_mixed`（带外部视觉 embedding 的输入）；
+- 会话快照通过 `lnr_session_save/load`（C ABI）保存/恢复紧凑 KV；Python 前端在 `--session` 下自动持久化消息和快照。
 
-因此只需求整数点积 `Σ q_i*qx_i` 与 `Σ qx_i`，再用 FP32 乘以每组 scale/bias。`q_i` 在 0..15，
-可作为有符号 int8 正数参与 int8×int8 累加，不会溢出（单组 256×15×127=487,680 < 2^31）。
-CPU 的 AVX-VNNI `vpdpbusd`（无符号权重字节 × 有符号激活字节）或 AVX2 的 `vpmaddubsw + vpmaddwd`
-正好匹配；GPU 的 DP4A/XMX int8 路径也可用。
+### 4.2 CPU 单 token 与短批次内核
 
-非线性、RMSNorm、RoPE、softmax 与残差以 FP32 计算（底层数据可用 FP16 存储以减少带宽）。
-softmax 与 logit 输出用 FP32。默认数值路径为 W4A8；保留一个逐项/向量化的 W4A16 参考路径供单元测试与
-定位差异使用（不用于主性能路径）。
+- **单 token GEMV**：AVX-VNNI W4A8 内核，`_mm256_dpbusd_epi32`（无符号 4-bit code × 有符号 INT8 激活）+ FP32 累加；每层 Q/K/V/gate、FFN gate/up/down 与 lm_head；
+- **短批次（T≤16）**：`linear_w4a8_batch_fast`，两输出行共享激活（R2×TB4，4 tokens 一块）、token 块补齐到4倍数、跨组 FP32 `vacc` 累加；默认最多10个 CPU 线程（`LUONNOTAR_BATCH_THREADS` 可覆盖），是 DFlash 目标验证与 drafter Q4_K 矩阵乘的主路径；
+- 单 token 与短批次在 Q/K/V/gate、FFN gate/up 等同输入投影间共享上层输入，但不保存跨调用的量化激活；每次矩阵乘的激活量化成本很小，相对于权重带宽可忽略；
+- 单 token 普通 decode 可在 CPU 与驻留 GPU 层之间混合执行；DFlash 目标验证（T=K+1≤16）走 CPU 短批次，drafter 的 Q4_K 矩阵也走该内核。
 
-### 2.5 KV 缓存与注意力
+### 4.3 GPU 路径
 
-**局部层（39 层）**：每层只保存最近 2048 个位置的 K/V，FP16。按位环形索引，写入位置 `pos % 2048`；
-实际注意位置范围 `max(0, pos-2047)..pos`（包含当前 token）。每 token 每层 2 (K,V) ×2 KV 头×128 维×2 B
-= 1024 B；总 39×2048×1024 B = 81,788,928 B（约 78 MiB）。
+- **驻留策略**：`gpu_policy=layers` 在显存预算内驻留整层张量/lm_head（默认）；`gpu_policy=rows` 是行拆分策略。预算不足时自动减少驻留，不会因分配失败直接退出；
+- **SYCL/Level Zero GEMV**：用于权重驻留或按行分配的普通 decode 线性层；USM/设备缓冲由 `gpu_sycl.cpp` 管理；
+- **XMX int8 批量 prefill**：当 T>16 且 XMX 可用时，`prefill.cpp` 使用自研 int8 `joint_matrix` 8×8×32 内核（A750 支持的组合），按 32-token M 子块复用 B tile，最大 256-token 块；非驻留权重按矩阵暂存后经 PCIe 上传，完成后取回。不能使用时自动回退 CPU 顺序路径；`LUONNOTAR_XMX_PREFILL=0` 可强制关闭；
+- **实验性 BF16/FP16 XMX 目标验证**：`LUONNOTAR_XMX_FP16` 启用 int4→BF16 临时转换和目标批量验证路径；不是默认路径，实测慢于 CPU 批量，仅作对照，详见限制文档。
 
-**全局层（13 层）**：保存完整上下文，每 token、每个 K/V 头对 128 维按 group=32 做非对称 INT4：
+### 4.4 KV cache
 
-```
-span = where(hi > lo, hi - lo, abs(hi))
-scale = fp16(max(span / 15, 2^-24))
-offset = fp16(lo / scale)
-q = rtne(x / scale - offset).clamp(0,15)
-dequant = (q + offset) * scale
-```
+- **局部层（39 层）**：只保留 window=2048 的 FP16 K/V，按环形缓存管理，超出窗口回绕；
+- **全局层（13 层）**：保存全部历史的 group-32 非对称 INT4 K/V；
+- 128K 上下文分配约 `654,311,424` 字节（局部 FP16 环 109,051,904 + 全局 INT4 545,259,520），会话初始化已实测成功；
+- CPU attention 当前逐 query 计算在线 softmax；长上下文 attention 仍需扫描历史，因此长上下文效率是已知限制。`n_swa=2048` 固定在模型配置中。
 
-K 在 QK-norm（全局层无 RoPE）之后量化，V 在 v_proj 之后量化。每个 K 或 V 头：64 B codes（128×4bit）
-+ 4 组×（2 B scale + 2 B offset）= 80 B；每 token 每层 2(K,V)×2 头×80=320 B；
-13×131072×320 B = 545,259,520 B（约 520 MiB）。128K 时 KV 合计约 598 MiB；随上下文线性分配/按需扩展。
+## 5. DFlash-2 投机解码
 
-实现注记（S2）：`core/src/engine.cpp` 已按此布局落地。局部层 `local_kv` 为 FP16 环形数组
-（层×K/V×KV头×ring×head_dim）；全局层 `global_kv` 每个 K/V 头/位置占 80 字节
-（128 维：64 字节 codes + 4 组 fp16(scale,offset)）。ctx=131072 时实测 kv_bytes=654,311,424
-（109,051,904 局部 + 545,259,520 全局）。注意这里的 80 字节条目把 scale/offset 按组交错，
-与早期“先 scales 后 offsets”的草案不同；量化/反量化公式保持一致。
+### 5.1 目标特征与验证
 
-实现注记（S4 初版）：当前 decode 与 XMX prefill 的注意力仍是**单 query 逐个扫描 KV**的 CPU
-在线 softmax（未物化分数矩阵）。设计中的“查询块×KV 块”GPU/分块 prefill 注意力尚未实现，
-因此长上下文 prefill 的 attention 成本仍然偏高；局部层利用环形窗口，全局层在扫描时对压缩
-KV 逐条反量化。
+- 主模型保留目标隐藏特征捕获接口；层输入 residual 特征 taps 固定为 `[1,13,25,37,49]`，对应模型元数据中 `dflash.target_layers=[2,14,26,38,50]` 的 **layer_input**（与 llama.cpp 参考行为一致）；
+- 每个 round 对当前 anchor + K 个 draft token 组成 `T=K+1` 的块，调用 `eval_capture`/`eval_all` 一次完成目标验证与 logits；
+- 验证采用目标模型的原始 logits（W4A8 路径和相同的 target verification 语义），接受长度由贪心/采样验证决定。
 
-### 2.6 采样、模板与服务
+### 5.2 Drafter
 
-- Python 端：自定义 byte-level BPE tokenizer（使用官方 tokenizer.json 中的正则与合并表；
-  词表/合并表从 GGUF 元数据抽取并缓存），严格按官方序列化规则生成消息。
-- 聊天模板通过 Jinja2 渲染 GGUF 内嵌模板；`generation` 标签在渲染前剔除，提供
-  `raise_exception`、`strftime_now`、BOS 等上下文。请求可传 `tools`、`tool_choice` 基础转换、
-  `reasoning_effort`（low/medium/high/xhigh）。生成输出按 `<|start|>assistant to=...<|message|>` 通道
-  增量解析：`self` → reasoning_content，`user`/`commentary` → content，函数 recipient → tool_calls，
-  `<|eom|>` 表示同一 assistant 回合继续，`<|eot|>`/EOS 结束。
-- HTTP：Python `http.server`/`ThreadingHTTPServer` 风格最小服务，单把大锁串行访问推理核心。
-  `/v1/models`、`/v1/chat/completions`（SSE 流式与非流式）、`/health`。
-- 采样：temperature、top-k、top-p（nucleus）、seed、重复/存在惩罚（若实现）、stop 序列、max_tokens。
-  默认参数来自 GGUF：temperature=1.0、top_k=64、top_p=0.95。RNG 用显式、可复现的算法。
-- 前缀缓存：核心持有一个 token 历史与 KV；新 prompt 时求最长公共前缀，设置 `n_past` 并只评估新增
-  tokens。由于局部层环形缓存和因果掩码，顺序覆写比前缀更长的新 token 不会污染未来位置；全局层
-  追加/覆写同样正确。会话保存/恢复保存 token 历史与 KV 快照（大文件，置于 cache 目录，不入库）。
-  实现：C ABI `lnr_session_save/load` 写入头、token 列表、局部层已用环槽和每个全局层头的
-  `n_past` 前缀（紧凑文件；ctx=131072 且短会话时远小于完整 KV），要求同 ctx/模型；
-  CLI `chat --session <prefix>` 自动管理 `<prefix>.messages.json` 与 `<prefix>.lnrs`。
+- DFlash-2 是 5 层 draft 模块（具体结构由 drafter GGUF 决定：Q4_K 矩阵和 BF16/F32 辅助张量）；逐块 proposal 使用 draft context K/V 与当前 anchor/历史；
+- `FastDFlashDraft` 是生产 drafter：
+  - Q4_K 线性矩阵调用 C++ `linear_batch`（CPU AVX-VNNI 批量 W4A8 内核）；
+  - 其余 BF16/attention/conv/selector 在 NumPy 中实现；
+  - `preload()` 在服务启动时预热所有非 Q4 权重，避免首次请求冷加载；
+  - `threadpoolctl` 将 draft 小矩阵的 OpenBLAS 限制为4线程，避免与 CPU 批量 OpenMP 线程争用；
+- `DFlashService` 负责维护 draft context、提取目标特征、生成草稿与构造验证块；`_raw_unary` 直接用目标 `output.weight` 的 CPU 批量线性得到 raw dot logits（不加 scale/softcap，供内部 selector 使用）；
+- selector 用 `argpartition` 取 top-k 并做精确边界并列处理（同分时保持 token id 升序），兼顾速度与确定性；
+- 默认行为：
+  - 存在 drafter GGUF（同目录 `dflash-*.gguf` 或 `--dflash-path`/`LUONNOTAR_DFLASH`）时自动启用并常驻预热；
+  - 基线草稿数 `--draft-tokens 7`；
+  - 自适应 K：某轮全部接受时 K += 2（上限15），接受数低于 K/2 时回落到基线；普通 decode 不受影响；
+  - `--no-dflash` 关闭，回退普通 decode。
 
-## 3. 显存/内存布局与“合作式 GEMV”
+DFlash 参考实现 `dflash_ref.py` 保留用于数值对照/测试；`dflash_runtime.py` 的生产类继承并覆盖线性层与 preload。K=2 贪心 smoke 与普通生成一致；最终默认配置的 8-token smoke 已逐 token 对齐（见 [BENCHMARKS.md](BENCHMARKS.md)）。
 
-### 3.1 权重放置
+### 5.3 正确性与无损口径
 
-主机内存保存完整 LNF1 权重（约 14 GiB）供 CPU 和 PCIe 流式读取。显存中的权重预算由启动时可用显存
-动态决定（保留安全余量并允许 `--gpu-budget` 覆盖）。显存优先级：
+- drafter 仅生成候选；目标模型对候选块做正常验证，因此目标输出由 target 路径决定；
+- 无损性以**同一 target 验证路径**为准，跨后端（CPU/SYCL/XMX）不是逐位相同；
+- 投机解码的接受率与 prompt 强相关；默认自适应 K 不改变目标数学定义，只改变每轮候选数量。
 
-1. KV 缓存（128K 约 0.6 GiB）；
-2. 每 token 必读且带宽占比高的 lm_head（Q4 约 0.66 GiB，202048×6656）；
-3. 其余可驻留权重行/块，尽量填满预算（按“每字节收益”均等的原则分配）。
+## 6. 静态视觉
 
-未驻留权重仍保留在主机内存；GPU 可通过 pinned/USM 主机缓冲按 tile 异步搬到小型双缓冲暂存区，
-或直接读取主机映射内存（以实测 PCIe 带宽较高者为准）。
+- mmproj 视觉塔参考实现位于 `muse_vision_ref.py`：约50层视觉 transformer、2D 位置插值、dim-major 空间合并、projector 与最终无权重 RMSNorm；
+- 图像在 prompt 中展开为 `[200080] + N×[200092] + [200081]`（`N` 由 `--image-max-tokens` 限制，默认4096）；CLI `run --image` 与 OpenAI `image_url` data URL 共用 `runtime.prepare_chat_input`；
+- 视觉 embedding 通过 `eval_mixed` 注入到对应 token 位置；其余层/注意力/FFN 为共享主模型路径；
+- 视觉投影器首次有图请求时才懒加载；纯文本请求不需要 Pillow/SciPy；视觉参考为 CPU NumPy 路径（非 GPU 优化）；
+- 图像混合 embedding 请求**不启用 DFlash**，走普通 decode；这是保证视觉注入语义简单可靠的当前实现限制。
 
-### 3.2 Decode（首要优化）
+## 7. 前端、服务与接口
 
-每个 token 顺序经过 52 层，层内依赖使跨 token 流水不可行；但同一层的大 GEMV 行之间互相独立。
-“合作式 GEMV”把每个大矩阵的输出行分为三类并并发执行：
+- **tokenizer/chat**：自定义 byte-level BPE 与特殊 token，读取 GGUF 内嵌 `tokenizer.chat_template`，用 Jinja2 渲染；解析 reasoning/正文/commentary/工具通道，输出 OpenAI 风格 `reasoning_content`、`tool_calls`；
+- **采样**：temperature、top-k、top-p、seed、stop、max_tokens；DFlash 支持贪心与正温度 coupled 验证；
+- **CLI**：`doctor`、`prepare`、`tokens`、`run`、`chat`、`bench`、`serve`，详见 [USAGE.md](USAGE.md)；
+- **HTTP**：Python `ThreadingHTTPServer` + 进程内锁，单请求串行；实现最小 OpenAI Chat Completions 协议、SSE、usage/timings 和基础错误；不实现并发批处理/完整协议；
+- **C ABI**：`core/include/luonnotar.h` 暴露引擎/会话、evaluate、capture/all、mixed embedding、save/load、统计和线性批量接口；Python `core.py` 用 ctypes 加载 DLL 并管理生命周期。
 
-- R：GPU 显存驻留行 → 本地显存带宽；
-- S：GPU 从主机流式读取的行 → PCIe；
-- C：CPU 计算的行 → DDR4 + AVX-VNNI/AVX2。
+## 8. 数值与测试策略
 
-三类输出写回同一个 FP32 输出缓冲，层内完成一次轻量同步后进入下一算子。CPU 与 GPU 的分配比例由
-带宽模型和实测自适应校准；目标是让 GPU 本地显存、PCIe 与 CPU 内存三条通路的时间接近相等。
-若显存紧张，S/C 比例增加、R 减少，功能不失效。
-
-注意力（包括 KV 扫描）、Norm、RoPE、门控、SwiGLU 等由 GPU 执行，CPU 只在大矩阵上参与合作；
-小向量运算跨 PCIe 同步得不偿失。层间中间激活很小（hidden 6656×4B≈26 KiB；FFN 中间 19968×4B≈78 KiB），
-可经 pinned 共享缓冲在 CPU/GPU 间交接。所有 GPU 提交、拷贝和同步用显式事件/屏障控制，禁止轮询睡眠。
-
-预计主导项（仅为预算，不是承诺）：在约 6 GB 驻留权重、PCIe 有效 20–25 GB/s、CPU 有效 25–35 GB/s 时，
-合作式 GEMV 的总有效权重带宽可望高于单一通路；最终以实测为准并公开调优数据。
-
-### 3.3 Prefill（次要但必须可用）
-
-对 prefill 批量 token 使用 GPU XMX int8 矩阵乘（W4A8）：
-
-- 主机上的矩阵权重按投影/分块通过 PCIe 搬到可复用显存暂存区（显存驻留部分直接使用）；
-  H2D 与当前投影/层的计算双缓冲重叠；
-- 查询块（如 256/512 tokens）依次经过嵌入、52 层与最终 Norm/lm_head（只算需要的位置或整块 logits
-  视采样需要；预填充阶段只保留最后位置 logits）；
-- 分块在线 softmax 注意力；局部层走 2048 窗口，全局层对历史全局 KV 做分块反量化；
-- 全局层新 K/V 按 2.5 节写入压缩 KV；局部层写入 FP16 环形缓存。
-
-不要求 prefill 与 decode 共用同一内核：decode 用合作式 GEMV（内存受限，利用多条带宽），
-prefill 用 XMX GEMM（算力受限，流式权重复用整个查询块）。可根据 TTFT/吞吐调 chunk 大小。
-
-实现注记（S4 初版，`core/src/prefill.cpp` + `gpu_xmx_gemm`）：
-
-- 输入 token 以 256 为最大块处理；每块经 embedding、52 层、最终 norm 与 `output.weight`
-  （只算最后位置 logits）。8 个线性投影使用 int8 XMX `joint_matrix` 8×8×32（A row_major，
-  B col_major；每个 job 复用 4 个 M 子块 = 32 tokens 的 B tile），先按 32-token 子块计算
-  int32 dot，再逐 group-256 做 scale/bias 累加，最后乘激活 scale。在该 A750/oneAPI 2026.2
-  上显式 `reqd_sub_group_size(32)` 会触发 IGC ICE；内核实际观察到 subgroup size=8，工作组
-  按运行时 subgroup size 映射 job。B 用 row_major 也会被 Xe-HPG 拒绝。
-- 已整层驻留的权重直接用显存副本；其余矩阵用约 70 MiB 显存暂存区经 PCIe 复制（每个矩阵
-  GEMM 后同步取回输出）。最大批量默认 256 tokens（`xmx_tmax`），并额外占用约 100 MiB
-  显存缓冲；显存不足时 XMX 自动关闭。
-- 当前只有线性投影在 GPU XMX；激活量化在 CPU 逐 token 完成并按批上传，QK-norm/RoPE/KV
-  写入/attention/门控/SwiGLU 仍在 CPU。GPU 与 host 的同步、双缓冲预取、GPU attention 与
-  分块优化仍待完成。
-- 若 XMX 路径返回失败，`Session::eval` 会恢复逻辑状态并回退到原有顺序路径；
-  `LUONNOTAR_XMX_PREFILL=0` 可显式禁用。实测：157-token 聊天 prompt prefill 约 9.80s
-  （16.02 tok/s，8 线程；旧顺序路径约 55s），186-token raw prompt 约 14.1s（13.2 tok/s）；
-  6-token 短 prompt 的 XMX 路径反而更慢。
-
-### 3.4 内核工具链路线
-
-首选：oneAPI DPC++ `icpx -fsycl`（Level Zero 后端）+ `sycl::ext::intel`/`ext::oneapi` 矩阵扩展
-（XMX DPAS）和子组/ESIMD 风格内核；设备编译缓存持久化以避免每次启动重新 JIT。
-需要时可用 `ocloc` 生成离线设备模块验证/替代 JIT。若 Level Zero 直接路径能稳定消除 SYCL 运行时开销，
-可把热内核切换到直接 `zeModuleCreate` + `zeCommandListAppendLaunchKernel` 启动；二者共享同一内核源码
-数学定义与测试。
-
-不依赖 Vulkan 后端作为主路径（本地 Vulkan 未启用 matrix cores）；Vulkan SDK 仅作对照/调试工具。
-
-## 4. 前端与应用接口
-
-计划命令（实现后以 `luonnotar --help` 为准）：
-
-```
-luonnotar doctor
-luonnotar prepare --gguf <path> --cache-dir <dir>
-luonnotar run --model <gguf-or-cache> --prompt "..."
-luonnotar chat --model <...>
-luonnotar serve --model <...> --host 127.0.0.1 --port 8080
-luonnotar bench --model <...> --context 128 2048 32768 131072
-```
-
-核心 C ABI（草案，`include/luonnotar.h`）：
-
-- `lnr_version`, `lnr_error_string`
-- `lnr_engine_create(gguf_or_cache, options, &engine, &error)`
-- `lnr_engine_destroy`, `lnr_engine_info`
-- `lnr_session_create(engine, context_size, &session)`
-- `lnr_session_sync_prefix(session, tokens, n_tokens, &reused)`、
-  `lnr_session_eval(session, tokens, n_tokens)`、`lnr_session_sample(session, params, &token, logits_opt)`、
-  `lnr_session_rewind(session, n_keep)`、`lnr_session_save/load`
-- 性能统计 `lnr_session_stats`。
-
-Python 前端用 `ctypes` 加载 `luonnotar_core.dll`；核心不依赖 Python。
-
-## 5. 正确性策略
-
-- **格式**：Q4_K 解码器对照官方 INT4 packed 张量抽查多行（q/k/v/o/ffn/embed/lm_head），验证 codes/scale 一致；
-  预打包器全量断言 group-256 等价条件，失败则拒绝或走无损回退布局。
-- **算子**：每个内核与自写标量 FP32 参考实现比较，固定随机种子与小尺寸覆盖边界（head 边界、
-  局部窗口环形回绕、GQA 头映射、NoPE/RoPE 层、softcap、quant clamp）。
-- **分词器**：对照官方 tokenizer.json + Hugging Face `tokenizers` 库的编码/解码结果（仅测试时使用），
-  覆盖中英文、代码、emoji、特殊 token、camelCase 与组合字符。
-- **模板**：官方模板的文本、工具、reasoning、tool 返回等消息组合快照测试。
-- **端到端**：真实 GGUF 加载后输出连贯文本、模板结构正确；多轮复用前缀前后输出一致；
-  128K 边界不越界、不崩溃。CPU 参考路径与优化后的 GPU/合作路径在相同 prompt 下贪心结果/概率对比。
-- **资源**：校验显存预算、无泄漏；连续生成与多轮请求后进程稳定。
-
-## 6. 分阶段实施
-
-1. **S0 文档/脚手架**：需求、环境、架构、.gitignore、仓库结构。
-2. **S1 模型基础**：GGUF 只读解析器、Q4_K→LNF1 无损预打包、Python tokenizer/聊天模板与单元测试、
-   CPU 标量/多线程参考前向。
-3. **S2 GPU 可用推理**：oneAPI SYCL 内核（W4A8 GEMV/小批量 GEMM、RMSNorm、RoPE、attention、门控/FFN、
-   logits 后处理）；混合 KV；最初采用整层 offload 的稳定路径。
-4. **S3 产品接口**：CLI、OpenAI 兼容服务、流式输出、采样控制、前缀缓存与会话保存、doctor/bench。
-5. **S4 性能主路线**：合作式 GEMV（显存/PCIe/CPU 并发）、XMX prefill、分块 attention、内核融合、
-   显存预算自适应与持久化 JIT 缓存；记录每阶段基准。
-6. **S5 验证交付**：128K、长时稳定性、结果一致性测试、README/架构/基准报告；清理大文件并提交推送。
-
-## 7. 风险与应对
-
-| 风险 | 应对 |
-| --- | --- |
-| 8 GB 显存被桌面占用、可用量波动 | 启动时动态预算；`--gpu-budget` 覆盖；权重行可按需从主机流式读；绝不假设 7.3 GiB 恒可用。 |
-| 32 GB 内存偏紧（模型 14 GiB + 桌面/工具） | 权重 mmap/LNF1 顺序读、避免多份拷贝；大缓冲复用；分块 attention；可选减少预取池。 |
-| PCIe 实际有效带宽低于 25 GB/s | 微基准实测；以双缓冲 DMA 代替零拷贝；动态调整 R/S/C 比例；回退整层 offload。 |
-| 动态 INT8 激活造成质量偏差 | 按官方 QAT 方案逐 token 计算 scale（fp16）、FP32 累加、验证困惑度/输出对比；保留 W4A16 参考用于定位。 |
-| XMX API/形状在 Arc A750 上受限 | 先用标量/向量/DP4A 路径打通；逐个验证 joint_matrix/ESIMD 形状与吞吐；保持可回退。 |
-| 首次内核 JIT 时间长（类似本机此前的 IGC 编译问题） | 减少内核变体与模板膨胀；预热/持久缓存；必要时 `ocloc` 离线产物；记录冷热启动时间。 |
-| 128K prefill/attention 过慢 | 查询分块 + 在线 softmax；局部窗口限制；全局 KV 压缩；XMX GEMM；测量后定位。 |
-| 聊天/工具输出解析错误 | 基于官方模板的端到端样例、流式状态机单元测试；保留 `--raw` 原始输出便于诊断。 |
-| 从零实现周期长 | 每阶段保持可运行回退路径：CPU 参考 → 整层 GPU 混合 → 合作式/XMX 优化；先正确后极限性能。 |
-
-## 8. 不纳入本设计
-
-- 任何现有推理代码的复用（实现层面）；采用他人代码需用户明确修改需求。
-- 视觉/DFlash、多请求并发、多 GPU、其他 GPU/平台可移植性。
-- 1M 上下文常驻、训练/微调。
+- Q4_K 预打包逐块验证 418 个主模型张量；与官方 INT4 打包张量第0行 codes 交叉检查；
+- W4A8 XMX 对 CPU 参考在多种线性层形状/随机量化激活上的最大绝对误差约 `4.3e-6`（logits 软上限前内部量级）；
+- CPU 与 GPU 的最终 logits 平均绝对差约 0.37–0.42（softcap 后范围约 ±20），已测样例 top-1 一致；不声明逐位等价；
+- `tests/` 覆盖 tokenizer/chat 模板、采样、生成/流式解析、GGUF 元数据；`experiments/` 有 DFlash/视觉参考与对照测试；
+- 运行测试和数值记录见 [BENCHMARKS.md](BENCHMARKS.md)；性能/范围限制见 [LIMITATIONS.md](LIMITATIONS.md)。

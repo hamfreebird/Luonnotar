@@ -1,18 +1,39 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "luonnotar"
 version = "0.1.0a0"
-description = "From-scratch Windows-native inference engine specialized for Muse Glimmer 1.5 30B INT4 on Intel Arc A750"
+description = "Windows-native inference runtime for Muse Glimmer 1.5 30B INT4 on Intel Arc A750"
 readme = "README.md"
 requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [
+    { name = "hamfreebird" },
+]
+keywords = ["inference", "intel-arc", "sycl", "muse-glimmer", "quantization"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "jinja2>=3.1",
     "numpy>=1.26",
     "regex>=2024.0",
+    "threadpoolctl>=3.1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/hamfreebird/Luonnotar"
+Repository = "https://github.com/hamfreebird/Luonnotar"
+Issues = "https://github.com/hamfreebird/Luonnotar/issues"
 
 [project.optional-dependencies]
 dev = [
