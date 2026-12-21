@@ -37,4 +37,16 @@ void gpu_xmx_gemm(GpuBackend* gpu, const QuantTensor& w, uint32_t tpad, uint32_t
 void gpu_xmx_fp16_gemm(GpuBackend* gpu, const QuantTensor& w, const float* x_host,
                        uint32_t treal, float* y_host);
 
+// Long-context attention on the GPU. Supports the model's head_dim=128,
+// GQA and both KV formats. T queries start at absolute positions base_pos+t.
+// local_layer points at this layer's local FP16 ring (K all kv heads, then V);
+// global_layer points at this global group's INT4(g32) KV slab (K then V,
+// per-head stride ctx*80). The result is [T][n_head][128] FP32.
+bool gpu_attention_available(const GpuBackend* gpu);
+bool gpu_attention(GpuBackend* gpu, bool is_local, uint32_t Treal, uint32_t base_pos,
+                   uint32_t n_head, uint32_t n_kv, uint32_t gqa, uint32_t ring,
+                   uint32_t n_swa, uint32_t ctx,
+                   const float* q_host, const uint16_t* local_layer,
+                   const uint8_t* global_layer, float* attn_host);
+
 }  // namespace lnr

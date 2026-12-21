@@ -106,7 +106,8 @@ inline void p_dequantize_kv_int4(const uint8_t* entry, float* dst, uint32_t head
 bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& err,
                                std::vector<float>* features, bool want_all_logits,
                                std::vector<float>* all_logits,
-                               const float* mixed_embeddings, const uint8_t* mixed_mask) {
+                               const float* mixed_embeddings, const uint8_t* mixed_mask,
+                               uint32_t feature_tail_count) {
     const bool prof = std::getenv("LUONNOTAR_PROFILE") != nullptr;
     const auto prof_start = std::chrono::steady_clock::now();
     double prof_qu = 0.0, prof_gemm = 0.0, prof_attn = 0.0;
@@ -118,6 +119,9 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
     if (!e.gpu || !gpu_xmx_available(e.gpu)) { err = "XMX prefill backend unavailable"; return false; }
     if (want_all_logits && !all_logits) { err = "all_logits output buffer is missing"; return false; }
     const uint32_t Tmax = gpu_xmx_max_tokens(e.gpu);
+    const uint32_t feature_count = feature_tail_count == 0
+        ? (uint32_t)input.size() : std::min<uint32_t>(feature_tail_count, (uint32_t)input.size());
+    const uint32_t feature_skip = (uint32_t)input.size() - feature_count;
     if (Tmax < 8) { err = "invalid XMX prefill batch capacity"; return false; }
     if ((uint64_t)n_past + input.size() > ctx) { err = "context is full"; return false; }
     for (uint32_t tok : input) if (tok >= h.n_vocab) { err = "token id out of vocabulary"; return false; }
@@ -244,6 +248,10 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                 gemm_prof(wg, hnorm.data(), hgate.data());
 
                 const auto attn_start = std::chrono::steady_clock::now();
+                // First apply Q/K norm, RoPE and append every token's KV for
+                // the chunk. ring has n_swa+256 slots, so this batched write
+                // cannot evict a key still visible to an earlier query in the
+                // same chunk.
                 for (uint32_t t = 0; t < Treal; ++t) {
                     const uint32_t pos = base + t;
                     for (uint32_t i = 0; i < head_dim / 2; ++i) {
@@ -277,8 +285,31 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                             p_quantize_kv_int4(hv.data() + (size_t)t * kv_dim + kvh * head_dim, ve, head_dim);
                         }
                     }
+                }
+                bool gpu_attn_ok = false;
+                const char* gpu_attn_env = std::getenv("LUONNOTAR_GPU_ATTENTION");
+                if ((!gpu_attn_env || std::atoi(gpu_attn_env) != 0) && head_dim == 128 &&
+                    e.gpu && gpu_attention_available(e.gpu)) {
+                    if (is_local) {
+                        const uint16_t* layer_local = local_kv.data() +
+                            (size_t)il * 2 * n_kv * ring * head_dim;
+                        gpu_attn_ok = gpu_attention(e.gpu, true, Treal, base, n_head, n_kv, gqa,
+                                                    ring, h.n_swa, ctx, hq.data(), layer_local,
+                                                    nullptr, hattn.data());
+                    } else {
+                        const uint8_t* layer_global = global_kv.data() +
+                            (size_t)(il / 4) * 2 * n_kv * ctx * 80;
+                        gpu_attn_ok = gpu_attention(e.gpu, false, Treal, base, n_head, n_kv, gqa,
+                                                    ring, h.n_swa, ctx, hq.data(), nullptr,
+                                                    layer_global, hattn.data());
+                    }
+                }
+                if (!gpu_attn_ok) {
+                for (uint32_t t = 0; t < Treal; ++t) {
+                    const uint32_t pos = base + t;
                     const uint32_t start = is_local
                         ? ((pos + 1 > h.n_swa) ? pos + 1 - h.n_swa : 0u) : 0u;
+                    const float* qrow_t = hq.data() + (size_t)t * nd;
                     float* attn_t = hattn.data() + (size_t)t * nd;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads((int)e.threads)
@@ -340,6 +371,7 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                         for (uint32_t d = 0; d < head_dim; ++d) arow[d] *= inv_l;
                     }
                 }
+                }
                 if (prof) prof_attn += secs_since(attn_start);
                 for (size_t i = 0; i < (size_t)Treal * nd; ++i) hattn[i] *= p_sigmoid(hgate[i]);
                 if (!use_cpu_batch && !use_fp16_xmx) quantize_upload(hattn, Treal, Tpad, nd);
@@ -364,7 +396,9 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                     for (uint32_t c = 0; c < kCaptureLayerCount; ++c) {
                         if (il != kCaptureLayers[c]) continue;
                         for (uint32_t t = 0; t < Treal; ++t) {
-                            std::memcpy(features->data() + ((size_t)(offset + t) * kCaptureLayerCount + c) * n_embd,
+                            const uint32_t feature_pos = offset + t;
+                            if (feature_pos < feature_skip) continue;
+                            std::memcpy(features->data() + ((size_t)(feature_pos - feature_skip) * kCaptureLayerCount + c) * n_embd,
                                         hid.data() + (size_t)t * n_embd, (size_t)n_embd * sizeof(float));
                         }
                     }

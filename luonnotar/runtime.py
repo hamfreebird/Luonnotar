@@ -74,6 +74,11 @@ class LuonnotarRuntime:
                 if self.options.dflash_path:
                     raise
                 self._dflash_enabled = False
+        # DFlash sliding-window target-feature cache. Only the last window is
+        # needed to rebuild the drafter context after a KV prefix rewind.
+        self._spec_features = np.zeros((0, 5 * int(self.engine_info.get("n_embd", 0) or 0)), dtype=np.float32)
+        self._spec_feat_start = 0
+        self._spec_feat_end = 0
 
     def close(self) -> None:
         if getattr(self, "_vision", None) is not None:
@@ -203,6 +208,99 @@ class LuonnotarRuntime:
         elapsed = time.perf_counter() - t0
         return keep, elapsed
 
+    def _spec_window(self) -> int:
+        if self._dflash is None:
+            return 0
+        return max(1, int(getattr(self._dflash, "sliding_window", 0) or 512))
+
+    def _spec_remember(self, features: np.ndarray, start_pos: int) -> None:
+        """Maintain target feature rows for DFlash's last sliding window."""
+        f = np.asarray(features, dtype=np.float32)
+        flat = f.reshape(f.shape[0], -1)
+        if flat.shape[0] == 0:
+            return
+        w = self._spec_window()
+        cur = self._spec_features
+        start = int(start_pos)
+        if cur.shape[0] == 0 or start < self._spec_feat_start or start > self._spec_feat_end:
+            cur = flat
+            self._spec_feat_start = start
+        elif start < self._spec_feat_end:
+            cur = cur[: start - self._spec_feat_start]
+            cur = np.concatenate((cur, flat), axis=0) if cur.shape[0] else flat
+        elif start == self._spec_feat_end:
+            cur = np.concatenate((cur, flat), axis=0)
+        else:
+            # A gap means the cache is stale; retain only the new tail.
+            cur = flat
+            self._spec_feat_start = start
+        drop = max(0, cur.shape[0] - w)
+        if drop:
+            cur = cur[drop:]
+            self._spec_feat_start += drop
+        self._spec_features = np.ascontiguousarray(cur, dtype=np.float32)
+        self._spec_feat_end = start + flat.shape[0]
+
+    def _spec_rebuild_to(self, pos: int) -> bool:
+        """Rewind the DFlash context to ``pos`` using the cached target-feature window."""
+        pos = int(pos)
+        service = self._dflash
+        if service is None:
+            return False
+        if pos == 0:
+            service.reset()
+            self._spec_features = self._spec_features[:0]
+            self._spec_feat_start = 0
+            self._spec_feat_end = 0
+            return True
+        if pos < self._spec_feat_start or pos > self._spec_feat_end:
+            return False
+        take = min(pos, self._spec_window())
+        base = pos - take
+        if base < self._spec_feat_start:
+            return False
+        rows = self._spec_features[base - self._spec_feat_start: pos - self._spec_feat_start]
+        if rows.shape[0] != take:
+            return False
+        service.reset()
+        try:
+            service.update_context(rows, base_pos=base)
+        except Exception:
+            return False
+        self._spec_features = np.ascontiguousarray(rows, dtype=np.float32)
+        self._spec_feat_start = base
+        self._spec_feat_end = pos
+        return True
+
+    def _spec_eval_suffix(self, suffix: list[int], base_pos: int) -> np.ndarray:
+        """Evaluate a suffix and append only the tail features DFlash needs."""
+        w = self._spec_window()
+        tail = max(1, min(len(suffix), w))
+        t0 = time.perf_counter()
+        feats = self.session.eval_capture_tail(suffix, tail)
+        elapsed = time.perf_counter() - t0
+        flat = feats.reshape(feats.shape[0], -1)
+        tail_start = base_pos + len(suffix) - tail
+        service = self._dflash
+        if service is not None:
+            if len(suffix) > w or service.frontier != base_pos:
+                service.reset()
+                service.update_context(flat, base_pos=tail_start)
+            else:
+                service.update_context(flat, base_pos=base_pos)
+            self._spec_remember(flat, tail_start)
+        return elapsed
+
+    def _spec_canonicalize_anchor(self, anchor: int) -> None:
+        """Store the final emitted token's KV and target feature for prefix reuse."""
+        pos = int(self.session.n_past)
+        feats = self.session.eval_capture_tail([int(anchor)], 1)
+        flat = feats.reshape(1, -1)
+        service = self._dflash
+        if service is not None and service.frontier == pos:
+            service.update_context(flat)
+            self._spec_remember(flat, pos)
+
     def generate(
         self,
         prompt_ids: list[int],
@@ -230,7 +328,7 @@ class LuonnotarRuntime:
                 f"prompt needs {len(prompt_ids)} tokens and context is {self.context_size}"
             )
         max_new = min(params.max_tokens, self.context_size - len(prompt_ids))
-        if self._dflash_enabled and mixed_embeddings is None and max_new > 0:
+        if self._dflash_enabled and mixed_embeddings is None:
             yield from self._generate_spec(
                 prompt_ids, params, stop=stop, tool_mode=tool_mode, raw=raw
             )
@@ -378,13 +476,32 @@ class LuonnotarRuntime:
         max_new = min(params.max_tokens, self.context_size - len(prompt_ids))
         started = time.perf_counter()
         service = self._get_dflash()
-        self.session.reset()
-        service.reset()
-        t_prefill = time.perf_counter()
-        feats = self.session.eval_capture(prompt_ids)
-        service.update_context(feats)
-        prefill_seconds = time.perf_counter() - t_prefill
-        reused = 0
+        cached = list(self.session.tokens())
+        common = 0
+        limit = min(len(cached), len(prompt_ids))
+        while common < limit and cached[common] == prompt_ids[common]:
+            common += 1
+        # Like ordinary generation, re-evaluate at least the last prompt token
+        # so session.last_logits() corresponds to the new prompt end.
+        if common == len(prompt_ids) and common > 0:
+            common -= 1
+        reuse_ok = (
+            common > 0
+            and service.frontier == self._spec_feat_end
+            and self._spec_rebuild_to(common)
+        )
+        if not reuse_ok:
+            common = 0
+            self.session.reset()
+            service.reset()
+            self._spec_features = self._spec_features[:0]
+            self._spec_feat_start = 0
+            self._spec_feat_end = 0
+        elif common < len(cached):
+            self.session.rewind(common)
+        reused = common
+        suffix = prompt_ids[common:]
+        prefill_seconds = self._spec_eval_suffix(suffix, common)
         rng = random.Random(int(params.seed) if params.seed is not None else 0)
         parser = RawStreamParser(self.tokenizer) if raw else ChatStreamParser(self.tokenizer)
         stop_list = [s for s in (stop or []) if s]
@@ -450,7 +567,7 @@ class LuonnotarRuntime:
                 # Canonicalize the emitted last token as a target input, just as
                 # the ordinary generation loop does before stopping.
                 t_eval = time.perf_counter()
-                self.session.eval([anchor])
+                self._spec_canonicalize_anchor(anchor)
                 decode_elapsed += time.perf_counter() - t_eval
             else:
                 base_k = max(1, min(15, int(self.options.dflash_draft_tokens)))
@@ -520,6 +637,7 @@ class LuonnotarRuntime:
                         # Committed inputs are anchor + the first published-1 outputs;
                         # the last published output becomes the next pending anchor.
                         service.update_context(feats_block[:published])
+                        self._spec_remember(np.asarray(feats_block[:published]), old_n)
                         anchor = int(outputs[published - 1])
                     decode_elapsed += time.perf_counter() - t_round
                     if not round_stop:
@@ -538,7 +656,7 @@ class LuonnotarRuntime:
                     if round_stop:
                         if published > 0:
                             t_eval = time.perf_counter()
-                            self.session.eval([anchor])
+                            self._spec_canonicalize_anchor(anchor)
                             decode_elapsed += time.perf_counter() - t_eval
                         break
                     if published == 0:

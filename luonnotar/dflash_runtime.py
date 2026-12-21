@@ -55,14 +55,26 @@ class DFlashService:
     def reset(self) -> None:
         self.draft.reset()
 
+    @property
+    def frontier(self) -> int:
+        return int(self.draft.frontier)
+
+    @property
+    def sliding_window(self) -> int:
+        return int(getattr(self.draft, "sliding_window", 0) or 0)
+
     def close(self) -> None:
         close = getattr(self.draft, "close", None)
         if close is not None:
             close()
 
-    def update_context(self, features: np.ndarray) -> None:
+    def update_context(self, features: np.ndarray, base_pos: int | None = None) -> None:
         f = np.asarray(features, dtype=np.float32)
-        self.draft.update_context(f.reshape(f.shape[0], -1))
+        flat = f.reshape(f.shape[0], -1)
+        if base_pos is None:
+            self.draft.update_context(flat)
+        else:
+            self.draft.update_context(flat, base_pos=int(base_pos))
 
     def _embedding(self, tokens):
         rows = []

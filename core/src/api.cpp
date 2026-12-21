@@ -210,6 +210,30 @@ extern "C" LNR_API int lnr_session_eval_capture(void* session, const uint32_t* t
     }
 }
 
+extern "C" LNR_API int lnr_session_eval_capture_tail(void* session, const uint32_t* tokens,
+                                                     uint32_t count, uint32_t tail_count,
+                                                     float* features, char* err, size_t err_cap) {
+    if (!session || !tokens || !count || !features) {
+        lnr::store_error(err, err_cap, "session, tokens, count and features are required");
+        return LNR_ERR_INVALID_ARGUMENT;
+    }
+    try {
+        auto* s = as_ptr<lnr::Session>(session);
+        std::vector<float> feats;
+        std::string e;
+        if (!s->eval_capture(std::vector<uint32_t>(tokens, tokens + count), false, feats, nullptr, e,
+                             tail_count)) {
+            lnr::store_error(err, err_cap, e);
+            return e.find("context is full") != std::string::npos ? LNR_ERR_CONTEXT_FULL : LNR_ERR_INTERNAL;
+        }
+        std::memcpy(features, feats.data(), feats.size() * sizeof(float));
+        return LNR_OK;
+    } catch (const std::exception& ex) {
+        lnr::store_error(err, err_cap, ex.what());
+        return LNR_ERR_INTERNAL;
+    }
+}
+
 extern "C" LNR_API int lnr_session_eval_all(void* session, const uint32_t* tokens,
                                            uint32_t count, float* logits, float* features,
                                            char* err, size_t err_cap) {

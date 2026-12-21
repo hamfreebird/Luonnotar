@@ -380,7 +380,11 @@ bool Session::init(Engine* e, uint32_t ctx_size, std::string& err) {
         err = "hybrid KV requires head_dim divisible by 32 and <= 256";
         return false;
     }
-    ring = std::min<uint32_t>(ctx, h.n_swa);
+    // The logical sliding window remains n_swa. Keep an extra prefill chunk
+    // worth of slots so a batched chunk can store all its K/V before the
+    // GPU attention launch without overwriting a key still visible to an
+    // earlier query in the same chunk.
+    ring = std::min<uint32_t>(ctx, h.n_swa + 256u);
     if (ring == 0) { err = "sliding window size must be non-zero"; return false; }
     n_global_layers = 0;
     for (uint32_t il = 0; il < h.n_layer; ++il) if ((il % 4u) == 3u) ++n_global_layers;
@@ -931,6 +935,25 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err,
                 }
             }
 
+            bool gpu_attn_ok = false;
+            const char* gpu_attn_env = std::getenv("LUONNOTAR_GPU_ATTENTION");
+            if ((!gpu_attn_env || std::atoi(gpu_attn_env) != 0) && e.gpu &&
+                gpu_attention_available(e.gpu) && head_dim == 128) {
+                if (is_local) {
+                    const uint16_t* layer_local = local_kv.data() +
+                        (size_t)il * 2 * n_kv * ring * head_dim;
+                    gpu_attn_ok = gpu_attention(e.gpu, true, 1, pos, n_head, n_kv, gqa,
+                                                ring, h.n_swa, ctx, q.data(), layer_local,
+                                                nullptr, attn.data());
+                } else {
+                    const uint8_t* layer_global = global_kv.data() +
+                        (size_t)(il / 4) * 2 * n_kv * ctx * 80;
+                    gpu_attn_ok = gpu_attention(e.gpu, false, 1, pos, n_head, n_kv, gqa,
+                                                ring, h.n_swa, ctx, q.data(), nullptr,
+                                                layer_global, attn.data());
+                }
+            }
+            if (!gpu_attn_ok) {
             const uint32_t start = is_local ? window_start : 0u;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads((int)e.threads)
@@ -995,6 +1018,7 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err,
                 }
                 const float inv_l = 1.0f / l;
                 for (uint32_t d = 0; d < head_dim; ++d) arow[d] *= inv_l;
+            }
             }
             for (uint32_t i = 0; i < nd; ++i) attn[i] *= sigmoid(gate[i]);
             linear_w4a8(wo, attn.data(), tmp.data());
@@ -1160,7 +1184,7 @@ bool Session::eval_mixed(const std::vector<uint32_t>& input, const float* embedd
 
 bool Session::eval_capture(const std::vector<uint32_t>& input, bool all_logits,
                            std::vector<float>& features, std::vector<float>* logits_all,
-                           std::string& err) {
+                           std::string& err, uint32_t feature_tail_count) {
     if (!engine) { err = "session has no engine"; return false; }
     if (input.empty()) { err = "eval called with zero tokens"; return false; }
     if (all_logits && !logits_all) { err = "logits_all buffer is required"; return false; }
@@ -1171,7 +1195,10 @@ bool Session::eval_capture(const std::vector<uint32_t>& input, bool all_logits,
         return false;
     }
     const auto t0 = std::chrono::steady_clock::now();
-    features.assign((size_t)input.size() * kCaptureLayerCount * h.n_embd, 0.0f);
+    const uint32_t feature_count = feature_tail_count == 0
+        ? (uint32_t)input.size() : std::min<uint32_t>(feature_tail_count, (uint32_t)input.size());
+    const uint32_t feature_skip = (uint32_t)input.size() - feature_count;
+    features.assign((size_t)feature_count * kCaptureLayerCount * h.n_embd, 0.0f);
     if (all_logits) logits_all->assign((size_t)input.size() * h.n_vocab, 0.0f);
     bool used_xmx = false;
     if (input.size() > 1 && engine->gpu && gpu_xmx_available(engine->gpu)) {
@@ -1186,7 +1213,8 @@ bool Session::eval_capture(const std::vector<uint32_t>& input, bool all_logits,
             std::string exmsg;
             try {
                 ok = eval_prefill_xmx(input, xerr, &features, all_logits,
-                                      all_logits ? logits_all : nullptr);
+                                      all_logits ? logits_all : nullptr, nullptr, nullptr,
+                                      feature_count);
             } catch (const std::exception& ex) {
                 exmsg = ex.what();
             }
@@ -1208,8 +1236,10 @@ bool Session::eval_capture(const std::vector<uint32_t>& input, bool all_logits,
         for (size_t i = 0; i < input.size(); ++i) {
             const bool last = (i + 1 == input.size());
             if (!eval_one(input[i], all_logits || last, err, &cap)) return false;
-            std::memcpy(features.data() + i * kCaptureLayerCount * h.n_embd, cap.data(),
-                        (size_t)kCaptureLayerCount * h.n_embd * sizeof(float));
+            if (i >= feature_skip) {
+                std::memcpy(features.data() + (i - feature_skip) * kCaptureLayerCount * h.n_embd, cap.data(),
+                            (size_t)kCaptureLayerCount * h.n_embd * sizeof(float));
+            }
             if (all_logits) {
                 std::memcpy(logits_all->data() + i * h.n_vocab, logits.data(),
                             (size_t)h.n_vocab * sizeof(float));

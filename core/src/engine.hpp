@@ -96,7 +96,7 @@ struct Session {
     // When all_logits is true, logits_all is filled with [input.size()][n_vocab].
     bool eval_capture(const std::vector<uint32_t>& input, bool all_logits,
                       std::vector<float>& features, std::vector<float>* logits_all,
-                      std::string& err);
+                      std::string& err, uint32_t feature_tail_count = 0);
     // Apply only the target lm_head (multiplier + softcap included) to an
     // already final-normalized hidden row; does not modify last_logits_count.
     bool lm_head_hidden(const std::vector<float>& hidden, std::vector<float>& out, std::string& err);
@@ -115,7 +115,8 @@ private:
                           bool want_all_logits = false,
                           std::vector<float>* all_logits = nullptr,
                           const float* mixed_embeddings = nullptr,
-                          const uint8_t* mixed_mask = nullptr);
+                          const uint8_t* mixed_mask = nullptr,
+                          uint32_t feature_tail_count = 0);
     void quantize_input(const float* x, uint32_t n);
     void linear_w4a8(const QuantTensor& w, const float* x, float* y);
     void rmsnorm(const float* x, const float* weight, uint32_t n, float eps, float* y);

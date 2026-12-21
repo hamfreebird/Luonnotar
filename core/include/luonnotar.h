@@ -80,6 +80,11 @@ LNR_API int lnr_session_linear_batch(void* session, const char* tensor_name,
  * retained by last_logits. */
 LNR_API int lnr_session_eval_capture(void* session, const uint32_t* tokens, uint32_t count,
                                      float* features, char* err, size_t err_cap);
+/* Same as lnr_session_eval_capture but only returns the last tail_count token
+ * features (saves memory for long prompt warming; 0 means all tokens). */
+LNR_API int lnr_session_eval_capture_tail(void* session, const uint32_t* tokens, uint32_t count,
+                                          uint32_t tail_count, float* features,
+                                          char* err, size_t err_cap);
 /* Evaluate a verification block, returning logits for every input token
  * ([count][n_vocab]) and optionally features ([count][5][n_embd]). All tokens
  * are committed; callers may rewind to retain only an accepted prefix. */

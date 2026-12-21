@@ -114,6 +114,11 @@ def _load_dll() -> ctypes.CDLL:
             ctypes.POINTER(ctypes.c_float), ctypes.c_char_p, ctypes.c_size_t,
         ]
         lib.lnr_session_eval_capture.restype = ctypes.c_int
+        lib.lnr_session_eval_capture_tail.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
+            ctypes.c_uint32, ctypes.POINTER(ctypes.c_float), ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.lnr_session_eval_capture_tail.restype = ctypes.c_int
         lib.lnr_session_eval_all.argtypes = [
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
             ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
@@ -316,6 +321,24 @@ class CoreSession:
         err = ctypes.create_string_buffer(4096)
         code = self._lib.lnr_session_eval_capture(
             self._handle, arr, len(tokens),
+            feats.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), err, len(err),
+        )
+        if code != 0:
+            raise CoreError(_error_text(self._lib, err, code))
+        return feats
+
+    def eval_capture_tail(self, tokens: list[int] | tuple[int, ...], tail_count: int) -> np.ndarray:
+        """Evaluate tokens and return only the last ``tail_count`` target feature rows."""
+        if not tokens:
+            raise CoreError("eval_capture_tail requires at least one token")
+        if self.n_embd is None:
+            raise CoreError("session was created without model dimensions")
+        tail = max(1, min(len(tokens), int(tail_count)))
+        arr = (ctypes.c_uint32 * len(tokens))(*[int(t) for t in tokens])
+        feats = np.empty((tail, 5, int(self.n_embd)), dtype=np.float32)
+        err = ctypes.create_string_buffer(4096)
+        code = self._lib.lnr_session_eval_capture_tail(
+            self._handle, arr, len(tokens), tail,
             feats.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), err, len(err),
         )
         if code != 0:
