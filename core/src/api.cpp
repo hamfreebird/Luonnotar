@@ -466,7 +466,12 @@ extern "C" LNR_API int lnr_session_load(void* session, const char* path, char* e
             std::memcmp(sh.magic, kSnapshotMagic, 8) != 0 || sh.version != kSnapshotVersion) {
             lnr::store_error(err, err_cap, "invalid session snapshot header"); return LNR_ERR_FORMAT;
         }
-        if (sh.ctx != s->ctx || sh.n_past > s->ctx || sh.n_tokens != sh.n_past ||
+        // Snapshots with the same physical KV layout can be loaded into a
+        // larger context (e.g. a 64K warm state extended to 128K). The local
+        // ring capacity must be unchanged; sh.ctx >= s->ring ensures the old
+        // ring was not clipped by its context size.
+        if (sh.ctx > s->ctx || sh.ctx < s->ring || sh.n_past > s->ctx ||
+            sh.n_tokens != sh.n_past ||
             sh.used_slots != std::min<uint32_t>(sh.n_past, s->ring)) {
             lnr::store_error(err, err_cap, "session snapshot is incompatible with this context size");
             return LNR_ERR_FORMAT;
