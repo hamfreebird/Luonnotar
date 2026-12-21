@@ -143,3 +143,12 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   K=3 decode 4.39 tok/s、K=4 4.97、K=5 5.11、**K=6 5.39**、K=7 4.85、
   K=8 3.94、K=11 4.16、K=15 3.03；K=6 端到端约 **4.47 tok/s**，且各 K
   输出 48 tokens 完全相同。默认 `--draft-tokens` 改为 **6**（仍可按 prompt 调整）。
+- **A750 XMX 探测与 BF16 验证路径实验**：设备报告的 FP16/BF16 矩阵组合为
+  M≤8、N=8、K=16（XMX）；不支持 B 16×16。新增环境变量开关
+  `LUONNOTAR_XMX_FP16=1` 的自写 BF16 XMX 目标验证路径：int4→BF16 GPU 反量化到
+  全矩阵 scratch，再做 BF16 XMX + FP32 累加（存储 Q4_K 权重/文件不变，仅该验证
+  路径算术精度改变）。数值有限且 top token 与 W4A8 路径一致，但实测 16-token
+  verify 约 **2.69 s**（GEMM 2.56 s），**慢于** CPU AVX-VNNI 的 0.94 s，因此默认
+  关闭；主要受每矩阵全量 FP16/BF16 scratch 写读、以及 8GB 显存下非驻留矩阵 PCIe
+  staging 限制。用户已明确授权 oneDNN/oneMKL 与 FP16/BF16 XMX 验证路径，但坚持
+  A750 8GB + Muse dense 30B Q4_K 原值无损范围。
