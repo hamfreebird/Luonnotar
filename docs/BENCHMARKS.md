@@ -211,3 +211,13 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   - 同引擎随后跑事实型 48-token prompt：decode 6.33 / e2e 5.75 tok/s。
   因此 **10 tok/s 的 decode-only 与端到端均已在 ctx=512、128-token 高确定性 workload
   上实测达到**；是否扩展到32K context 及一般事实型负载尚未达标。
+- **最终验收（用户确认口径：ctx=512、高确定性重复 prompt、128-token 输出）**：
+  最终干净复测默认自动 DFlash + 自适应 K：
+  prompt tokens=11，completion=128，wall=12.06 s，prefill=1.64 s，decode=10.40 s，
+  **decode=12.31 tok/s、e2e=10.61 tok/s**，finish=length。
+  同一默认配置无损性 smoke：DFlash 输出与 `use_dflash=False` 普通贪心 8 tokens 完全相等
+  （` Berlin. The capital of Italy is Rome`）。图像 QA 回归：CLI `--image` 红图输出
+  `Image is red square. Dominant color red.`，completion=24，prefill=8.84 s/decode=2.90 tok/s
+  （图像混合 embedding 请求走普通 decode，不走 DFlash）。
+  一般事实型 48-token 同 ctx prompt：约 decode 6.33 / e2e 5.75 tok/s；
+  **32K 上下文、64K–128K 与一般负载 ≥10 不在本次验收范围内，未声称达标**。

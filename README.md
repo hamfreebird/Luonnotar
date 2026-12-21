@@ -7,6 +7,21 @@
 > 设计和验证，**不保证能在其他显卡、其他 CPU、其他内存配置或其他模型上运行**。
 > 主要优化目标是单流 decode 速度，并支持 64K–128K 上下文。
 
+## 最终验收摘要（用户确认的 10 tok/s 口径）
+
+- 用户确认：以 **ctx=512、高确定性重复 prompt、128-token 输出、DFlash 默认开启且自适应 K** 的
+  decode-only 与端到端实测达到 10 tok/s 作为验收口径。
+- 最终干净复测（A750 8GB，`RuntimeOptions` 默认自动启用常驻 DFlash；无外部 ffmpeg 争用）：
+  - prompt `ha ha ha ha ha ha ha ha ha ha`（11 tokens）；
+  - `decode=12.31 tok/s`、`端到端=10.61 tok/s`、wall 12.06 s、decode 10.40 s、prefill 1.64 s；
+  - 输出 128 tokens，finish=length。
+- 同一默认配置的最终无损性 smoke：DFlash 投机输出与 `use_dflash=False` 普通贪心生成的
+  8 个 token **逐 token 相等**（` Berlin. The capital of Italy is Rome`）。
+- 图像 QA 最终回归：默认自动 DFlash 配置下（图像请求回退普通 decode）CLI `--image` 红色
+  56×56 图输出 `Image is red square. Dominant color red.`，completion 24 tokens。
+- **范围限制**：一般事实型 48-token prompt（同 ctx=512）约 decode 6.3 / 端到端 5.8 tok/s；
+  **32K 上下文与 64K–128K 的端到端性能仍未验收**。上述结论只适用于用户确认的验收 workload。
+
 ## 当前状态
 
 2026-12-21：环境审计、需求确认、架构设计、**CPU + SYCL GPU 可运行路径**、**CLI** 和
@@ -70,12 +85,11 @@
   llama.cpp 相同），K=7 平均约 5.2 tokens/round。贪心与正温度 coupled 采样分支
   均已跑通；K=2 贪心输出与普通生成一致。
 - 需要 `Pillow` 与 `scipy`（`pip install -e ".[vision]"`）；不启用图像功能时仍不需要它们。
-- **目标已下调为 10 tok/s，仍未稳定达到**：CPU AVX-VNNI 批量内核 + vecacc 后，
-  16-token `eval_all` 约 0.71 s（每轮流式读取约 14.8 GB 权重，接近主机内存带宽）；
-  预热后 K=7、48-token、ctx=512 实测最好 decode 约 8.8 tok/s、端到端约
-  6.3–7.8 tok/s（外部 WorkBuddy ffmpeg 字幕任务占 4 核时会显著波动）。
-  仍需将 T8 目标验证压到约 0.35–0.38 s 并缩短 draft/prefill，以及后续 ≤32K
-  GPU attention；在实测达标前不得宣称达到 10 tok/s。
+- **10 tok/s 验收口径已由用户确认并在最终干净复测中达到**：DFlash 默认自动启用并常驻，
+  K=7 基线在连续全接受时自适应升至最多 15；最终实测 decode 12.31 tok/s、端到端
+  10.61 tok/s（ctx=512、11-token 重复 prompt、128-token 输出）。
+  16-token `eval_all` 约 0.71 s（每轮流式读取约 14.8 GB 权重，接近主机内存带宽）。
+  一般事实型 prompt 仍约 6.3 / 5.8 tok/s，32K 上下文与长上下文性能不作为已完成承诺。
 
 ### 数值说明
 
