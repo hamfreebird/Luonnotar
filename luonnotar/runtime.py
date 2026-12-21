@@ -101,6 +101,40 @@ class LuonnotarRuntime:
             self.engine.close()
             self.engine = None
 
+    def load_warm_state(self, prefix: str | os.PathLike[str]) -> None:
+        """Restore a saved warm KV, DFlash feature ring, and prompt-end logits.
+
+        The state is produced by ``scripts/bench_long_context.py --state-prefix``
+        or an equivalent warm-up workflow. It is intended for long-context
+        incremental serving where rebuilding the prompt KV would be expensive.
+        """
+        import json
+
+        p = Path(prefix)
+        meta = json.loads(Path(str(p) + ".state.json").read_text(encoding="utf-8"))
+        logits_path = Path(str(p) + ".logits.npy")
+        if not logits_path.is_file():
+            raise RuntimeError(f"warm state has no prompt-end logits: {logits_path}")
+        if not self._dflash_enabled:
+            raise RuntimeError("warm state requires DFlash-enabled runtime")
+        self.session.load(str(p) + ".lnrs")
+        feats = np.asarray(np.load(str(p) + ".features.npy"), dtype=np.float32)
+        self._spec_features = np.ascontiguousarray(feats)
+        self._spec_feat_start = int(meta["start"])
+        self._spec_feat_end = int(meta["end"])
+        service = self._get_dflash()
+        service.reset()
+        w = service.sliding_window
+        take = min(self._spec_feat_end, w)
+        rows = self._spec_features[-take:]
+        service.update_context(rows, base_pos=self._spec_feat_end - take)
+        tokens = list(self.session.tokens())
+        self._spec_logits_prompt = tokens
+        self._spec_logits_cache = np.asarray(np.load(str(logits_path)), dtype=np.float32)
+        self._spec_logits_valid = True
+        if len(tokens) != int(meta.get("n_past", len(tokens))):
+            raise RuntimeError("warm state token length mismatch")
+
     def render_chat(
         self,
         messages: list[dict[str, Any]],

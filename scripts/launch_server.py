@@ -53,6 +53,7 @@ def config_args(cfg: dict[str, str]) -> list[str]:
         "GPU_POLICY": "--gpu-policy",
         "DRAFT_TOKENS": "--draft-tokens",
         "IMAGE_MAX_TOKENS": "--image-max-tokens",
+        "WARM_STATE": "--warm-state",
     }
     for key, flag in mapping.items():
         value = cfg.get(key, "")

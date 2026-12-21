@@ -53,6 +53,7 @@ def _add_model_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-dflash", dest="dflash", action="store_false", help="disable DFlash and use ordinary decode")
     p.add_argument("--dflash-path", help="DFlash drafter GGUF (default: auto-detect dflash-*.gguf next to the main GGUF)")
     p.add_argument("--draft-tokens", type=int, default=7, help="DFlash draft proposals per round (1..15, default 7)")
+    p.add_argument("--warm-state", help="restore a saved long-context warm state prefix (.lnrs/.features.npy/.logits.npy/.state.json)")
 
 
 def _make_runtime(args: argparse.Namespace) -> LuonnotarRuntime:
@@ -75,6 +76,10 @@ def _make_runtime(args: argparse.Namespace) -> LuonnotarRuntime:
         use_dflash=bool(getattr(args, "dflash", True)),
         dflash_draft_tokens=int(getattr(args, "draft_tokens", 7)),
     ))
+    if getattr(args, "warm_state", None):
+        runtime.load_warm_state(args.warm_state)
+        print(f"[luonnotar] restored warm state: {args.warm_state} (n_past={runtime.session.n_past})",
+              file=sys.stderr, flush=True)
     print(
         f"[luonnotar] loaded in {time.perf_counter()-t0:.2f}s; "
         f"ctx={runtime.context_size}; gpu={runtime.engine_info.get('gpu','') or 'disabled (CPU)'}",
