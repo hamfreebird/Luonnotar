@@ -175,3 +175,10 @@ DFlash 的 36 个 Q4_K 张量全部是 group-256 仿射，可直接复用 LNF1�
   另测 llama.cpp SYCL b13572（A750，`-ngl 16 -ngld 99`）：prompt 1.57 tok/s、
   predicted 4.02 tok/s、接受 37/60；仍慢于当前 Luonnotar。默认 `--draft-tokens`
   随之为 **7**。
+- **DFlash 常驻预热**：开启 `use_dflash` 时在 Runtime 初始化阶段创建 drafter 并
+  预载全部非 Q4 的 BF16/F32 权重（`FastDFlashDraft.preload()`）；首请求不再承担
+  GGUF 解析、CPU engine/session 与 selector/conv 权重转换/装载的约 1–2 s 开销
+  （初始化本身约 2.22 s，移到服务启动阶段）。在预热/常驻口径下，K7、48-token、
+  ctx=512 一次全流程（含目标 prefill 与 DFlash context 更新）测得
+  **decode 约 8.8 tok/s、端到端约 6.3–7.8 tok/s**（不同次运行因主机负载/热状态
+  有波动；另有较冷的一次 decode 约 8.0）。尚未稳定达到 10 tok/s。
