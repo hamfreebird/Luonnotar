@@ -52,7 +52,7 @@ struct GpuBackend {
     float fraction = 0.0f;
     std::string description;
     bool xmx_ok = false;
-    uint32_t xmx_tmax = 256;
+    uint32_t xmx_tmax = 512;
     uint32_t xmx_kmax = 0;
     uint32_t xmx_nmax = 0;
     int8_t* xmx_qx = nullptr;
@@ -315,6 +315,12 @@ GpuBackend* gpu_create(Engine* engine, std::string& err) {
         backend->dev_out = sycl::malloc_device<float>(max_rows, q);
         // Extra device buffers for the XMX W4A8 batched prefill path.
         try {
+            if (const char* xt = std::getenv("LUONNOTAR_XMX_TMAX")) {
+                int tv = std::atoi(xt);
+                if (tv >= 32 && tv <= 4096) {
+                    backend->xmx_tmax = (uint32_t)tv / 32u * 32u;
+                }
+            }
             backend->xmx_kmax = std::max(h.n_embd, h.n_ffn);
             backend->xmx_nmax = std::max({h.n_embd, h.n_ffn, h.n_head * h.head_dim});
             const uint64_t qx_b = (uint64_t)backend->xmx_tmax * backend->xmx_kmax;
@@ -346,7 +352,11 @@ GpuBackend* gpu_create(Engine* engine, std::string& err) {
         } catch (const std::exception&) {
             backend->xmx_ok = false;
         }
-        backend->description += backend->xmx_ok ? " | xmx_prefill=T<=256" : " | xmx_prefill=off";
+        if (backend->xmx_ok) {
+            backend->description += " | xmx_prefill=T<=" + std::to_string(backend->xmx_tmax);
+        } else {
+            backend->description += " | xmx_prefill=off";
+        }
         engine->gpu_desc = backend->description;
         return backend.release();
     } catch (const std::exception& ex) {
