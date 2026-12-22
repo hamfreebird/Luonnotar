@@ -1,90 +1,91 @@
-# Luonnotar
+# Luonnotar — Mistral 5 Nano (NemoChonk 95B-A7B) MoE research
 
-A Windows-native inference runtime specialized for **Muse Glimmer 1.5 30B INT4 (Q4_K)** on **Intel Arc A750 (8 GB)**. The core is written in C++20 with SYCL/Level Zero; the Python front end provides a CLI, chat templates, static-image question answering, and a minimal OpenAI-compatible HTTP server.
+**Current branch: `moe-mistral5`. Research has pivoted to the new model. The previous Muse Glimmer 1.5 dense runtime and results are frozen in the archive and are no longer being optimized.**
 
-> **Hardware scope:** kernels, layouts, and scheduling have only been validated on an Intel Arc A750 8 GB + Core i5-12490F + 32 GB RAM + Windows 11 machine. Other GPUs, CPUs, drivers, and models are not guaranteed to work. See the [limitations](docs/LIMITATIONS.md). This is an early `0.1.0a0` project.
+The target is the user-downloaded Ollama model `mistral-5-nano:95b-a7b-q4_K_M` (real
+GGUF architecture `nemochonk`, `NemoChonk Nano 95B A7B Preview`) on **Intel Arc
+A750 8 GB + i5-12490F + 32 GB RAM + Windows 11**.
 
-## Highlights
+> **Status:** MoE preparation only. Weights are still downloading. A read-only audit
+> of the verified download prefix and weight-free scheduling/cache/streaming/
+> speculative-verification primitives are committed with unit tests. **No MoE
+> inference has run yet; no MoE throughput or quality result is claimed.**
 
-- **Local LLM inference:** CLI commands `doctor`, `prepare`, `tokens`, `run`, `chat`, `bench`, and `serve`; native chat template, streaming, reasoning channel, and basic tool-call formatting.
-- **Hybrid CPU/GPU execution:** custom W4A8 AVX-VNNI CPU kernels, SYCL/Level Zero GPU GEMV, XMX int8 batched prefill, memory-budgeted weight residency.
-- **DFlash-2 optional speculative decoding:** disabled by default for real-chat latency; enable explicitly with `--dflash` (or non-empty `LUONNOTAR_DFLASH`) when a `dflash-*.gguf` drafter is present; supports optional adaptive draft length, greedy and coupled positive-temperature sampling.
-- **Static image QA:** mmproj vision tower, prompt placeholder expansion, and visual embedding injection through CLI `--image` or OpenAI `image_url` data URLs. Video and audio are not supported.
-- **State and cache management:** local FP16 SWA ring + global INT4(g32) KV cache, prefix reuse, message and KV snapshots.
-- **OpenAI-compatible local API:** `/health`, `/v1/models`, `/v1/chat/completions` (SSE streaming and non-streaming JSON; one request at a time).
+## Previous dense stage (stopped)
 
-## Measured performance
+The former Muse Glimmer 1.5 dense target (5 visible tok/s at strict 16K) was not
+reached. The final lossless default measured about **2.25 tok/s** and was
+bandwidth-limited. The research was stopped at the user's direction and archived at
+`D:\Dev\Muse Glimmer 1.5` (weights, binaries, source, SHA-256 manifest).
 
-These are measurements on the validated A750 machine, not general guarantees.
+- [Closeout report](MoE/reports/2026-12-23-dense-closeout/REPORT.md)
+- Old `master` remains `cfc3247`; its dense docs remain under `docs/` as history.
 
-| Workload | ctx | Output tokens | Decode | End-to-end |
-| --- | ---: | ---: | ---: | ---: |
-| Repetitive high-confidence prompt (`ha ha …`, 11 prompt tokens), adaptive DFlash | 512 | 128 | **12.31 tok/s** | **10.61 tok/s** |
-| Factual short prompt (`The capital of France is Paris. The capital of Germany is`) | 512 | 48 | about 6.3 tok/s | about 5.8 tok/s |
-| Fixed synthetic multi-turn history + numbered list (64K, HTTP/warm-state protocol, approximate sparse global) | 65536 | 128 | about 10.85 tok/s | **10.75 tok/s** |
-| Fixed synthetic multi-turn history extended from the 64K fixture (128K, HTTP/warm-state protocol, approximate sparse global) | 131072 | 128 | about 10.48 tok/s | **10.33 tok/s** |
+## What the new GGUF actually contains
 
-The first row is the short-context release run: wall 12.06 s, prefill 1.64 s, decode 10.40 s. Speculative acceptance is prompt-dependent; general factual prompts are slower. The long-context rows use saved warm states, approximate retrieval-sparse global attention (default dense tail 128, ±4 query-token windows), and prompt-end logits; warmup/state loading is excluded from final-request wall time. **General/32K workloads and lossless arbitrary long-document quality are not claimed.** See [benchmarks (Chinese)](docs/BENCHMARKS.md) for conditions, commands, and numerical checks.
+See the [model audit](MoE/reports/model-audit-2026-12-23.md) and its
+[JSON](MoE/reports/model-audit-2026-12-23.json). Values were derived from the real
+GGUF index, not guessed from the tag:
 
-A DFlash smoke test matches ordinary greedy decoding token-for-token over 8 output tokens. Different backends are not bitwise identical; the lossless criterion applies to the same target verification path.
+- **53,016,190,400 bytes**, GGUF v3, 1075 tensors; indexed layout matches the Ollama manifest exactly.
+- 40 trunk blocks: **32 Gated DeltaProduct (GDP) + 8 DeepSeek Sparse Attention (DSA)** blocks; block 40 is a built-in **NextN/MTP** block.
+- 8 DSA blocks use MQA 16:1, head_dim 256 and a top-2048 indexer; GDP uses 24 heads, state 128, three Householder steps and conv width 4.
+- 3-stream wide residual; 4 dense FFN blocks (0,1,38,39); 8 GDP-only blocks; **28 trunk Latent-MoE blocks plus one MoE block in NextN**.
+- **512 routed experts, top-10 + one shared expert** per MoE layer; latent 768, expert FFN 4096; squared-ReLU FFNs; router bias in score space, expert weight scale 3.16, weight norm on.
+- Routed experts are **MXFP4 (GGML type 39)**: **49,627,004,928 bytes** in 58 up/down tensors; one up+down expert pair is **3,342,336 bytes**.
+- Non-routed weights: about **3.37 GB**; built-in NextN block: about **1.76 GB** (no external drafter needed).
 
-## Requirements
+## Capacity reality
 
-- Windows 11 x64, native (no WSL)
-- Intel Arc A750 8 GB; Intel oneAPI 2026.2 (DPC++/SYCL, Level Zero runtime)
-- Visual Studio MSVC C++ build tools
-- Intel Core i5-12490F or compatible AVX-VNNI x86 CPU (current specialized target)
-- Python ≥ 3.10; dependencies are in [pyproject.toml](pyproject.toml)
-- Model files are **not included**: main Muse Glimmer 1.5 30B INT4 Q4_K GGUF (after building LNF1 and keeping its `*.gguf.meta.json` sidecar, the 15 GB original main GGUF can be removed), optional vision `mmproj-*.gguf`, optional `dflash-*.gguf`. See [environment](docs/ENVIRONMENT.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
+The routed experts alone are about 46.22 GiB — larger than 31.82 GiB system RAM
+and far larger than 8 GB VRAM. Even with optimistic use of all RAM+VRAM, at least
+roughly 9.6 GiB of routed experts must remain on SSD. One ordinary trunk token's
+top-10 routed-expert bytes alone are about **0.936 GB** before shared/dense/attention
+weights and activations. The design therefore combines four lossless techniques:
 
-## Quick start
+1. **Self-speculative decoding** from the built-in NextN/MTP block, with exact
+   greedy/speculative-sampling verification, GDP/DSA state rollback and adaptive K.
+   Drafts never bypass the full target model.
+2. **Fine-grained CPU–GPU heterogeneous cooperation**: resident static weights and
+   hot experts on GPU; warm experts computed on CPU; individual GEMMs split by
+   output rows using calibrated device/link cost models.
+3. **Sparsity-aware expert caching**: GPU hot + RAM warm tiers, LFU-aging, bounded
+   promotion/demotion, and router-score lookahead prefetch of nearby candidates
+   without changing the true top-10.
+4. **Expert streaming from SSD**: exact per-expert up/down byte ranges from NVMe,
+   bounded parallel reads, token grouping by expert for prefill, and reuse of hot
+   experts across decode steps.
+
+Technical design: [MoE/docs/ARCHITECTURE.md](MoE/docs/ARCHITECTURE.md).
+
+## Runnable preparation code (no weights required)
+
+- `MoE/moe_research/gguf_index.py`: read-only GGUF v3 parser, verified partial-prefix handling, exact quant byte accounting.
+- `MoE/moe_research/model_layout.py` + `audit.py`: layer roles, expert ranges/sizes, complete model audit.
+- `MoE/moe_research/cache.py`: `SparseAwareExpertCache` and sparse-router prefetch candidate selection.
+- `MoE/moe_research/streaming.py`: exact range reader / bounded expert slice streamer.
+- `MoE/moe_research/hetero.py`: fine-grained row-split planner for one quantized linear.
+- `MoE/moe_research/speculative.py`: exact greedy/sampling verification, adaptive draft budget and cost model.
 
 ```powershell
-# 1. Build the C++ core (requires MSVC and Intel oneAPI; paths are documented in docs/BUILD.md)
-.\scripts\build_core.bat
-
-# 2. Install the Python package (optional vision extra included)
-python -m pip install -e ".[dev,vision]"
-
-# 3. Place model files outside the repository, e.g. D:\models\muse-glimmer\
-$env:LUONNOTAR_GGUF = "D:\models\muse-glimmer\model-ded20b3bb3e9.gguf"
-
-# 4. Build the lossless LNF1 weight cache (first run; roughly 15 GB)
-python -m luonnotar prepare --gguf $env:LUONNOTAR_GGUF
-
-# 5. Raw continuation (no chat template), greedy
-python -m luonnotar run --raw --prompt "The capital of France is Paris. The capital of Germany is" `
-  --max-tokens 32 --temperature 0 --context 512 --gpu-budget-mb 3072
-
-# 6. Chat-template inference
-python -m luonnotar run --prompt "Reply with exactly: OK" --reasoning-effort low `
-  --max-tokens 40 --temperature 0 --context 512 --gpu-budget-mb 3072
-
-# 7. Static-image QA when mmproj-*.gguf is present
-python -m luonnotar run --image .\red.png --prompt "What is the dominant color? Reply briefly." `
-  --max-tokens 24 --temperature 0 --context 4096 --image-max-tokens 16 --gpu-budget-mb 3072
-
-# 8. Minimal OpenAI-compatible local server
-python -m luonnotar serve --host 127.0.0.1 --port 8080 --context 4096 --gpu-budget-mb 3072
-
-# 9. Launchers live in the workspace root (parent of Luonnotar), keeping the repo clean
-cd D:\Dev\library-muse-glimmer-1.5-latest
-.\start_16k.bat       # default / current 16K target
-.\start_8k.bat        # 8K context
-.\start_32k.bat       # legacy 32K; 64K/128K shortcuts are also present
+python -m pytest MoE/tests -q
 ```
 
-For full CLI/HTTP details see [usage (Chinese)](docs/USAGE.md). For building and troubleshooting see [build (Chinese)](docs/BUILD.md). The main documentation is in Chinese: [docs/README.md](docs/README.md).
+The current 16 tests are weight-free correctness/policy tests, not throughput results.
+The download is user-controlled and must not be stopped or restarted. After all
+chunks arrive, the next steps are full SHA/manifest verification, complete audit,
+reference numerics (MXFP4/Q4_K/Q6_K, GDP/DSA, latent MoE, NextN), a correct CPU
+baseline, then GPU/SYCL kernels and the service.
 
-## Scope and non-goals
+## Milestone and scope
 
-- Only the Muse Glimmer Q4_K model family and the validated 8 GB A750 environment are targeted.
-- Primary Q4_K weights remain numerically unchanged; LNF1 only repacks them losslessly.
-- Static images only; no video/audio, training/LoRA, multi-request batching, multi-GPU, CUDA/ROCm, or general portability.
-- Long-context attention has a SYCL GPU path with split-K and optional retrieval-aware sparse global attention. Fixed 64K/128K warm-state HTTP targets are measured; arbitrary long-document quality and lossless sparse approximations are not claimed.
+First deliverable: text CLI + local OpenAI-compatible streaming service + reproducible
+benchmarks at 4K/16K, correctness first with no hard tok/s target yet. Deferred:
+tools, vision, external DFlash, other MoE models/platforms. Old dense documentation
+under `docs/` is retained as history only.
 
 ## License
 
-Luonnotar source and documentation are licensed under the **Apache License 2.0**; Copyright (c) 2026 hamfreebird. See [LICENSE](LICENSE), [NOTICE](NOTICE), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-The Apache-2.0 license does **not** cover model weights or third-party dependencies. Model weights must be obtained separately from their publisher and used under their own licenses and usage policies.
+Luonnotar source and docs: Apache-2.0 (Copyright (c) 2026 hamfreebird). Model weights
+and auxiliary files are not distributed here and remain under their publishers' terms;
+see [LICENSE](LICENSE), [NOTICE](NOTICE), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

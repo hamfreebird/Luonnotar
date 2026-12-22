@@ -1,130 +1,101 @@
-# Luonnotar
+# Luonnotar — Mistral 5 Nano（NemoChonk 95B-A7B）MoE 研究
 
-面向 **Intel Arc A750（8 GB）** 的 Windows 原生推理运行时，针对 **Muse Glimmer 1.5 30B INT4（Q4_K）** 设计与验证。核心使用 C++20 + SYCL/Level Zero，上层提供 Python CLI、聊天模板、静态图像问答和最小 OpenAI 兼容 HTTP 服务。
+**当前分支：`moe-mistral5`。研究已全面转向新模型；旧的 Muse Glimmer 1.5 dense 运行时与成果保持归档，不再继续优化。**
 
-> **硬件特化声明**：当前内核、内存布局和调度只在 **Arc A750 8 GB + Intel Core i5-12490F + 32 GB RAM + Windows 11** 上验证；不保证在其他 GPU、CPU、内存配置、驱动或模型上运行。项目处于 `0.1.0a0` 开发阶段，长上下文性能与可移植性见 [限制文档](docs/LIMITATIONS.md)。
+本分支只针对用户正在下载的 Ollama 模型 `mistral-5-nano:95b-a7b-q4_K_M`（真实
+GGUF 架构 `nemochonk`，名称 `NemoChonk Nano 95B A7B Preview`），目标是继续在
+**Intel Arc A750 8 GB + i5-12490F + 32 GB RAM + Windows 11** 上追求尽可能高的
+诚实端到端推理效率。
 
-## 主要功能
+> **状态声明：** 项目处于 MoE 准备阶段。权重尚在下载；已从下载前缀完成只读模型
+> 审计并提交了调度/缓存/流式读取/投机验证的研究原语与测试。**尚未在本模型中
+> 运行推理，没有 MoE 速度或质量结果。**
 
-- **本地文本推理**：`run`、`chat`、`bench`、`serve` 与原生聊天模板、流式输出、reasoning 通道和基础工具调用格式。
-- **CPU + GPU 混合执行**：自研 W4A8 AVX-VNNI CPU 内核、SYCL/Level Zero GPU GEMV、XMX int8 批量 prefill、局部 FP16/全局 INT4 的 SYCL GPU attention（split-K），以及按显存预算驻留权重。
-- **DFlash-2 可选投机解码与长上下文前缀复用**：真实对话默认关闭外部 drafter；需要对照时显式 `--dflash`（或非空 `LUONNOTAR_DFLASH`）启用；保留目标尾部特征缓存、跨请求 KV/上下文复用与正温度 coupled 采样。
-- **长上下文近似检索稀疏（benchmark 可选）**：默认关闭，真实对话使用全稠密全局 KV；只有显式设置 `LUONNOTAR_SPARSE_GLOBAL=1` 才启用最近128-token稠密尾部+最终 query 稀有 token 的±4窗口（质量/限制见文档）。
-- **静态图像问答**：读取 mmproj，按视觉 token 展开 prompt 并注入视觉 embedding；支持 CLI `--image` 和 OpenAI `image_url` data URL（仅静态图像，不做视频/音频）。
-- **会话与缓存**：局部 FP16 SWA 环 + 全局 INT4(g32) 的混合 KV、KV 前缀复用、消息与 KV 快照持久化。
-- **OpenAI 兼容服务**：`/health`、`/v1/models`、`/v1/chat/completions`（SSE 流式与 JSON 非流式，单请求串行）。
+## 旧 dense 阶段（已停止）
 
-## 性能摘要
+旧版针对 Muse Glimmer 1.5 30B。原定严格 16K 可见端到端 5 tok/s 未达到，最终
+无损默认实测约 **2.25 tok/s**，受 dense 权重带宽上限限制，已按用户决定停止实验并归档。
 
-以下数据来自本机 A750 + `oneAPI 2026.2.1` 的实测；**不是通用性能承诺**。
+- 收尾报告：[REPORT.md](MoE/reports/2026-12-23-dense-closeout/REPORT.md) · [HTML](MoE/reports/2026-12-23-dense-closeout/REPORT.html)
+- 归档根目录：`D:\Dev\Muse Glimmer 1.5`（含旧 Luonnotar 源码/构建物、主 LNF1/DFlash/mmproj 权重、归档 README 与 SHA-256 清单）
+- 旧 `master` 提交保持 `cfc3247`；旧 dense 文档仍在 `docs/`，但不再是本分支研究方向。
 
-| Workload | ctx | 输出 tokens | decode | 端到端 |
-| --- | ---: | ---: | ---: | ---: |
-| 高确定性重复 prompt（`ha ha …`，11 prompt tokens），DFlash 自适应 K | 512 | 128 | **12.31 tok/s** | **10.61 tok/s** |
-| 事实型短 prompt（`The capital of France is Paris. The capital of Germany is`） | 512 | 48 | 约 6.3 tok/s | 约 5.8 tok/s |
-| 历史基准（不是当前默认/严格验收）：固定合成长历史+编号列表，需 WARM_STATE + SPARSE_GLOBAL=1 | 65536 | 128 | 约10.85 tok/s | 10.75 tok/s |
-| 历史基准（不是当前默认/严格验收）：固定合成长历史+编号列表，需 WARM_STATE + SPARSE_GLOBAL=1 | 131072 | 128 | 约10.48 tok/s | 10.33 tok/s |
+## 新模型：已核实的真实结构
 
-- 表第一行是公开发布验收运行的实测：wall 12.06 s，prefill 1.64 s，decode 10.40 s，finish=`length`；
-- DFlash 的接受长度强烈依赖 prompt；高确定性/重复文本更容易被 drafter 命中，一般事实型文本低于上表最佳值；
-- **一般负载与全量上下文质量仍有限制**。64K/128K 结果是“warm_full/前缀扩展 + 稀疏近似 attention + prompt-end logits 状态加载”的特定验收协议结果，详见基准文档；
-- 更多条件、复现命令、历史基线与数值校验见 [基准文档](docs/BENCHMARKS.md)。
+详细审计：[model-audit-2026-12-23.md](MoE/reports/model-audit-2026-12-23.md)（数据：
+[JSON](MoE/reports/model-audit-2026-12-23.json)）。这些数字直接来自已下载且通过
+分块状态验证的 GGUF 前缀，不是根据标签猜测：
 
-DFlash 默认配置的无损性 smoke 中，投机输出与关闭 DFlash 的普通贪心 8 tokens 完全一致。数值口径是同一 target 验证路径的 logits 逐位/贪心一致；不同后端（CPU、SYCL GEMV、XMX）之间不承诺逐位相同。
+- 整包 **53,016,190,400 字节**（索引布局总长与 Ollama manifest 完全一致）；GGUF v3，1075 张量。
+- 40 个主干 block：**32 个 Gated DeltaProduct (GDP) 递归层 + 8 个 DeepSeek Sparse Attention (DSA) 层**；另有第40块内置 **NextN/MTP**。
+- 8 个 DSA 主层（3,7,12,17,22,27,32,36）使用 MQA 16:1、head_dim 256 和 top-2048 indexer；其余主干层为 GDP（24 heads、state128、3 Householder、conv kernel4）。
+- 3-stream wide residual；4 个稠密 FFN 层（0,1,38,39）；8 个仅 GDP 无 FFN 的层；**28 个主干 Latent-MoE 层 + NextN 自带 MoE**。
+- 每个 MoE 层：**512 个路由专家、top-10 + 1 个共享专家**；latent 768，expert FFN 4096；路由与稠密 FFN 使用 **squared-ReLU**；router bias 空间 `score`、权重 scale 3.16、weights norm on。
+- 路由专家是 **MXFP4（GGML type 39）**：58 个 up/down 张量共 **49,627,004,928 字节**；每个专家 up+down 对 **3,342,336 字节**。
+- 非路由权重约 **3.37 GB**；内置 NextN block（DSA + MoE + `nextn.*` 投影）约 **1.76 GB**；无需外部 drafter。
 
-## 环境要求
+**容量现实：** 路由专家就约 **46.22 GiB**，大于 31.82 GiB RAM，更远超 8 GB 级
+VRAM。即使理想地占满 RAM+VRAM，仍有至少约 9.6 GiB 路由专家只能从 SSD 按需
+读取；每 token 的 top-10 路由专家未命中流量至少约 **0.936 GB**（28 个主干 MoE
+层，仅路由专家）。因此核心是**减少冷专家读取并把读取与计算/投机重叠**，不是
+继续优化 dense 思路。
 
-- Windows 11 x64（Windows 原生，不使用 WSL）
-- Intel Arc A750 8 GB；Intel oneAPI 2026.2（DPC++/SYCL、Level Zero 运行时）
-- Visual Studio / MSVC C++ 构建工具（用于构建核心）
-- Intel Core i5-12490F 或支持 AVX-VNNI 的兼容 x86 CPU（当前严格特化目标）
-- Python ≥ 3.10；依赖见 [pyproject.toml](pyproject.toml)
-- 模型**不随仓库分发**：主 Muse Glimmer 1.5 30B INT4 Q4_K GGUF（准备好 LNF1 并保留 `*.gguf.meta.json` sidecar 后，可删除15GB原始主GGUF），可选视觉 `mmproj-*.gguf` 和 `dflash-*.gguf`
+## 研究重点：无损地尽可能高效
 
-模型来源、文件校验值与官方链接见 [环境文档](docs/ENVIRONMENT.md) 与 [第三方声明](THIRD_PARTY_NOTICES.md)。
+用户约束：**保持完整权重与计算语义，不剪枝、不降位、不丢专家**；仍只针对本模型。
+当前围绕四项技术准备（详见 [MoE/docs/ARCHITECTURE.md](MoE/docs/ARCHITECTURE.md)）：
 
-## 快速开始
+1. **自投机解码**：使用模型自带的 NextN/MTP block 生成草稿，由完整 target 精确验证；贪心/标准 speculative sampling 验证、GDP 状态与 DSA KV 回滚、接受率自适应 K。草稿只影响速度，不允许降低目标输出分布。
+2. **细粒度 CPU–GPU 异构协同**：静态/dense/共享权重优先驻留 GPU；hot expert 在 GPU，RAM 中的 expert 由 CPU 计算；单个 GEMM 可按输出行切分并行，规划器按实测带宽/延迟/PCIe 成本选择。尚无真实内核，先以设备校准驱动。
+3. **稀疏感知专家缓存**：GPU 热层 + RAM 暖层，LFU 老化 + 近因；router 分数用于预取未选中的邻近候选（不改变真实 top-10）；CPU↔GPU 专家提升/降级，有界容量与命中统计。
+4. **专家流式加载**：按专家 up/down 精确字节范围（各 1,671,168 字节）从 NVMe 读取，有界并发与预取，避免整层 1.71 GB 盲读；prefill 按专家聚合 token，decode 跨 token 复用热专家。
+
+## 当前可运行的准备代码（无模型权重也可测试）
+
+| 模块 | 作用 |
+| --- | --- |
+| [moe_research/gguf_index.py](MoE/moe_research/gguf_index.py) | 只读 GGUF v3 元数据/张量索引；下载分块安全前缀；MXFP4/Q4_K/Q6_K 精确字节核算 |
+| [moe_research/model_layout.py](MoE/moe_research/model_layout.py) | 逐层 GDP/DSA/MoE/NextN 拓扑、expert 文件范围/槽位大小 |
+| [moe_research/audit.py](MoE/moe_research/audit.py) + [tools/audit_model.py](MoE/tools/audit_model.py) | 生成并校验模型审计报告 |
+| [moe_research/cache.py](MoE/moe_research/cache.py) | `SparseAwareExpertCache`：分层缓存、LFU-aging、预取/lookahead |
+| [moe_research/streaming.py](MoE/moe_research/streaming.py) | `RangeReader`/`ExpertStreamer`：真实文件精确片段并行读取，有界 in-flight |
+| [moe_research/hetero.py](MoE/moe_research/hetero.py) | 单 GEMM 可分割行数/设备代价规划 |
+| [moe_research/speculative.py](MoE/moe_research/speculative.py) | 贪心/采样精确投机验证、自适应草稿预算、收益成本模型 |
+
+从仓库根目录运行离线测试（不读模型权重、无需 GPU）：
 
 ```powershell
-# 1. 构建 C++ 核心（需要已安装 MSVC 与 Intel oneAPI；路径见 docs/BUILD.md）
-.\scripts\build_core.bat
-
-# 2. 安装 Python 包（可选安装 vision 依赖）
-python -m pip install -e ".[dev,vision]"
-
-# 3. 把模型 GGUF 放到仓库外，例如 D:\models\muse-glimmer\
-#    主模型 *.gguf、mmproj-*.gguf、dflash-*.gguf 放在同一目录时可自动发现
-$env:LUONNOTAR_GGUF = "D:\models\muse-glimmer\model-ded20b3bb3e9.gguf"
-
-# 4. 生成无损 LNF1 权重缓存（首次较慢，约 15 GB）
-python -m luonnotar prepare --gguf $env:LUONNOTAR_GGUF
-
-# 5. 原始续写（跳过聊天模板，贪心）
-python -m luonnotar run --raw --prompt "The capital of France is Paris. The capital of Germany is" `
-  --max-tokens 32 --temperature 0 --context 512 --gpu-budget-mb 3072
-
-# 6. 带原生聊天模板的推理；--show-reasoning 可把思考内容输出到 stderr
-python -m luonnotar run --prompt "Reply with exactly: OK" --reasoning-effort low `
-  --max-tokens 40 --temperature 0 --context 512 --gpu-budget-mb 3072
-
-# 7. 图像问答（只有提供 mmproj 时才加载视觉塔）
-python -m luonnotar run --image .\red.png --prompt "What is the dominant color? Reply briefly." `
-  --max-tokens 24 --temperature 0 --context 4096 --image-max-tokens 16 --gpu-budget-mb 3072
-
-# 8. 本地 OpenAI 兼容服务（单请求串行）
-python -m luonnotar serve --host 127.0.0.1 --port 8080 --context 4096 --gpu-budget-mb 3072
-
-# 9. 或使用仓库外（工作区根目录）的一键启动脚本（server.conf + --preset + 命令行覆盖）
-cd D:\Dev\library-muse-glimmer-1.5-latest
-.\start_16k.bat       # 默认/当前硬目标16K上下文
-.\start_8k.bat        # 8K上下文
-.\start_32k.bat       # 遗留32K；64K/128K入口同目录
-# 启动器会打印路径/文件大小/配置/加载诊断；逐请求打印 tokens、reused、prefill/decode、TTFT 与 e2e。
-# 默认不记录 messages/回复正文；仅在显式设置 $env:LUONNOTAR_LOG_CONTENT="1" 时输出正文。
+python -m pytest MoE/tests -q
 ```
 
-更多 CLI 参数、会话续聊、HTTP 请求格式和环境变量见 [使用文档](docs/USAGE.md)；构建排错见 [构建文档](docs/BUILD.md)。
+当前测试覆盖 16 项：GGUF 解析/对齐/分块前缀、逐层角色/专家字节范围、缓存命中/
+提升/预取、流式范围读取、行切分规划、精确投机验证。**这些不是推理性能结果。**
 
-## 仓库结构
+只读审计正在下载的分块文件（不会修改/停止下载）：
 
-```text
-core/             C++20 核心（LNF1 读取、CPU/SYCL 内核、会话、KV 与 prefill）
-  include/         C ABI
-  src/             engine / gpu_sycl / prefill / prepare / gguf_reader 等
-luonnotar/         Python 前端（tokenizer、chat、runtime、server、vision、DFlash）
-experiments/       参考实现、验证探针与实验记录（不属于生产路径）
-scripts/           构建与冒烟脚本
-tests/             pytest 单元/接口测试
-docs/              使用、架构、构建、基准、环境与限制文档
+```powershell
+python MoE/tools/audit_model.py `
+  --gguf "D:\Dev\Luonnotar\library-mistral-5-nano-95b-a7b-q4_K_M\model-958508076de8.gguf.part" `
+  --json-out MoE/reports/model-audit-2026-12-23.json `
+  --markdown-out MoE/reports/model-audit-2026-12-23.md
 ```
+
+## 当前里程碑与暂缓项
+
+- 下一可交付里程碑：文本 CLI + 本机 OpenAI 兼容服务（流式）+ 可复现基准；先 4K/16K；先建立正确、稳定、可测速基线，**本轮不设硬 tok/s**。
+- 暂缓：工具调用、视觉、外部 DFlash、其他 MoE 模型、其他 GPU/平台。
+- 模型权重下载由用户控制（`D:\Dev\Luonnotar\library-mistral-5-nano-95b-a7b-q4_K_M`）；**不得终止/重启该下载**。完成后先做完整 SHA/摘要校验、全量 GGUF 审计及数值参考对拍，再把本研究原语接入真实内核。
 
 ## 文档
 
-| 文档 | 内容 |
-| --- | --- |
-| [docs/README.md](docs/README.md) | 文档总索引 |
-| [docs/BUILD.md](docs/BUILD.md) | 构建、安装、模型放置与首次准备 |
-| [docs/USAGE.md](docs/USAGE.md) | CLI、会话、OpenAI 服务、参数与环境变量 |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 计算图、内核、KV、DFlash、视觉与运行时架构 |
-| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | 平台、基准结果、复现方式与数值校验 |
-| [docs/LIMITATIONS.md](docs/LIMITATIONS.md) | 已知限制、性能边界与未完成项 |
-| [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | 功能范围、约束与验收条件 |
-| [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | 已验证硬件、软件版本与模型文件 |
-| [docs/LNF1.md](docs/LNF1.md) | LNF1 无损预打包格式 |
-| [English README](README.en.md) | English overview and quick start |
-| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | 依赖、参考实现与模型权重声明 |
-| [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献与测试约定 |
-
-## 模型与使用边界
-
-- 主模型及视觉/DFlash 辅助权重均**不包含**在本仓库；使用前须遵守对应模型卡、许可证及 Muse Glimmer Usage Policy。
-- Q4_K 主权重在预处理中保持数值不变，只做无损预打包（LNF1）；辅助 DFlash 权重同样不修改。
-- 支持静态图像问答；视频/音频输入、训练/微调/LoRA、多请求并发、多 GPU、CUDA/ROCm 不在当前范围。
-- DFlash 默认关闭；显式 `--dflash` 且存在 drafter GGUF 时才启用，找不到则回退普通 decode。
+- [MoE 研究目录与需求](MoE/README.md) · [需求](MoE/docs/REQUIREMENTS.md) · [计划](MoE/docs/PLAN.md) · [技术架构](MoE/docs/ARCHITECTURE.md) · [基准协议](MoE/docs/BENCHMARK_PROTOCOL.md)
+- [模型只读审计](MoE/reports/model-audit-2026-12-23.md)
+- [旧 dense 收尾报告](MoE/reports/2026-12-23-dense-closeout/REPORT.md)（历史，不再作为本分支性能目标）
+- 旧 dense 技术文档：`docs/ARCHITECTURE.md`、`docs/BENCHMARKS.md`、`docs/LIMITATIONS.md` 等仍保留为历史资料。
 
 ## 许可
 
-Luonnotar 源码和文档采用 **Apache License 2.0**；Copyright (c) 2026 hamfreebird。
-
-完整条款见 [LICENSE](LICENSE)，版权与第三方声明见 [NOTICE](NOTICE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。该许可**不覆盖**模型权重或第三方依赖；模型权重需另行从发布方获取并遵守其许可/使用条款。
+Luonnotar 源码与文档采用 Apache License 2.0（Copyright (c) 2026 hamfreebird），
+见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。模型权重及辅助文件不随仓库分发，
+分别受发布方许可/使用政策约束；[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+列出历史依赖与模型来源，新模型的许可以其发布方为准。
