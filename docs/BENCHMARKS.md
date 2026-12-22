@@ -135,6 +135,8 @@ DFlash 草稿对该事实型续写的接受长度低于重复 prompt；一般 pr
 
 平均可见端到端 **2.259 tok/s**（usage含reasoning 2.273）；内容均为完整中文约260–298字符（带直答system提示/直接正文通道，reasoning=0），仍需人工rubric复核。目标5 tok/s，需约 **2.21×** 加速。完整结果文件：`%TEMP%\lnr-real16-nonstream.json`。流式严格验收尚未跑。
 
+注：上面16K流式/非流式基线采集于 `GPU_BUDGET_MB=3072` 与后续GEMV/CPU预取优化前；当前 `server.conf` 默认已调到6500，优化后需要重新跑最终验收，旧数字不能当作当前配置的最终结果。
+
 **16K严格真实多轮流式基线（2026-12-22，相同新默认）**：prior turn等待511.81s（不计）；Q1/Q2/Q3墙钟71.21/70.53/70.75s，可见tokens165/162/165，首个可见正文4.79/4.24/4.40s，可见端到端2.317/2.297/2.332 tok/s，**平均2.315 tok/s**（usage2.329），reasoning=0，finish均stop；平均prompt15404→15601→15796、reused15361/15570/15764。流式与非流式都约2.26–2.32tok/s，目标5仍需约2.16×加速。结果见 `benchmarks/real_chat/results-16k-stream.json`。
 
 **8K严格真实多轮非流式报告（2026-12-22，只报告不设硬目标）**：新默认同上，prior turn222.09s（不计）；Q1/Q2/Q3墙钟69.85/96.04/71.18s，可见tokens170/236/172，可见端到端2.434/2.457/2.416 tok/s，**平均2.436 tok/s**（usage2.449），reasoning=0，finish均stop；正文约299/383/288字符，均在rubric附近。8K流式未跑。结果见 `benchmarks/real_chat/results-8k-nonstream.json`。

@@ -494,6 +494,11 @@ void Session::linear_w4a8(const QuantTensor& w, const float* x, float* y) {
         for (uint32_t g = 0; g < groups; ++g) {
             const uint8_t* gc = row_codes + (uint64_t)g * 128;
             const int8_t* gx = qxv + (uint64_t)g * 256;
+            if (g + 4 < groups) {
+                const char* pg = reinterpret_cast<const char*>(row_codes + (uint64_t)(g + 4) * 128);
+                _mm_prefetch(pg, _MM_HINT_T0);
+                _mm_prefetch(pg + 64, _MM_HINT_T0);
+            }
             __m256i prod = _mm256_setzero_si256();
             for (uint32_t c = 0; c < 4; ++c) {
                 const __m256i packed = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gc + c * 32));

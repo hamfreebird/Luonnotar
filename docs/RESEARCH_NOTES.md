@@ -189,3 +189,18 @@ same direct-channel short probe with budget6500:
 Both were reverted; current best quality-preserving GPU GEMV stays at the
 single subgroup reduction after the group loop (about0.346 s/token at budget
 6500 before the short probe's output-length variation). No new target progress.
+
+### Quality-preserving CPU prefetch pass (kept)
+
+The single-token `linear_w4a8` got an explicit four-group-ahead prefetch of
+both weight cache lines (128 bytes/group). Same direct-channel short probe at
+budget6500:
+
+- no CPU prefetch: ~0.346 s/token;
+- prefetch two groups ahead: ~0.332 s/token;
+- prefetch four groups ahead: ~0.331 s/token (best);
+- prefetch eight groups ahead: ~0.344 s/token (reverted).
+
+Four groups ahead is kept; it preserves all weights/math and is a small (~4%)
+quality-preserving gain. `server.conf` now defaults GPU_BUDGET_MB=6500; the
+engine still allocates only what fits (12 resident layers, 3.54GiB).
