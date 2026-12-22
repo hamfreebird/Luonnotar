@@ -126,8 +126,9 @@ class NemoChonkLayout:
                 ffn = "none"
             layers.append(LayerFacts(i, role, mixer, ffn, has_nextn, len(ts)))
 
-        # Per-expert byte slices. Both expert tensors have the expert axis last,
-        # so expert e occupies [e*stride, (e+1)*stride) within that tensor.
+        # Per-expert byte slices. The expert dimension is an outer contiguous
+        # slab (trailing dimensions are 1), so expert e occupies
+        # [e*stride, (e+1)*stride) within that tensor.
         expert_layers: dict[int, ExpertLayerLayout] = {}
         for i, ts in grouped.items():
             up = ts.get("ffn_up_exps.weight")
