@@ -202,8 +202,9 @@ softplus 衰减和门控；MoE 路由使用 sigmoid top-10、权重归一化和 
 | `quant_mxfp4.py` + `tools/check_expert_slice.py` | 参考 MXFP4 解码；真实 layer3/expert0 up/down 读取/解码报告 `reports/expert-slice-check-layer3-expert0-2026-12-23.json` | Q4_K/Q6_K 内核、前向数值对拍未做 |
 | `quant_k.py` + `tools/check_static_quants.py` | Q4_K/Q6_K 参考解码；真实 `token_embd`/`output` 张量前64块读取/解码烟测报告 `reports/static-quant-smoke-2026-12-23.json` | 运算内核/前向数值对拍仍待做 |
 | `numerics.py` | float32参考：按行分块的量化线性（与反量化矩阵乘对拍）、RMSNorm/SiLU/squared-ReLU/sigmoid/softmax | 尚未串联成 GDP/DSA/MoE/NextN 前向图；无 GPU 内核 |
+| `capacity.py` + `tools/plan_memory.py` | 输入显式预算计算GPU/RAM专家槽、SSD冷字节、prefill路由并集；[条件容量规划](../reports/capacity-plan-2026-12-23.md) | 预留/实际峰值未测；仅条件算术，不是性能测量 |
 
-测试：`pytest MoE/tests -q`（当前27项，见提交记录）。除量化参考解码外全部为
+测试：`pytest MoE/tests -q`（当前30项，见提交记录）。除量化参考解码外全部为
 无权重单元测试；真实切片检查是存储/权重解码 smoke，**不是模型推理或数值前向验证**。
 
 ## 7. 公开参考（仅阅读，不下载/安装框架）

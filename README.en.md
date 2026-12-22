@@ -69,12 +69,13 @@ Technical design: [MoE/docs/ARCHITECTURE.md](MoE/docs/ARCHITECTURE.md).
 - `MoE/moe_research/quant_mxfp4.py`: reference MXFP4 decode, checked on a real layer3/expert0 slice from the verified download prefix.
 - `MoE/moe_research/quant_k.py`: reference Q4_K/Q6_K decoders, smoke-checked on real leading blocks of `token_embd`/`output`.
 - `MoE/moe_research/numerics.py`: float32 reference operators (chunked quantized linear, RMSNorm, SiLU, squared-ReLU, sigmoid, softmax).
+- `MoE/moe_research/capacity.py` + `MoE/tools/plan_memory.py`: explicit-budget expert-slot / cold-byte / prefill-union planning; see the [capacity plan](MoE/reports/capacity-plan-2026-12-23.md) (conditional arithmetic, not measured peaks).
 
 ```powershell
 python -m pytest MoE/tests -q
 ```
 
-The current 27 tests are correctness/policy tests (real quant slices were also checked via separate tools), not throughput results.
+The current 30 tests are correctness/policy tests (real quant slices were also checked via separate tools), not throughput results.
 The download is user-controlled and must not be stopped or restarted. After all
 chunks arrive, the next steps are full SHA/manifest verification, complete audit,
 reference numerics (MXFP4/Q4_K/Q6_K, GDP/DSA, latent MoE, NextN), a correct CPU
