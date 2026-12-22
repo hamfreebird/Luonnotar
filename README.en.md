@@ -66,12 +66,13 @@ Technical design: [MoE/docs/ARCHITECTURE.md](MoE/docs/ARCHITECTURE.md).
 - `MoE/moe_research/streaming.py`: exact range reader / bounded expert slice streamer.
 - `MoE/moe_research/hetero.py`: fine-grained row-split planner for one quantized linear.
 - `MoE/moe_research/speculative.py`: exact greedy/sampling verification, adaptive draft budget and cost model.
+- `MoE/moe_research/quant_mxfp4.py`: reference MXFP4 decode, checked on a real layer3/expert0 slice from the verified download prefix.
 
 ```powershell
 python -m pytest MoE/tests -q
 ```
 
-The current 16 tests are weight-free correctness/policy tests, not throughput results.
+The current 20 tests are correctness/policy tests (a real slice was also checked via the separate tool), not throughput results.
 The download is user-controlled and must not be stopped or restarted. After all
 chunks arrive, the next steps are full SHA/manifest verification, complete audit,
 reference numerics (MXFP4/Q4_K/Q6_K, GDP/DSA, latent MoE, NextN), a correct CPU

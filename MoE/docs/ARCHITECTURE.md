@@ -199,8 +199,10 @@ softplus 衰减和门控；MoE 路由使用 sigmoid top-10、权重归一化和 
 | `streaming.py` | 精确 expert 片段并行读取（真实文件单元测试） | Windows IOCP/对齐直读生产内核未实现 |
 | `hetero.py` | 单 GEMM 任意行切分/代价最小化规划（常驻/PCIe流式两模式） | 无真实 SYCL/AVX 行切分内核，无硬件校准输入 |
 | `speculative.py` | 贪心/标准采样精确验证、自适应K、期望 token 规划 | NextN 图、GDP/DSA 状态回滚、真实采样器未接 |
+| `quant_mxfp4.py` + `tools/check_expert_slice.py` | 参考 MXFP4 解码；真实 layer3/expert0 up/down 读取/解码报告 `reports/expert-slice-check-layer3-expert0-2026-12-23.json` | Q4_K/Q6_K 内核、前向数值对拍未做 |
 
-测试：`pytest MoE/tests -q`（见提交记录）。全部为无权重单元测试，**不是模型推理**。
+测试：`pytest MoE/tests -q`（当前20项，见提交记录）。除 MXFP4 参考解码外全部为
+无权重单元测试；真实切片检查是存储/权重解码 smoke，**不是模型推理或数值前向验证**。
 
 ## 7. 公开参考（仅阅读，不下载/安装框架）
 

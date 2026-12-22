@@ -67,8 +67,9 @@
 | `moe_research/streaming.py` | `RangeReader` / `ExpertStreamer` 精确范围并行读 |
 | `moe_research/hetero.py` | 单 GEMM 行切分/设备代价最小化规划 |
 | `moe_research/speculative.py` | 贪心/采样精确验证、自适应预算、成本模型 |
+| `moe_research/quant_mxfp4.py` | GGML MXFP4参考解码；`tools/check_expert_slice.py` 已读取并解码真实 layer3/expert0（见 `reports/expert-slice-check-*.json`） |
 
-离线测试：在仓库根执行 `python -m pytest MoE/tests -q`（当前16项，无需权重/GPU）。
+离线测试：在仓库根执行 `python -m pytest MoE/tests -q`（当前20项，无需权重/GPU）。
 **这些是策略/正确性原语，不是推理结果；尚未把研究原语接入真实模型内核。**
 
 ## 状态与下一步
