@@ -484,45 +484,6 @@ void Session::linear_w4a8(const QuantTensor& w, const float* x, float* y) {
     const int8_t* qxv = qx.data();
     const int32_t* xsumv = xsum.data();
     const uint64_t row_code_bytes = cols / 2;
-    uint8_t weight_mask = 0xFF;
-    if (const char* mv = std::getenv("LUONNOTAR_WEIGHT_MASK")) {
-        long m = std::atol(mv);
-        if (m > 0 && m <= 255) weight_mask = (uint8_t)m;
-    }
-    uint8_t weight_or = 0;
-    if (const char* ov = std::getenv("LUONNOTAR_WEIGHT_OR")) {
-        long m = std::atol(ov);
-        if (m > 0 && m <= 255) weight_or = (uint8_t)m;
-    }
-    if (std::getenv("LUONNOTAR_MASK_FFN_ONLY")) {
-        const bool is_ffn = w.index < engine->entries.size() &&
-            std::strstr(engine->entries[w.index].name, ".ffn_") != nullptr;
-        if (!is_ffn) {
-            weight_mask = 0xFF;
-            weight_or = 0;
-        }
-    }
-    if (const char* ml = std::getenv("LUONNOTAR_WEIGHT_MASK_LAYERS")) {
-        bool in_list = false;
-        unsigned int layer = 0;
-        if (w.index < engine->entries.size() &&
-            std::sscanf(engine->entries[w.index].name, "blk.%u.", &layer) == 1) {
-            const char* p = ml;
-            while (*p) {
-                while (*p == ',' || *p == ' ' || *p == ';') ++p;
-                if (!*p) break;
-                char* end = nullptr;
-                long v = std::strtol(p, &end, 10);
-                if (end == p) break;
-                if (v >= 0 && (unsigned long)v == layer) in_list = true;
-                p = end;
-            }
-        }
-        if (!in_list) {
-            weight_mask = 0xFF;
-            weight_or = 0;
-        }
-    }
     auto cpu_row = [&](uint64_t r) -> float {
         const uint8_t* row_codes = codes + r * row_code_bytes;
         const float* row_scales = scales + r * groups;
@@ -535,11 +496,7 @@ void Session::linear_w4a8(const QuantTensor& w, const float* x, float* y) {
             const int8_t* gx = qxv + (uint64_t)g * 256;
             __m256i prod = _mm256_setzero_si256();
             for (uint32_t c = 0; c < 4; ++c) {
-                __m256i packed = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gc + c * 32));
-                if (weight_mask != 0xFF)
-                    packed = _mm256_and_si256(packed, _mm256_set1_epi8((char)weight_mask));
-                if (weight_or)
-                    packed = _mm256_or_si256(packed, _mm256_set1_epi8((char)weight_or));
+                const __m256i packed = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gc + c * 32));
                 const __m256i lo = _mm256_and_si256(packed, mask0f);
                 const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(packed, 4), mask0f);
                 const __m256i xlo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gx + c * 64));
@@ -601,75 +558,6 @@ void Session::linear_w4a8(const QuantTensor& w, const float* x, float* y) {
                          xsumv[0], (double)debug_ref[0], (double)y[0], (double)y[1], (double)debug_ref[1]);
         }
     }
-}
-
-void Session::linear_w4a8_groups(const QuantTensor& w, const float* x,
-                                 const uint32_t* gids, uint32_t ngid, float* y) {
-    if (w.cols != w.groups * 256 || !gids || !ngid) {
-        throw std::runtime_error("bad sparse-group linear arguments");
-    }
-    quantize_input(x, w.cols);
-    const float scale_x = act_scale;
-    const uint64_t rows = w.rows;
-    const uint32_t cols = w.cols;
-    const uint32_t groups = w.groups;
-    const int nthreads = (int)engine->threads;
-    const uint8_t* codes = w.codes;
-    const float* scales = w.scales;
-    const float* biases = w.biases;
-    const int8_t* qxv = qx.data();
-    const int32_t* xsumv = xsum.data();
-    const uint64_t row_code_bytes = cols / 2;
-    auto cpu_row = [&](uint64_t r) -> float {
-        const uint8_t* row_codes = codes + r * row_code_bytes;
-        const float* row_scales = scales + r * groups;
-        const float* row_biases = biases + r * groups;
-        float acc = 0.0f;
-#if defined(__AVXVNNI__) && (defined(__x86_64__) || defined(_M_X64))
-        const __m256i mask0f = _mm256_set1_epi8(0x0f);
-        for (uint32_t j = 0; j < ngid; ++j) {
-            const uint32_t g = gids[j];
-            const uint8_t* gc = row_codes + (uint64_t)g * 128;
-            const int8_t* gx = qxv + (uint64_t)g * 256;
-            __m256i prod = _mm256_setzero_si256();
-            for (uint32_t c = 0; c < 4; ++c) {
-                const __m256i packed = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gc + c * 32));
-                const __m256i lo = _mm256_and_si256(packed, mask0f);
-                const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(packed, 4), mask0f);
-                const __m256i xlo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gx + c * 64));
-                const __m256i xhi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(gx + c * 64 + 32));
-                prod = _mm256_dpbusd_epi32(prod, lo, xlo);
-                prod = _mm256_dpbusd_epi32(prod, hi, xhi);
-            }
-            __m128i s = _mm_add_epi32(_mm256_castsi256_si128(prod), _mm256_extracti128_si256(prod, 1));
-            s = _mm_hadd_epi32(s, s);
-            s = _mm_hadd_epi32(s, s);
-            const int32_t dot = _mm_cvtsi128_si32(s);
-            acc += row_scales[g] * (float)dot + row_biases[g] * (float)xsumv[g];
-        }
-#else
-        for (uint32_t j = 0; j < ngid; ++j) {
-            const uint32_t g = gids[j];
-            int32_t dot = 0;
-            const uint8_t* gc = row_codes + (uint64_t)g * 128;
-            const int8_t* gx = qxv + (uint64_t)g * 256;
-            for (uint32_t c = 0; c < 4; ++c) {
-                const uint8_t* pc = gc + c * 32;
-                const int8_t* px = gx + c * 64;
-                for (uint32_t l = 0; l < 32; ++l) {
-                    dot += (int32_t)(pc[l] & 0x0fu) * (int32_t)px[l];
-                    dot += (int32_t)(pc[l] >> 4) * (int32_t)px[l + 32];
-                }
-            }
-            acc += row_scales[g] * (float)dot + row_biases[g] * (float)xsumv[g];
-        }
-#endif
-        return scale_x * acc;
-    };
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nthreads)
-#endif
-    for (int64_t r = 0; r < (int64_t)rows; ++r) y[r] = cpu_row((uint64_t)r);
 }
 
 void Session::linear_w4a8_batch(const QuantTensor& w, const float* x, uint32_t T, float* y) {
@@ -985,30 +873,7 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err,
 
         const uint32_t window_start = (pos + 1 > h.n_swa) ? (pos + 1 - h.n_swa) : 0u;
         const float attn_scale = 1.0f / std::sqrt((float)head_dim);
-        uint32_t layer_limit = h.n_layer;
-        if (const char* lv = std::getenv("LUONNOTAR_LAYER_LIMIT")) {
-            long n = std::atol(lv);
-            if (n > 0 && n < (long)layer_limit) layer_limit = (uint32_t)n;
-        }
-        uint32_t ffn_keep_rows = n_ffn;
-        if (const char* fv = std::getenv("LUONNOTAR_FFN_KEEP_ROWS")) {
-            long n = std::atol(fv);
-            if (n > 0) ffn_keep_rows = (uint32_t)std::min<long>((long)n_ffn, n);
-            ffn_keep_rows = ffn_keep_rows / 256u * 256u;
-            if (ffn_keep_rows < 256u) ffn_keep_rows = 256u;
-        }
-        float ffn_output_scale = 1.0f;
-        if (const char* fs = std::getenv("LUONNOTAR_FFN_OUTPUT_SCALE")) {
-            float v = std::strtof(fs, nullptr);
-            if (v > 0.0f) ffn_output_scale = v;
-        }
-        uint32_t dynamic_ffn_groups = 0;
-        if (const char* dg = std::getenv("LUONNOTAR_FFN_DYNAMIC_GROUPS")) {
-            long n = std::atol(dg);
-            if (n > 0) dynamic_ffn_groups = (uint32_t)n;
-        }
-        for (uint32_t il = 0; il < layer_limit; ++il) {
-            if (approx_layer_skipped(il)) continue;
+        for (uint32_t il = 0; il < h.n_layer; ++il) {
             const bool is_local = is_local_layer(il);
             const std::string attn_norm_name = layer_tensor("attn_norm", il);
             const std::string attn_q_name = layer_tensor("attn_q", il);
@@ -1174,72 +1039,18 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err,
             rmsnorm(tmp.data(), nullptr, n_embd, h.post_eps, norm.data());
             for (uint32_t i = 0; i < n_embd; ++i) hidden[i] = residual[i] + norm[i] * post_attn_w[i];
 
-            if (!approx_ffn_skipped(il)) {
-                rmsnorm(hidden.data(), ffn_norm_w, n_embd, h.rms_eps, norm.data());
-                if (dynamic_ffn_groups > 0) {
-                    // Lossy per-token dynamic FFN: gate is evaluated at full
-                    // width; only the top groups by |gate| get an up projection
-                    // and contribute through a sparse-group down projection.
-                    const uint32_t ng = n_ffn / 256;
-                    const uint32_t G = std::min(dynamic_ffn_groups, ng);
-                    linear_w4a8(wfg, norm.data(), ffn_gate.data());
-                    std::vector<std::pair<float, uint32_t>> scores(ng);
-                    for (uint32_t g = 0; g < ng; ++g) {
-                        float s = 0.0f;
-                        // Gate is a SiLU pre-activation: large negative values
-                        // contribute almost nothing after SiLU. Score by the
-                        // positive gate mass rather than absolute magnitude.
-                        for (uint32_t i = 0; i < 256; ++i)
-                            s += silu(ffn_gate[g * 256 + i]);
-                        scores[g] = {s, g};
-                    }
-                    std::partial_sort(scores.begin(), scores.begin() + G, scores.end(),
-                                      [](const auto& a, const auto& b) { return a.first > b.first; });
-                    std::vector<uint32_t> gids;
-                    gids.reserve(G);
-                    for (uint32_t j = 0; j < G; ++j) gids.push_back(scores[j].second);
-                    std::sort(gids.begin(), gids.end());
-                    std::fill(ffn_act.begin(), ffn_act.end(), 0.0f);
-                    const uint64_t up_row_code_bytes = wfu.cols / 2;
-                    for (uint32_t gid : gids) {
-                        QuantTensor part = wfu;
-                        part.rows = 256;
-                        part.codes = wfu.codes + (size_t)gid * 256 * up_row_code_bytes;
-                        part.scales = wfu.scales + (size_t)gid * 256 * wfu.groups;
-                        part.biases = wfu.biases + (size_t)gid * 256 * wfu.groups;
-                        part.index = (uint32_t)-1;
-                        linear_w4a8(part, norm.data(), ffn_up.data() + (size_t)gid * 256);
-                        for (uint32_t i = 0; i < 256; ++i) {
-                            const uint32_t idx = gid * 256 + i;
-                            ffn_act[idx] = silu(ffn_gate[idx]) * ffn_up[idx];
-                        }
-                    }
-                    linear_w4a8_groups(wfd, ffn_act.data(), gids.data(), G, ffn_down.data());
-                } else {
-                    QuantTensor wfgp = wfg, wfup = wfu;
-                    if (ffn_keep_rows < n_ffn) {
-                        // Lossy FFN neuron-width pruning: keep a contiguous prefix
-                        // of FFN rows in gate/up; skipped activations contribute 0
-                        // to the (still full-width) down projection. Force CPU for
-                        // these partial tensors because GPU slices are full-row.
-                        wfgp.rows = wfup.rows = ffn_keep_rows;
-                        wfgp.index = wfup.index = (uint32_t)-1;
-                    }
-                    linear_w4a8(wfgp, norm.data(), ffn_gate.data());
-                    linear_w4a8(wfup, norm.data(), ffn_up.data());
-                    if (e.debug_ffn) {
-                        for (uint32_t i = 0; i < n_ffn; ++i)
-                            ffn_act[i] = i < ffn_keep_rows ? silu(ffn_up[i]) * ffn_gate[i] : 0.0f;
-                    } else {
-                        for (uint32_t i = 0; i < n_ffn; ++i)
-                            ffn_act[i] = i < ffn_keep_rows ? silu(ffn_gate[i]) * ffn_up[i] : 0.0f;
-                    }
-                    linear_w4a8(wfd, ffn_act.data(), ffn_down.data());
-                }
-                rmsnorm(ffn_down.data(), nullptr, n_embd, h.post_eps, norm.data());
-                for (uint32_t i = 0; i < n_embd; ++i)
-                    hidden[i] = hidden[i] + ffn_output_scale * norm[i] * post_ffw_w[i];
+            rmsnorm(hidden.data(), ffn_norm_w, n_embd, h.rms_eps, norm.data());
+            linear_w4a8(wfg, norm.data(), ffn_gate.data());
+            linear_w4a8(wfu, norm.data(), ffn_up.data());
+            if (e.debug_ffn) {
+                for (uint32_t i = 0; i < n_ffn; ++i) ffn_act[i] = silu(ffn_up[i]) * ffn_gate[i];
+            } else {
+                for (uint32_t i = 0; i < n_ffn; ++i) ffn_act[i] = silu(ffn_gate[i]) * ffn_up[i];
             }
+            linear_w4a8(wfd, ffn_act.data(), ffn_down.data());
+            rmsnorm(ffn_down.data(), nullptr, n_embd, h.post_eps, norm.data());
+            for (uint32_t i = 0; i < n_embd; ++i) hidden[i] = hidden[i] + norm[i] * post_ffw_w[i];
+
             if (capture) {
                 for (uint32_t c = 0; c < kCaptureLayerCount; ++c) {
                     if (il == kCaptureLayers[c]) {

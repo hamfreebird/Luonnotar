@@ -29,40 +29,6 @@ struct GpuBackend;
 inline constexpr uint32_t kCaptureLayerCount = 5;
 inline constexpr uint32_t kCaptureLayers[kCaptureLayerCount] = {1u, 13u, 25u, 37u, 49u};
 
-// Experimental lossy routing: comma-separated layer indices to skip entirely.
-// A skipped transformer block passes its residual stream through unchanged.
-inline bool approx_layer_skipped(uint32_t il) {
-    const char* spec = std::getenv("LUONNOTAR_SKIP_LAYERS");
-    if (!spec || !*spec) return false;
-    const char* p = spec;
-    while (*p) {
-        while (*p == ',' || *p == ' ' || *p == ';') ++p;
-        if (!*p) break;
-        char* end = nullptr;
-        long v = std::strtol(p, &end, 10);
-        if (end == p) break;
-        if (v >= 0 && (uint32_t)v == il) return true;
-        p = end;
-    }
-    return false;
-}
-
-inline bool approx_ffn_skipped(uint32_t il) {
-    const char* spec = std::getenv("LUONNOTAR_SKIP_FFN_LAYERS");
-    if (!spec || !*spec) return false;
-    const char* p = spec;
-    while (*p) {
-        while (*p == ',' || *p == ' ' || *p == ';') ++p;
-        if (!*p) break;
-        char* end = nullptr;
-        long v = std::strtol(p, &end, 10);
-        if (end == p) break;
-        if (v >= 0 && (uint32_t)v == il) return true;
-        p = end;
-    }
-    return false;
-}
-
 struct Engine {
     LNFHeader header{};
     std::vector<LNFTensorEntry> entries;
@@ -157,10 +123,6 @@ private:
                           uint32_t feature_tail_count = 0);
     void quantize_input(const float* x, uint32_t n);
     void linear_w4a8(const QuantTensor& w, const float* x, float* y);
-    // Experimental sparse FFN down projection: compute only the listed
-    // 256-wide input groups. CPU-only, for dynamic neuron-group selection.
-    void linear_w4a8_groups(const QuantTensor& w, const float* x,
-                            const uint32_t* gids, uint32_t ngid, float* y);
     void rmsnorm(const float* x, const float* weight, uint32_t n, float eps, float* y);
     void apply_rope(float* x, uint32_t n_heads, uint32_t head_dim);
     void apply_qknorm(float* x, uint32_t n_heads, const float* weight, uint32_t head_dim);

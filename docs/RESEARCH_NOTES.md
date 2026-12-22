@@ -160,3 +160,17 @@ speculator by itself.
   编程助手...` (120 tokens/53.28s, decode0.375s/token). Dynamic per-token group
   selection is not quality-usable at these ratios and gate-full execution also
   limits the theoretical speedup; no acceptance candidate yet.
+
+## User decision after round 12: no quality-degrading approximations
+
+The user permanently excluded pruning, skipping, lower-than-Q4 weight caches,
+dynamic FFN group dropping, early exit, and direct DFlash draft output. Only
+quality-preserving optimizations are allowed (floating-point reassociation,
+kernel fusion, layout/scheduling, CPU–GPU parallelism, with no intentional
+loss of effective precision). Per this decision:
+
+- all four derived pruning LNF caches and `ffn-group-importance.json` were
+  deleted from the workspace parent (main LNF/DFlash/mmproj/sidecars untouched);
+- the pruning/ranking scripts and the lossy routing/weight-mask/dynamic-FFN C++
+  switches were removed from the source tree;
+- the negative-result record above is retained only as documentation.
