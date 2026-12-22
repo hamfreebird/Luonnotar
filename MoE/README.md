@@ -1,42 +1,83 @@
 # Luonnotar MoE 研究（`moe-mistral5`）
 
-本目录是 Luonnotar 仓库的新研究分支。旧 `master`（`cfc3247`）与
-Muse Glimmer 1.5 的 Luonnotar 框架、实验记录和结果保持不动；本分支只增加
-MoE 研究内容。模型权重不进入 Git。
+本分支已全面转向 `mistral-5-nano:95b-a7b-q4_K_M`（Ollama 标签；真实 GGUF
+架构 `nemochonk`）。旧 `master`（`cfc3247`）的 Muse Glimmer 1.5 dense 框架与
+成果保持不变并已归档；这里只增加新模型研究内容，模型权重不进入 Git。
 
-## 当前目标模型
+## 已验证的模型事实
 
-用户正在自行下载的下一模型：
+用户正在下载（**不得终止或重启**）：
 
-- Ollama 标签：`mistral-5-nano:95b-a7b-q4_K_M`
-- Ollama registry manifest：`library/mistral-5-nano:95b-a7b-q4_K_M`
-- 模型层：`application/vnd.ollama.image.model`
-- 摘要：`sha256:958508076de80ddcc73e78727ef4e9673877253e21d34a97520a75a46936d9b8`
-- 模型层大小：**53,016,190,400 字节（约 49.38 GiB）**
-- 参考文件：`docs/model-manifest.json`
+- Ollama tag：`mistral-5-nano:95b-a7b-q4_K_M`
+- 下载目录：`D:\Dev\Luonnotar\library-mistral-5-nano-95b-a7b-q4_K_M`
+- manifest：`docs/model-manifest.json`；模型层 **53,016,190,400 字节**，
+  digest `sha256:958508076de80ddcc73e78727ef4e9673877253e21d34a97520a75a46936d9b8`
+- 已只读解析下载前缀并核实完整张量索引，详见
+  [reports/model-audit-2026-12-23.md](reports/model-audit-2026-12-23.md)
+  与 `JSON` 数据；索引总长与 manifest **逐字节一致**。
 
-该文件比本机可见内存（31.82 GiB）还大，也不属于 8 GB VRAM 的驻留范围。
-完整的 SSD → RAM → GPU 分层与可证明正确的流式调度是第一阶段核心问题。
-当前仍在下载；本项目不下载、不重启、不终止该下载。
+- 41 blocks（含第40 NextN）：主干为 **32 GDP + 8 DSA**；3-stream wide residual。
+- 4 个稠密 FFN（0,1,38,39）、8 个仅 GDP 无 FFN 层、**28 个主干 Latent-MoE**；
+  NextN block 自身也带 DSA+MoE。
+- 每 MoE 层 512 个路由专家、top-10 + 1 共享；latent 768、expert FFN 4096、
+  squared-ReLU；权重 scale3.16、norm on；router bias 空间 `score`。
+- 路由专家是 **MXFP4**：58 个张量共 49,627,004,928 字节；每个 up+down 对
+  **3,342,336 字节**。非路由权重约 3.37GB；内置 NextN block约1.76GB。
+- 上下文上限 1,048,576；用户首阶段范围 4K/16K。Tokenizer `tekken-num3`,
+  vocab262144。
 
-## 已确认的需求
+路由专家总量（46.22GiB）超过 31.82GiB RAM + 8GB 级 VRAM 的全部容量；即使按
+理想上界也至少约 9.6GiB 路由专家必须留在 SSD。单次普通 token 的 top-10 路由
+专家读取量约 0.936GB（不含共享/dense/GDP/DSA/输出）。这就是新架构的核心约束。
 
-1. 硬件仍为 Arc A750 8 GB + i5-12490F + 32 GB RAM + Windows 11。
-2. 继续采用 Windows 原生实现，提供文本 CLI、本机 OpenAI 兼容服务（含流式）
-   和可复现基准；首要上下文为 4K/16K，工具调用、视觉与 DFlash 暂缓。
-3. 质量优先：保持完整权重和计算语义，**不剪枝、不降位、不丢专家**。
-   只做无损缓存、预取、融合、调度与并行优化。
-4. 只验证并优化 `mistral-5-nano:95b-a7b-q4_K_M`；内部保持清晰分层，但
-   不承诺支持其他 MoE 模型。
-5. 本轮先建立可运行、可测速基线，不设硬 tok/s 门槛。
-6. 开发过程持续在本分支提交并推送到 `origin`；旧 `master` 不修改。
+## 用户约束（已确认）
 
-## 状态
+1. Windows 原生、文本优先；首个里程碑：文本 CLI + 本机 OpenAI 兼容流式服务 +
+   可复现基准；先 4K/16K；工具调用、视觉、外部 DFlash 暂缓。
+2. **保持完整权重和计算语义，不剪枝、不降位、不丢专家、不用有损近似。**
+   只做无损缓存、预取、融合、调度与并行；自投机草稿必须经完整 target 验证。
+3. 只针对本模型，不承诺其他 MoE；本轮先求可运行、可测速基线，不设硬 tok/s。
+4. 在当前 `moe-mistral5` 分支持续 commit/push；旧 `master` 不修改。
 
-截至 2026-12-23 本轮归档收尾时，权重仍在用户下载器中；本目录先提交
-需求、外部模型清单、资源预算、正确性/测量协议与工作分解。**尚未声称**
-任何 MoE 加载、数值正确性或性能结果。
+## 四个研究重点
 
-后续实现顺序见 [docs/PLAN.md](docs/PLAN.md)。模型下载完成后先只读检查
-GGUF 元数据/张量布局，再确定实际内核与数据布局；不从标签臆测层数、专家数、
-激活参数量或量化格式。
+完整设计、容量推导、正确性风险与优先级：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+1. **自投机解码**：用模型内置 NextN/MTP block 生成草稿，不依赖外部 drafter；
+   完整 target 做贪心/标准 speculative sampling 精确验证；GDP 递归状态、DSA
+   KV/indexer 必须可回滚；按接受率/草稿成本自适应 K。草稿的正确性不进入输出。
+2. **细粒度 CPU–GPU 异构协同**：静态/共享权重优先驻留 GPU；RAM 内热专家由 CPU
+   计算，GPU 侧只算驻留/值得搬运的专家；按输出行切分单个 GEMM 并最小化慢侧
+   完工时间；按实测带宽/PCIe/启动开销校准（尚无真实硬件校准或速度声明）。
+3. **稀疏感知专家缓存**：GPU 热层 + RAM 暖层，有界容量、LFU 老化 + 近因、提升/
+   降级；用 router 分数预取邻近候选，但真实 top-10 永不改变；缓存指标包括
+   GPU/RAM/SSD 命中、字节/延迟与预取浪费。
+4. **专家流式加载**：只读被选专家的 up/down 精确字节范围（各1,671,168 字节），
+   有界并发/预取/暂存；prefill 按专家聚合 token 减少重复读取；decode 利用
+   跨 token 局部性、热专家驻留与 NextN 草稿路由线索做预取。
+
+## 当前已提交且可测试的准备代码
+
+| 文件 | 状态 |
+| --- | --- |
+| `moe_research/gguf_index.py` | 只读 GGUF v3 索引、MXFP4/Q4_K/Q6_K 核算、分块可信前缀 |
+| `moe_research/model_layout.py` | 逐层角色与专家精确文件范围 |
+| `moe_research/audit.py` + `tools/audit_model.py` | 审计报告/JSON 生成、manifest 总长校验 |
+| `moe_research/cache.py` | `SparseAwareExpertCache`、LFU-aging、预取/lookahead |
+| `moe_research/streaming.py` | `RangeReader` / `ExpertStreamer` 精确范围并行读 |
+| `moe_research/hetero.py` | 单 GEMM 行切分/设备代价最小化规划 |
+| `moe_research/speculative.py` | 贪心/采样精确验证、自适应预算、成本模型 |
+
+离线测试：在仓库根执行 `python -m pytest MoE/tests -q`（当前16项，无需权重/GPU）。
+**这些是策略/正确性原语，不是推理结果；尚未把研究原语接入真实模型内核。**
+
+## 状态与下一步
+
+权重仍在用户下载中。已完成：研究分支、收尾报告提交、模型只读审计、四项技术
+的研究原语与单元测试、README/架构文档更新。尚未完成：完整 SHA/摘要校验、参考
+数值对拍、真实 CPU/GPU 前向与基准、服务。
+
+下一步按 [docs/PLAN.md](docs/PLAN.md) 执行：权重完整后重跑审计 → 真实张量/量化
+解码与参考数值 → 可运行正确性基线 → SSD/RAM/GPU 缓存与异构调度 → NextN 自投机
+→ CLI/OpenAI 服务/基准。公开架构实现参考连接见架构文档 §7，仅作参考，未下载或
+安装外部框架。

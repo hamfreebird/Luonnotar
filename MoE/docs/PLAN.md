@@ -1,37 +1,78 @@
 # MoE 研究计划
 
-## 资源约束（先算账）
+更新：2026-12-23。实际模型审计见
+[model-audit-2026-12-23.md](../reports/model-audit-2026-12-23.md)，技术设计见
+[ARCHITECTURE.md](ARCHITECTURE.md)。
 
-模型层为 53,016,190,400 字节 ≈ 49.38 GiB；本机可见 RAM 为 31.82 GiB，
-VRAM 为 8 GB 级。即使把所有可用 RAM 与 VRAM 都用于模型，也放不下整个
-模型，更不用说 KV cache、计算缓冲、操作系统和浏览器/桌面进程。因此：
+## 已核实的资源约束
 
-- “全部常驻”不可行，必须把一部分权重留在 NVMe 上按需读取；
-- 不能把普通 mmap 直接当作答案：随机访问/缺页会放大读放大，需测顺序、
-  随机读和可用队列深度；
-- 需要同时决定注意力/共享权重、热专家、冷专家与路由前预取的层次；
-- 显存预算必须给 KV cache 和临时缓冲留余量，不能为了驻留专家导致 OOM。
+模型层 53,016,190,400 字节（49.36GiB 权重）；真实结构不是 attention-only：
+40 个主干 block（32 GDP + 8 DSA）加 1 个内置 NextN/MTP block；28 个主干
+Latent-MoE 层，每层512路由专家、top-10+1共享，路由专家为 MXFP4。
 
-上述为容量下界推理；精确层数、专家数、张量类型、激活字节数必须在 GGUF
-下载完成后只读解析，不依据标签猜测。
+- 路由专家 46.219GiB，非路由权重约3.138GiB；每 expert up+down 3,342,336B。
+- 31.82GiB 可见 RAM 加 8GB 级 VRAM，即使忽略 OS/KV/激活/缓冲，仍有至少约
+  9.6GiB 路由专家无法同时驻留。**全驻留不可行，必须 SSD→RAM→GPU 分层。**
+- 普通 trunk token 的 top-10 路由专家至少 935,854,080 字节（不含共享/dense/
+  GDP/DSA/output）。若全部 miss，路由专家单独就决定约 0.94GB/token 的 SSD 读；
+  1GB/s 下上限约1.07token/s（忽略计算）。缓存命中率是速度的一阶因素。
+- 预填充时按 token 批量共享专家权重：均匀路由假设下每层 top-10 并集
+  t=16 约139个专家、t=64约367个、t=256约509个；需实测真实路由分布并选 chunk。
 
-## 工作分解
+## 技术路线
 
-1. **模型审计与格式确认**：解析完整 GGUF 头、超参数、tokenizer/chat
-   template、张量表、量化类型与尺寸；校验下载大小与摘要；记录总/激活参数
-   的实测依据。
-2. **参考正确性**：选一个最小配置，记录可复核的 top-k/logits 或贪心输出
-   基线；对路由、注意力、量化/反量化做单元检查。不下载额外模型来“跑分”。
-3. **单机可运行基线**：只读 mmap/按需读取的最小 CPU 路径，确认能稳定
-   完成文本生成和流式输出；测量冷/热页缓存与峰值内存，暴露读放大。
-4. **SSD→RAM→GPU 分层**：共享/密集层与热专家放 GPU 或 RAM；冷专家以
-   有界缓冲、合并/预取和异步 I/O 供给；先测顺序读与缺页行为，再选缓存策略。
-5. **服务化**：接入 Windows 原生文本 CLI/OpenAI 兼容服务，4K/16K 预设和
-   流式输出；保证原 Luonnotar master 不变。
-6. **可复现测量**：记录硬件、驱动、模型摘要、预设、页缓存状态、预热是否
-   计入、tok/s 分母与质量检查；与旧 dense 数据分开保存，不混为同一模型。
+1. **自投机解码**：内置 NextN/MTP 作为草稿；完整 target 验证（贪心：
+   接受最长匹配前缀 + 首个不匹配 correction/bonus；采样：min(1,p/q)+残差采样）。
+   GDP 递归状态与 conv ring、DSA K/V 与 indexer 必须精确回滚到已接受前缀；
+   NextN 自己的 DSA+MoE 流量计入草稿成本；初版保守 K=1，经真实接受率调
+   `AdaptiveDraftBudget`，不允许无验证接受。也可加 lookup/n-gram 回退草稿，
+   仍走完整 target 验证。
+2. **细粒度 CPU–GPU 异构**：静态/共享/dense 权重优先驻留 GPU；VRAM 内热专家
+   由 GPU 计算，RAM 中温暖专家直接由 CPU 计算（避免每次 PCIe 拷贝），冷 SSD
+   专家异步预取；单个 GEMM 可按任意输出行切分 CPU/GPU 并用
+   `hetero.plan_row_split/plan_linear` 最小化两设备完成时间；以实测设备和
+   PCIe 带宽/启动开销校准。先做单 token，再评估 prefill 批量 GPU 计算。
+3. **稀疏感知专家缓存**：GPU 热层 + RAM 暖层、有界槽数、LFU-aging+近因、
+   RAM命中提升 GPU、淘汰降级；router 分数仅用于预取邻近候选，不改变 top-10；
+   记录 GPU/RAM/SSD 命中、每 token 字节、预取命中/浪费、提降级次数。以真实
+   路由 trace 调容量/老化/准入；目标是在预算内最小化 SSD 读与等待。
+4. **专家流式加载**：`ExpertStreamer` 用精确范围读 up/down（各1,671,168B），
+   有界并发；生产内核需 Windows overlapped/IOCP、对齐大块、有界 pinned
+   staging、双缓冲与预取队列。prefill 按 expert 聚合同层 token 的 union，读
+   一次算多行；decode 跨 token 复用热专家，并用当前路由/投机草稿线索预取。
+   不用无控随机 mmap 作为默认方案。
+
+## 已完成的准备代码
+
+| 模块 | 功能 | 范围/限制 |
+| --- | --- | --- |
+| `gguf_index.py` | 只读 GGUF v3、分块可信前缀、量化字节核算 | 不读 payload、不做数值内核 |
+| `model_layout.py` | 逐层 GDP/DSA/MoE/NextN 识别、expert切片 | 正确性依赖 header；已用真实索引验证布局总长=manifest |
+| `audit.py`/`tools/audit_model.py` | 生成审计 JSON/MD（53,016,190,400 exact） | 目前为下载前缀快照；完成后重跑 |
+| `cache.py` | 分层稀疏感知缓存、LFU-aging、lookahead候选 | 不分配真实显存，待真实 trace 标定 |
+| `streaming.py` | 真实文件范围并行读、有界 in-flight | 生产 IOCP/直读内核待实现 |
+| `hetero.py` | 按行细粒度切分/设备代价最小化 | 假设模型，需本机校准；无 GPU/CPU kernel |
+| `speculative.py` | 精确贪婪/采样验证、自适应 K、期望收益 | NextN 图/状态回滚/真实 target 前向待实现 |
+
+离线测试：`python -m pytest MoE/tests -q`（16项，无权重/GPU要求）。
+
+## 实施顺序（权重与前向就绪后）
+
+1. **完整性/数值参考（P0）**：完整文件 SHA-256 与 manifest digest；重跑
+   audit（全部张量覆盖）；从真实 GGUF 读取 MXFP4/Q4_K/Q6_K；逐项对拍
+   GDP/DSA/宽残差/latent MoE/NextN 参考，先用小 token 输出 logits 验证。
+2. **可运行正确性基线（P0）**：Windows 原生最小 CPU 前向、tokenizer、chat
+   template；CLI 输出稳定；记录冷/热页缓存、峰值 RAM。没有正确性不调速度。
+3. **缓存与 I/O 基线（P1）**：实测 SSD QD1..N 随机/顺序读；采集真实路由 trace；
+   调 cache/prefetch；验证实际读取字节=选中专家范围；建立 CPU-only 流式基线。
+4. **GPU/异构（P1）**：C++20/SYCL MXFP4/Q4_K/Q6_K 算子；静态权重/状态安置；
+   行切分 GEMV/GEMM；GPU/CPU 并发、双缓冲与预取；用校准实测验证 planner。
+5. **自投机（P1/P2）**：实现 NextN 图；先贪心精确验证，再采样；状态快照/回滚；
+   正确性对拍通过后测接受率、每轮成本与端到端收益；不预设一定能提速。
+6. **服务/基准（P1）**：4K/16K 文本 CLI + OpenAI兼容流式服务；严格多轮/冷热
+   状态分开报告；与外部框架只能用同口径数据比较。
 
 ## 当前阻塞
 
-截至 2026-12-23，权重仍在下载中；不得据此推断模型架构或速度。模型完成后
-的第一步是只读审计，不改变下载目录内的权重。
+权重仍在用户下载目录持续写入（进程只读监控，不停止/重启）。目前没有 MoE
+推理结果；任何后续速度数字必须等完整权重、数值正确性与可复现基准全部到位。

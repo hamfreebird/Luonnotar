@@ -1,0 +1,919 @@
+{
+  "schema": "luonnotar-moe-audit-v1",
+  "source": "D:\\Dev\\Luonnotar\\library-mistral-5-nano-95b-a7b-q4_K_M\\model-958508076de8.gguf.part",
+  "read_only": true,
+  "download_snapshot": {
+    "snapshot_file_bytes": 10208935936,
+    "completed_chunks": 1217,
+    "contiguous_completed_chunks": 1217,
+    "chunk_size_bytes": 8388608,
+    "verified_contiguous_bytes": 10208935936,
+    "is_complete_by_chunk_count": null,
+    "readable_prefix_policy": "ollama-dl completed-chunk state; contiguous chunks from index 0"
+  },
+  "gguf": {
+    "version": 3,
+    "metadata_end": 19182566,
+    "tensor_info_end": 19268626,
+    "data_offset": 19268640,
+    "file_size_observed": 10208935936,
+    "readable_prefix_bytes": 10208935936,
+    "tensor_count": 1075,
+    "weight_bytes_indexed": 52996917292,
+    "layout_total_bytes": 53016190400,
+    "manifest_size_bytes": 53016190400,
+    "matches_manifest_size": true,
+    "offset_gap_count_or_bytes_check": {
+      "gap_bytes": 4468,
+      "logical_end": 53016190400
+    },
+    "all_tensors_covered_by_verified_prefix": false
+  },
+  "model": {
+    "architecture": "nemochonk",
+    "name": "NemoChonk Nano 95B A7B Preview",
+    "size_label": "95B-A7B",
+    "license_name": "mistral-5-ecosystem-open-weight-license",
+    "n_tensors": 1075,
+    "n_weight_elements": 98492739727,
+    "quantization_version": 2,
+    "file_type": 15,
+    "hyperparameters": {
+      "block_count": 41,
+      "context_length": 1048576,
+      "embedding_length": 3072,
+      "feed_forward_length": [
+        12288,
+        12288,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        12288,
+        12288,
+        0
+      ],
+      "attention.head_count": 16,
+      "attention.head_count_kv": [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1
+      ],
+      "rope.freq_base": 10000.0,
+      "attention.layer_norm_rms_epsilon": 9.999999747378752e-06,
+      "attention.key_length": 256,
+      "attention.value_length": 256,
+      "nextn_predict_layers": 1,
+      "expert_count": 512,
+      "expert_used_count": 10,
+      "expert_shared_count": 1,
+      "expert_feed_forward_length": [
+        0,
+        0,
+        0,
+        4096,
+        4096,
+        4096,
+        0,
+        4096,
+        4096,
+        4096,
+        4096,
+        0,
+        4096,
+        4096,
+        4096,
+        4096,
+        0,
+        4096,
+        4096,
+        4096,
+        4096,
+        0,
+        4096,
+        4096,
+        4096,
+        4096,
+        0,
+        4096,
+        4096,
+        4096,
+        4096,
+        0,
+        4096,
+        4096,
+        4096,
+        0,
+        4096,
+        4096,
+        0,
+        0,
+        4096
+      ],
+      "expert_weights_scale": 3.1600000858306885,
+      "expert_weights_norm": true,
+      "expert_gating_func": 2,
+      "moe_latent_size": 768,
+      "attention.indexer.head_count": 4,
+      "attention.indexer.key_length": 128,
+      "attention.indexer.top_k": 2048,
+      "attention.layer_norm_epsilon": 9.999999974752427e-07,
+      "ssm.conv_kernel": 4,
+      "ssm.group_count": 24,
+      "ssm.state_size": 128,
+      "ssm.time_step_rank": 24,
+      "ssm.inner_size": 1536,
+      "router_bias_space": "score",
+      "hyper_connection.count": 3,
+      "vocab_size": 262144
+    },
+    "tokenizer": {
+      "tokenizer.ggml.merges": {
+        "count": 532391,
+        "content_skipped": true
+      },
+      "tokenizer.ggml.bos_token_id": 1,
+      "tokenizer.ggml.eos_token_id": 2,
+      "tokenizer.ggml.unknown_token_id": 0,
+      "tokenizer.ggml.padding_token_id": 11,
+      "tokenizer.ggml.tokens": {
+        "count": 262144,
+        "content_skipped": true
+      }
+    },
+    "packed_quant_layouts_seen": {}
+  },
+  "quant_bytes": {
+    "F32": {
+      "tensors": 531,
+      "elements": 48250375,
+      "bytes": 193001500
+    },
+    "Q6_K": {
+      "tensors": 39,
+      "elements": 1350303744,
+      "bytes": 1107671040
+    },
+    "Q4_K": {
+      "tensors": 375,
+      "elements": 3678646272,
+      "bytes": 2069238528
+    },
+    "F16": {
+      "tensors": 72,
+      "elements": 648,
+      "bytes": 1296
+    },
+    "MXFP4": {
+      "tensors": 58,
+      "elements": 93415538688,
+      "bytes": 49627004928
+    }
+  },
+  "topology": {
+    "n_layers_all": 41,
+    "n_trunk_layers": 40,
+    "n_nextn_layers": 1,
+    "layer_roles": {
+      "trunk_dense_ffn": [
+        0,
+        1,
+        38,
+        39
+      ],
+      "trunk_gdp_only": [
+        2,
+        6,
+        11,
+        16,
+        21,
+        26,
+        31,
+        35
+      ],
+      "trunk_moe": [
+        3,
+        4,
+        5,
+        7,
+        8,
+        9,
+        10,
+        12,
+        13,
+        14,
+        15,
+        17,
+        18,
+        19,
+        20,
+        22,
+        23,
+        24,
+        25,
+        27,
+        28,
+        29,
+        30,
+        32,
+        33,
+        34,
+        36,
+        37
+      ],
+      "nextn_mtp": [
+        40
+      ]
+    },
+    "layers": [
+      {
+        "index": 0,
+        "role": "trunk_dense_ffn",
+        "mixer": "gdp",
+        "ffn": "dense_relu2",
+        "has_nextn": false,
+        "tensor_count": 21
+      },
+      {
+        "index": 1,
+        "role": "trunk_dense_ffn",
+        "mixer": "gdp",
+        "ffn": "dense_relu2",
+        "has_nextn": false,
+        "tensor_count": 21
+      },
+      {
+        "index": 2,
+        "role": "trunk_gdp_only",
+        "mixer": "gdp",
+        "ffn": "none",
+        "has_nextn": false,
+        "tensor_count": 15
+      },
+      {
+        "index": 3,
+        "role": "trunk_moe",
+        "mixer": "dsa",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 4,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 5,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 6,
+        "role": "trunk_gdp_only",
+        "mixer": "gdp",
+        "ffn": "none",
+        "has_nextn": false,
+        "tensor_count": 15
+      },
+      {
+        "index": 7,
+        "role": "trunk_moe",
+        "mixer": "dsa",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 8,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 9,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 10,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 11,
+        "role": "trunk_gdp_only",
+        "mixer": "gdp",
+        "ffn": "none",
+        "has_nextn": false,
+        "tensor_count": 15
+      },
+      {
+        "index": 12,
+        "role": "trunk_moe",
+        "mixer": "dsa",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 13,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 14,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 15,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 16,
+        "role": "trunk_gdp_only",
+        "mixer": "gdp",
+        "ffn": "none",
+        "has_nextn": false,
+        "tensor_count": 15
+      },
+      {
+        "index": 17,
+        "role": "trunk_moe",
+        "mixer": "dsa",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 18,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 19,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 20,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 21,
+        "role": "trunk_gdp_only",
+        "mixer": "gdp",
+        "ffn": "none",
+        "has_nextn": false,
+        "tensor_count": 15
+      },
+      {
+        "index": 22,
+        "role": "trunk_moe",
+        "mixer": "dsa",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 23,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 24,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 25,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 26,
+        "role": "trunk_gdp_only",
+        "mixer": "gdp",
+        "ffn": "none",
+        "has_nextn": false,
+        "tensor_count": 15
+      },
+      {
+        "index": 27,
+        "role": "trunk_moe",
+        "mixer": "dsa",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 28,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 29,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 30,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 31,
+        "role": "trunk_gdp_only",
+        "mixer": "gdp",
+        "ffn": "none",
+        "has_nextn": false,
+        "tensor_count": 15
+      },
+      {
+        "index": 32,
+        "role": "trunk_moe",
+        "mixer": "dsa",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 33,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 34,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 35,
+        "role": "trunk_gdp_only",
+        "mixer": "gdp",
+        "ffn": "none",
+        "has_nextn": false,
+        "tensor_count": 15
+      },
+      {
+        "index": 36,
+        "role": "trunk_moe",
+        "mixer": "dsa",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 37,
+        "role": "trunk_moe",
+        "mixer": "gdp",
+        "ffn": "latent_moe",
+        "has_nextn": false,
+        "tensor_count": 30
+      },
+      {
+        "index": 38,
+        "role": "trunk_dense_ffn",
+        "mixer": "gdp",
+        "ffn": "dense_relu2",
+        "has_nextn": false,
+        "tensor_count": 21
+      },
+      {
+        "index": 39,
+        "role": "trunk_dense_ffn",
+        "mixer": "gdp",
+        "ffn": "dense_relu2",
+        "has_nextn": false,
+        "tensor_count": 21
+      },
+      {
+        "index": 40,
+        "role": "nextn_mtp",
+        "mixer": "dsa",
+        "ffn": "latent_moe",
+        "has_nextn": true,
+        "tensor_count": 27
+      }
+    ]
+  },
+  "experts": {
+    "n_experts_per_layer": 512,
+    "n_active_per_token": 10,
+    "n_shared": 1,
+    "moe_latent_size": 768,
+    "normal_expert_ffn": [
+      4096
+    ],
+    "bytes_per_expert_pair": 3342336,
+    "trunk_expert_layers": [
+      3,
+      4,
+      5,
+      7,
+      8,
+      9,
+      10,
+      12,
+      13,
+      14,
+      15,
+      17,
+      18,
+      19,
+      20,
+      22,
+      23,
+      24,
+      25,
+      27,
+      28,
+      29,
+      30,
+      32,
+      33,
+      34,
+      36,
+      37
+    ],
+    "nextn_expert_layers": [
+      40
+    ],
+    "n_trunk_moe_layers": 28,
+    "all_trunk_routed_experts_bytes": 47915728896,
+    "all_nextn_routed_experts_bytes": 1711276032,
+    "routed_mxfp4_total_bytes": 49627004928,
+    "non_routed_bytes": 3369912364,
+    "active_routed_bytes_per_trunk_token_topk_unique": 935854080,
+    "active_routed_bytes_per_layer_typical": 33423360,
+    "layout": {
+      "3": {
+        "base_offset_up": 2243310688,
+        "stride_up": 1671168,
+        "base_offset_down": 1368377440,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "4": {
+        "base_offset_up": 4020267072,
+        "stride_up": 1671168,
+        "base_offset_down": 3145333824,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "5": {
+        "base_offset_up": 5789634016,
+        "stride_up": 1671168,
+        "base_offset_down": 4917944800,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "7": {
+        "base_offset_up": 7577943200,
+        "stride_up": 1671168,
+        "base_offset_down": 6703009952,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "8": {
+        "base_offset_up": 9348006016,
+        "stride_up": 1671168,
+        "base_offset_down": 8476316800,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "9": {
+        "base_offset_up": 11117372960,
+        "stride_up": 1671168,
+        "base_offset_down": 10245683744,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "10": {
+        "base_offset_up": 12893633472,
+        "stride_up": 1671168,
+        "base_offset_down": 12018700224,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "12": {
+        "base_offset_up": 14678495872,
+        "stride_up": 1671168,
+        "base_offset_down": 13806806656,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "13": {
+        "base_offset_up": 16455452256,
+        "stride_up": 1671168,
+        "base_offset_down": 15580519008,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "14": {
+        "base_offset_up": 18224819200,
+        "stride_up": 1671168,
+        "base_offset_down": 17353129984,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "15": {
+        "base_offset_up": 19994186144,
+        "stride_up": 1671168,
+        "base_offset_down": 19122496928,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "17": {
+        "base_offset_up": 21782698080,
+        "stride_up": 1671168,
+        "base_offset_down": 20911008864,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "18": {
+        "base_offset_up": 23552760896,
+        "stride_up": 1671168,
+        "base_offset_down": 22681071680,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "19": {
+        "base_offset_up": 25329021408,
+        "stride_up": 1671168,
+        "base_offset_down": 24454088160,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "20": {
+        "base_offset_up": 27098388352,
+        "stride_up": 1671168,
+        "base_offset_down": 26226699136,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "22": {
+        "base_offset_up": 28886697536,
+        "stride_up": 1671168,
+        "base_offset_down": 28011764288,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "23": {
+        "base_offset_up": 30656760352,
+        "stride_up": 1671168,
+        "base_offset_down": 29785071136,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "24": {
+        "base_offset_up": 32426127296,
+        "stride_up": 1671168,
+        "base_offset_down": 31554438080,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "25": {
+        "base_offset_up": 34202387808,
+        "stride_up": 1671168,
+        "base_offset_down": 33327454560,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "27": {
+        "base_offset_up": 35987250208,
+        "stride_up": 1671168,
+        "base_offset_down": 35115560992,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "28": {
+        "base_offset_up": 37764206592,
+        "stride_up": 1671168,
+        "base_offset_down": 36889273344,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "29": {
+        "base_offset_up": 39533573536,
+        "stride_up": 1671168,
+        "base_offset_down": 38661884320,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "30": {
+        "base_offset_up": 41302940480,
+        "stride_up": 1671168,
+        "base_offset_down": 40431251264,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "32": {
+        "base_offset_up": 43091452416,
+        "stride_up": 1671168,
+        "base_offset_down": 42219763200,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "33": {
+        "base_offset_up": 44861515232,
+        "stride_up": 1671168,
+        "base_offset_down": 43989826016,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "34": {
+        "base_offset_up": 46637775744,
+        "stride_up": 1671168,
+        "base_offset_down": 45762842496,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "36": {
+        "base_offset_up": 48429734464,
+        "stride_up": 1671168,
+        "base_offset_down": 47554801216,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "37": {
+        "base_offset_up": 50206690848,
+        "stride_up": 1671168,
+        "base_offset_down": 49331757600,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": false
+      },
+      "40": {
+        "base_offset_up": 52141682368,
+        "stride_up": 1671168,
+        "base_offset_down": 51266749120,
+        "stride_down": 1671168,
+        "all_experts_bytes": 1711276032,
+        "is_nextn": true
+      }
+    }
+  },
+  "derived": {
+    "nextn_block_bytes": 1764698880,
+    "trunk_weight_bytes": 51232218412,
+    "approx_static_weights_excluding_routed_mxfp4_bytes": 3369912364,
+    "note": "Exact values are derived from tensor index; active counts do not include shared experts, dense matrices, KV/GDN state or buffers."
+  }
+}
