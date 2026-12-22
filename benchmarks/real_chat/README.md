@@ -80,3 +80,10 @@ Direct-channel default, DFlash off, full dense global KV, no WARM_STATE:
 - Q3: prompt15796, reused15764, wall73.70 s, visible165 tokens →2.239 tok/s.
 - mean visible **2.259 tok/s**, usage-token 2.273 tok/s; target 5 tok/s.
 - reasoning tokens 0 (direct user-recipient channel); answers ~260–298 Chinese chars.
+
+## Latest 16K stream strict baseline (2026-12-22, new default)
+
+Same single server warm flow (prior turn wall511.81s excluded). Q1/Q2/Q3:
+walls 71.21/70.53/70.75s, visible tokens165/162/165, first visible content
+4.79/4.24/4.40s, visible e2e **2.317/2.297/2.332 tok/s**, mean **2.315 tok/s**
+(usage 2.329), reasoning=0. Saved in `results-16k-stream.json`.
