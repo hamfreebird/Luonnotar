@@ -134,3 +134,12 @@ speculator by itself.
   `scripts/prune_lnf_ffn.py`; ranking JSON `ffn-group-importance.json` and
   derived caches under `D:\Dev\library-muse-glimmer-1.5-latest\lnf-prune-*`
   are research artifacts outside the repo.
+- Strict 16K check of the top75% FFN derived cache (NO_GPU_LINEAR=1, same
+  direct-channel default): prior turn437.32s (excluded, 15% faster prefill);
+  Q1 took341.86s, emitted979 tokens and hit finish=length (server e2e2.864
+  tok/s; no output-length/punctuation quality check passed). Its long reply
+  pushed the next prompt to16416 tokens > context16384, so Q2 returned HTTP400.
+  The short “介绍一下你自己” probe was coherent, but the fixed ~400-character
+  question makes this pruned model ramble/truncate and breaks the strict
+  multi-turn protocol. The top75 artifact is therefore **not a usable
+  acceptance candidate** despite its short-answer speed.
