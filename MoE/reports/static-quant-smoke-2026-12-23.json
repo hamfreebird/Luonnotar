@@ -1,0 +1,54 @@
+{
+  "schema": "luonnotar-moe-static-quant-smoke-v1",
+  "source": "D:\\Dev\\Luonnotar\\library-mistral-5-nano-95b-a7b-q4_K_M\\model-958508076de8.gguf.part",
+  "read_only": true,
+  "safe_prefix_bytes_at_read": 11223957504,
+  "blocks_per_tensor": 64,
+  "results": [
+    {
+      "tensor": "token_embd.weight",
+      "type": "Q4_K",
+      "shape": [
+        3072,
+        262144,
+        1,
+        1
+      ],
+      "absolute_offset": 679883840,
+      "blocks_read": 64,
+      "raw_bytes": 9216,
+      "decoded_elements": 16384,
+      "finite": true,
+      "min": -0.20451736450195312,
+      "max": 0.09514975547790527,
+      "mean": 3.311056934762746e-05,
+      "std": 0.017698582261800766,
+      "zero_fraction": 0.00091552734375,
+      "raw_sha256": "2621d5fcdd6179999278e15359fda35b75b80e54cb77dd90a43829eb7225e554",
+      "decoded_float32_sha256": "d8f3ce9cde77675a4f914a58df8d9a02bc41b773e0518a642cbe81aa16dc2ca7"
+    },
+    {
+      "tensor": "output.weight",
+      "type": "Q6_K",
+      "shape": [
+        3072,
+        262144,
+        1,
+        1
+      ],
+      "absolute_offset": 19268672,
+      "blocks_read": 64,
+      "raw_bytes": 13440,
+      "decoded_elements": 16384,
+      "finite": true,
+      "min": -0.08159637451171875,
+      "max": 0.080078125,
+      "mean": 5.136706749908626e-05,
+      "std": 0.013173690065741539,
+      "zero_fraction": 0.0213623046875,
+      "raw_sha256": "4115e309911602fda94a44198f1d00689108b5e56df3eb5618b454ac7e2f1cd0",
+      "decoded_float32_sha256": "ce09bad03143aaeb502a234bc4994f3a05656ae19630ea7e3ecd696a54670934"
+    }
+  ],
+  "note": "Decoder/storage smoke only; not a forward-pass or layer-output correctness proof."
+}

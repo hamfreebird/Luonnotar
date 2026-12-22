@@ -62,6 +62,7 @@ VRAM。即使理想地占满 RAM+VRAM，仍有至少约 9.6 GiB 路由专家只�
 | [moe_research/hetero.py](MoE/moe_research/hetero.py) | 单 GEMM 可分割行数/设备代价规划 |
 | [moe_research/speculative.py](MoE/moe_research/speculative.py) | 贪心/采样精确投机验证、自适应草稿预算、收益成本模型 |
 | [moe_research/quant_mxfp4.py](MoE/moe_research/quant_mxfp4.py) | GGML MXFP4 参考解码；已对真实 layer3/expert0 切片做读取/解码 smoke |
+| [moe_research/quant_k.py](MoE/moe_research/quant_k.py) | Q4_K/Q6_K 参考解码；已对真实 `token_embd`/`output` 前64块做读取/解码 smoke |
 
 从仓库根目录运行离线测试（不读模型权重、无需 GPU）：
 
@@ -69,8 +70,8 @@ VRAM。即使理想地占满 RAM+VRAM，仍有至少约 9.6 GiB 路由专家只�
 python -m pytest MoE/tests -q
 ```
 
-当前测试覆盖 20 项：GGUF 解析/对齐/分块前缀、逐层角色/专家字节范围、缓存命中/
-提升/预取、流式范围读取、MXFP4 解码、行切分规划、精确投机验证。**这些不是推理性能结果。**
+当前测试覆盖 24 项：GGUF 解析/对齐/分块前缀、逐层角色/专家字节范围、缓存命中/
+提升/预取、流式范围读取、MXFP4/Q4_K/Q6_K 解码、行切分规划、精确投机验证。**这些不是推理性能结果。**
 
 只读审计正在下载的分块文件（不会修改/停止下载）：
 
