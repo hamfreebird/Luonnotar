@@ -74,10 +74,11 @@ python -m luonnotar run --image .\red.png --prompt "What is the dominant color? 
 # 8. 本地 OpenAI 兼容服务（单请求串行）
 python -m luonnotar serve --host 127.0.0.1 --port 8080 --context 4096 --gpu-budget-mb 3072
 
-# 9. 或使用一键启动脚本（server.conf + --preset 32k/64k/128k + 命令行覆盖）
-.\start_32k.bat       # 32K上下文快捷入口
-.\start_64k.bat       # 64K上下文快捷入口
-.\start_128k.bat      # 128K上下文快捷入口
+# 9. 或使用仓库外（工作区根目录）的一键启动脚本（server.conf + --preset + 命令行覆盖）
+cd D:\Dev\library-muse-glimmer-1.5-latest
+.\start_16k.bat       # 默认/当前硬目标16K上下文
+.\start_8k.bat        # 8K上下文
+.\start_32k.bat       # 遗留32K；64K/128K入口同目录
 # 启动器会打印路径/文件大小/配置/加载诊断；逐请求打印 tokens、reused、prefill/decode、TTFT 与 e2e。
 # 默认不记录 messages/回复正文；仅在显式设置 $env:LUONNOTAR_LOG_CONTENT="1" 时输出正文。
 ```

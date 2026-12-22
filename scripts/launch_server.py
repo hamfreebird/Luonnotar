@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Config-file + CLI launcher for `python -m luonnotar serve`.
 
-`start_server.bat` calls this helper. Values from server.conf are converted to
+The workspace-root `start_server.bat` (kept outside the repo) calls this helper. Values from server.conf are converted to
 `serve` arguments, then a --preset (32k/64k/128k) is applied, then the user's
 original command-line arguments are appended so they win over both.
 
@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PRESETS = {"32k": "32768", "64k": "65536", "128k": "131072"}
+PRESETS = {"8k": "8192", "16k": "16384", "32k": "32768", "64k": "65536", "128k": "131072"}
 
 
 def _bool(value: str) -> bool:
@@ -202,14 +202,15 @@ def _print_effective_config(args: list[str]) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("--config", default=str(ROOT / "server.conf"))
-    ap.add_argument("--preset", choices=("32k", "64k", "128k", ""), default=None)
+    ap.add_argument("--preset", choices=("8k", "16k", "32k", "64k", "128k", ""), default=None)
     ns, passthrough = ap.parse_known_args(sys.argv[1:])
     help_requested = "-h" in passthrough or "--help" in passthrough
     if help_requested:
-        print("start_server.bat [--config FILE] [--preset 32k|64k|128k] [serve options ...]")
+        print("start_server.bat [--config FILE] [--preset 8k|16k|32k|64k|128k] [serve options ...]")
+        print("  Launchers live in the workspace root (parent of the Luonnotar repository).")
         print("  Values from server.conf are the defaults; --preset overrides CONTEXT;")
         print("  all extra options are passed to `python -m luonnotar serve` and override both.")
-        print("  Shortcut entry points: start_32k.bat, start_64k.bat, start_128k.bat.")
+        print("  Shortcut entry points: start_8k.bat, start_16k.bat, start_32k.bat, start_64k.bat, start_128k.bat.")
         print("  Set LUONNOTAR_LOG_CONTENT=1 only when you explicitly want prompt/response text in logs.")
         print()
     cfg_path = Path(ns.config)
@@ -221,7 +222,7 @@ def main() -> int:
     if preset in PRESETS:
         args.extend(["--context", PRESETS[preset]])
     elif preset and preset != "auto":
-        raise SystemExit(f"invalid PRESET={preset!r}; use 32k, 64k, 128k, or auto")
+        raise SystemExit(f"invalid PRESET={preset!r}; use 8k, 16k, 32k, 64k, 128k, or auto")
     args.extend(passthrough)
     if help_requested:
         print("Effective config:", cfg_path)

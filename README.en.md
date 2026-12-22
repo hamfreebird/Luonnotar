@@ -67,10 +67,11 @@ python -m luonnotar run --image .\red.png --prompt "What is the dominant color? 
 # 8. Minimal OpenAI-compatible local server
 python -m luonnotar serve --host 127.0.0.1 --port 8080 --context 4096 --gpu-budget-mb 3072
 
-# 9. Shortcut launchers (server.conf + presets; detailed startup/request logs, no prompt text by default)
-.\start_32k.bat
-.\start_64k.bat
-.\start_128k.bat
+# 9. Launchers live in the workspace root (parent of Luonnotar), keeping the repo clean
+cd D:\Dev\library-muse-glimmer-1.5-latest
+.\start_16k.bat       # default / current 16K target
+.\start_8k.bat        # 8K context
+.\start_32k.bat       # legacy 32K; 64K/128K shortcuts are also present
 ```
 
 For full CLI/HTTP details see [usage (Chinese)](docs/USAGE.md). For building and troubleshooting see [build (Chinese)](docs/BUILD.md). The main documentation is in Chinese: [docs/README.md](docs/README.md).

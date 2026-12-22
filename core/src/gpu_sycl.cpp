@@ -415,6 +415,7 @@ void gpu_destroy(GpuBackend* gpu) {
 
 uint32_t gpu_linear_begin(GpuBackend* gpu, const QuantTensor& w,
                           const int8_t* qx, const int32_t* xsum, float act_scale, float* y) {
+    if (std::getenv("LUONNOTAR_NO_GPU_LINEAR")) return 0;
     if (!gpu || w.index >= gpu->slices.size()) return 0;
     const GpuSlice& s = gpu->slices[w.index];
     if (s.rows == 0) return 0;

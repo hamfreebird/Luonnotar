@@ -15,9 +15,17 @@ reply, and then sends three fixed user questions in sequence.
 
 | File | Context | History turns | Initial prompt tokens (with Q1) | SHA256 |
 |---|---:|---:|---:|---|
+| `fixture-8k.json` | 8192 | 67 | 7157 | `35f7784648ebe5c93e7b66fc17d07aa10d5a7f4c0614e01d788f4377276a35a4` |
+| `fixture-16k.json` | 16384 | 145 | 15351 | `6d8e4d3557e805e3cf0402aedce4b5fc867346b55592c52b46a266ce164add19` |
 | `fixture-32k.json` | 32768 | 272 | 28601 | `3d2d56ab960c1488f694b13a8a2e27c85c413907d82c883b0029f0f62f177cc4` |
 | `fixture-64k.json` | 65536 | 585 | 61332 | `8ef5b9d1a2b707d01163c3ca622b9ff0f3a6ce3a3e002dfc28a07298daa0fe56` |
 | `fixture-128k.json` | 131072 | 1210 | 126912 | `da592e8cfb68f2c20ce3211b959843f22f6e3313e0f035177a178cb5baee0b13` |
+
+User lowered the goal on 2026-12-22: **only 16K has a hard end-to-end target of
+5 visible tok/s**; 8K is a new shortcut/config for reporting, and 32K/64K/128K
+are legacy contexts without a hard requirement. 8K/16K fixtures reserve
+`headroom_tokens=1024` (initial prompt 7157/15351 tokens); the older 32K/64K/128K
+fixtures use headroom 4096.
 
 The first question is “介绍一下你自己…”. The other fixed questions ask about
 capabilities with examples and usage caveats, each requesting roughly 400

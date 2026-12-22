@@ -128,20 +128,24 @@ GPU 是否可用、驻留层数等信息会出现在 `doctor` 与启动日志中
 
 ## 6. 一键启动 OpenAI 兼容服务
 
-仓库根目录提供：
+启动脚本放在**工作区根目录**（仓库的父目录 `D:\Dev\library-muse-glimmer-1.5-latest\`），不再污染 `Luonnotar` 项目树：
 
-- `start_server.bat`：双击或命令行运行；自动寻找 Python（优先 `LUONNOTAR_PYTHON`，其次 PATH，最后 `D:\Dev\Python\python.exe`）；
-- `server.conf`：KEY=VALUE 配置，默认模型、host/port、context、线程、GPU预算、DFlash、视觉和预设；
+- `..\start_server.bat`：双击或命令行运行；自动定位 `.\Luonnotar\scripts\launch_server.py` 并寻找 Python（优先 `LUONNOTAR_PYTHON`，其次 PATH，最后 `D:\Dev\Python\python.exe`）；
+- `..\start_8k.bat`、`..\start_16k.bat`、`..\start_32k.bat`、`..\start_64k.bat`、`..\start_128k.bat`：对应上下文快捷入口；
+- `server.conf`：仍在 `Luonnotar` 仓库内，KEY=VALUE 配置，默认模型、host/port、context、线程、GPU预算、DFlash、视觉和预设；
 - `scripts/launch_server.py`：解析配置、合并预设与命令行、检查模型与核心 DLL，再启动 `python -m luonnotar serve`。
 
 ```powershell
-.\start_server.bat                       # 使用 server.conf 的 PRESET（默认64k）
-.\start_32k.bat                          # 固定32K快捷入口（32768）
-.\start_64k.bat                          # 固定64K快捷入口（65536）
-.\start_128k.bat                         # 固定128K快捷入口（131072）
-.\start_server.bat --preset 128k         # 覆盖为128K上下文
+cd D:\Dev\library-muse-glimmer-1.5-latest
+.\start_server.bat                       # 使用 server.conf 的 PRESET（默认16k）
+.\start_8k.bat                           # 固定8K快捷入口（8192）
+.\start_16k.bat                          # 固定16K快捷入口（16384，当前硬目标）
+.\start_32k.bat                          # 遗留32K快捷入口（32768，不作硬指标）
+.\start_64k.bat                          # 遗留64K快捷入口（65536，不作硬指标）
+.\start_128k.bat                         # 遗留128K快捷入口（131072，不作硬指标）
+.\start_server.bat --preset 16k          # 覆盖为16K上下文
 .\start_server.bat --port 8081 --context 4096 --no-dflash   # 命令行最终覆盖
-.\start_server.bat --config D:\configs\luonnotar-server.conf --preset 64k
+.\start_server.bat --config D:\configs\luonnotar-server.conf --preset 16k
 ```
 
 优先级：命令行 > `--preset` > `server.conf`。相对 `GGUF` 路径按仓库根目录解析；MMPROJ/DFlash路径留空则按主 GGUF 同目录自动发现。配置文件可在运行时编辑，然后重启 bat。当前服务单请求串行、无 API key（仅应绑定可信本地/内网地址）。

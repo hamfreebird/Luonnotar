@@ -26,6 +26,7 @@ class RequestError(ValueError):
 
 
 DIRECT_ANSWER_HINT = (
+    "你是本服务运行的 Muse Glimmer 本地 AI 助手，不是 ChatGPT 或 OpenAI 的产品。"
     "请直接回答用户，不要进行冗长的内部推理或在推理中反复斟酌。"
 )
 
@@ -124,6 +125,22 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
     if continue_final_message and response_format is not None and response_format.get("type") not in (None, "text"):
         raise RequestError("continue_final_message cannot be combined with JSON response_format in this build")
 
+    # Real-chat default: open the assistant's visible user-recipient channel
+    # directly. This avoids spending decode tokens in the private reasoning
+    # segment while preserving the standard chat history. Opt out with
+    # LUONNOTAR_NO_DIRECT_CHANNEL=1 (or explicit continue_final_message/tools/
+    # JSON/image requests, which keep their normal semantics).
+    direct_channel = False
+    if (not continue_final_message and not tools
+            and (response_format is None or response_format.get("type") in (None, "text"))
+            and normalized and normalized[-1].get("role") == "user"
+            and all(isinstance(m.get("content", ""), str) for m in normalized)
+            and os.environ.get("LUONNOTAR_NO_DIRECT_CHANNEL", "").strip().lower()
+            not in ("1", "true", "yes", "on")):
+        normalized.append({"role": "assistant", "content": ""})
+        continue_final_message = True
+        direct_channel = True
+
     reasoning_effort = str(body.get("reasoning_effort", "low"))
     if reasoning_effort not in ("low", "medium", "high", "xhigh"):
         raise RequestError("reasoning_effort must be low, medium, high, or xhigh")
@@ -199,6 +216,7 @@ def prepare_chat_request(runtime: LuonnotarRuntime, body: dict[str, Any]) -> dic
         "logprobs_requested": logprobs,
         "top_logprobs": top_logprobs,
         "continue_final_message": continue_final_message,
+        "direct_channel": direct_channel,
         "raw_parser": continue_final_message,
     }
 

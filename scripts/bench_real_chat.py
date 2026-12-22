@@ -84,8 +84,8 @@ def _make_history(pairs: int) -> list[dict[str, str]]:
     return msgs
 
 
-def build_fixture(codec: FixtureCodec, context: int) -> dict:
-    target = context - HEADROOM_TOKENS
+def build_fixture(codec: FixtureCodec, context: int, headroom: int = HEADROOM_TOKENS) -> dict:
+    target = context - headroom
     lo, hi = 1, 2048
     best = None
     while lo <= hi:
@@ -110,7 +110,7 @@ def build_fixture(codec: FixtureCodec, context: int) -> dict:
         "warm_prompt": WARM_PROMPT,
         "target_initial_prompt_tokens": target,
         "initial_prompt_tokens": n,
-        "headroom_tokens": HEADROOM_TOKENS,
+        "headroom_tokens": headroom,
     }
 
 
@@ -243,6 +243,7 @@ def main() -> int:
     b.add_argument("--gguf", required=True)
     b.add_argument("--context", type=int, required=True)
     b.add_argument("--out", required=True)
+    b.add_argument("--headroom", type=int, default=HEADROOM_TOKENS)
     r = sub.add_parser("run")
     r.add_argument("--fixture", required=True)
     r.add_argument("--gguf", required=True)
@@ -255,7 +256,7 @@ def main() -> int:
     args = ap.parse_args()
     if args.command == "build":
         codec = FixtureCodec(Path(args.gguf))
-        fixture = build_fixture(codec, args.context)
+        fixture = build_fixture(codec, args.context, args.headroom)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(fixture, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"built {args.out}: context={args.context} turns={fixture['history_turns']} "

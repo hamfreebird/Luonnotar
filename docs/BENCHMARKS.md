@@ -105,6 +105,8 @@ DFlash 草稿对该事实型续写的接受长度低于重复 prompt；一般 pr
 
 ## 3.2 严格真实多轮端到端（进行中，当前默认策略）
 
+**2026-12-22 需求更新**：降低范围，新增8K/16K配置；**只有16K的可见端到端5 tok/s是硬指标**（越高越好），8K与其他上下文只报告不作要求。固定3题、约256–400汉字人工rubric、流式+非流式、真实多轮历史、禁止WARM_STATE/ benchmark专用稀疏、主Q4_K权重不变、DFlash默认关闭等严格协议保持不变。默认服务已启用直接正文通道（不生成隐藏reasoning；`LUONNOTAR_NO_DIRECT_CHANNEL=1` 可关）并在无system消息时注入正确的Muse Glimmer身份+直答system提示。16K fixture初始prompt15351（145轮），8K fixture7157（67轮），位于 [benchmarks/real_chat](../benchmarks/real_chat/README.md)。
+
 协议由用户确认：真实多轮历史已到 32K/64K/128K，当前新短问题；禁止 WARM_STATE、禁止 benchmark 专用稀疏 attention 参与验收；历史由正常请求建立（先发送真实 prior turn 并生成可见回复，再依次发送固定问题）；最终请求的墙钟从用户发送问题到完整可见回答结束；**可见正文 tokens / 墙钟**为硬指标，同时报告 usage.completion_tokens（含隐藏 reasoning）/墙钟。默认 `reasoning_effort=low`、默认 `max_tokens=2048`，允许默认注入简短直答 system 提示（显式用户 system/developer 消息优先；`LUONNOTAR_NO_DIRECT_HINT=1` 可关闭）；DFlash 默认固定 K=3；真实对话默认全稠密全局 KV（稀疏 attention 仅在显式 `LUONNOTAR_SPARSE_GLOBAL=1` 时用于 benchmark）。
 
 固定 fixture 位于 [benchmarks/real_chat](../benchmarks/real_chat/README.md)：32K/64K/128K 的初始 prompt（含 Q1）分别为28601/61332/126912 tokens，历史272/585/1210轮。脚本：`scripts/bench_real_chat.py`（`build` 生成 fixture，`run --mode stream|nonstream` 运行）；固定3个问题，每题请求约400个汉字，温度0，不传 reasoning_effort/max_tokens，使用最终服务默认值。
@@ -122,6 +124,8 @@ DFlash 草稿对该事实型续写的接受长度低于重复 prompt；一般 pr
 - 短上下文 profile（新默认）显示每个 T4 验证块约0.5s，其中 CPU W4A8 GEMM约0.4s、attention约0.05s；CPU 每块读取约15GB权重，约35GB/s，接近本机内存带宽。DFlash 对长正文的接受率常为0–2/3，单靠当前 CPU/GPU 与Dense全上下文，严格 6/5/4.5 tok/s 目标差距明显（32K Q1需约5.6×加速）。
 - 因此该节记录的是**未达标/持续优化中的严格基线**；旧的 warm-state/稀疏 64K/128K 结果（上节）不适用于本严格协议，不能用于声称严格目标已达成。
 - 按用户最新决策（默认关闭外部 DFlash、允许近似但需固定3题人工rubric）：无DFlash新默认的短“介绍一下你自己”HTTP结果 wall52.8s，completion121，可见53 tokens（1.0 tok/s），reasoning58 tokens；启用DFlash K3的旧新默认结果 wall50.1s/可见80（1.6 tok/s）。二者都未达标。
+- 直接正文通道+身份/直答system提示（DFlash关闭、无隐藏reasoning）短“介绍一下你自己”HTTP：prompt201，completion129、可见约129 tokens；prefill8.42s+decode51.83s≈60.3s，可见约2.14 tok/s。已实际输出正确身份（Muse Glimmer，非ChatGPT/OpenAI）和完整能力列表；仍未达到16K硬目标5。
+- GPU放置实验（与真正并行CPU–GPU分工相关）：rows策略budget3072/5600的短直接请求墙钟73.05s/51.44s，可见1.89/1.83 tok/s，均不优于layers budget3072/6500的约2.27/2.36 tok/s；`LUONNOTAR_NO_GPU_LINEAR=1`（GPU做attention、线性层全CPU）短直接请求43.58s/可见88=2.02 tok/s，与启用GPU resident layers的每token速度接近，说明当前GPU GEMV驻留层对单token路径几乎没有端到端收益，瓶颈仍是CPU读取权重。
 - 近似路由质量探针（默认全部关闭，仅研究）：整层限制39/49、跳20中间层、跳20个FFN、FFN宽度50%、CPU一致Q3/Q2/Q1权重掩码等大多产生空/重复输出；跳10个中间层得到短连贯中文但未达完整rubric，速度收益也不足。说明当前模型对这些粗粒度近似非常敏感，不能直接作为默认加速。
 
 ## 4. Prefill、XMX 与长上下文
