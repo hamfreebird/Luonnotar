@@ -69,3 +69,14 @@ reasoning. This is still well below the strict targets.
 
 These are baselines while optimization continues; `docs/BENCHMARKS.md` is the
 authoritative current record.
+
+## Latest 16K non-stream strict baseline (2026-12-22, new default)
+
+Direct-channel default, DFlash off, full dense global KV, no WARM_STATE:
+
+- genuine prior turn: prompt15388, prefill513.88 s, 3 visible chars (excluded).
+- Q1: prompt15404, reused15361, wall72.44 s, visible165 tokens →2.278 tok/s.
+- Q2: prompt15601, reused15570, wall71.65 s, visible162 tokens →2.261 tok/s.
+- Q3: prompt15796, reused15764, wall73.70 s, visible165 tokens →2.239 tok/s.
+- mean visible **2.259 tok/s**, usage-token 2.273 tok/s; target 5 tok/s.
+- reasoning tokens 0 (direct user-recipient channel); answers ~260–298 Chinese chars.

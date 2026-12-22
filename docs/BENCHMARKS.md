@@ -125,6 +125,15 @@ DFlash 草稿对该事实型续写的接受长度低于重复 prompt；一般 pr
 - 因此该节记录的是**未达标/持续优化中的严格基线**；旧的 warm-state/稀疏 64K/128K 结果（上节）不适用于本严格协议，不能用于声称严格目标已达成。
 - 按用户最新决策（默认关闭外部 DFlash、允许近似但需固定3题人工rubric）：无DFlash新默认的短“介绍一下你自己”HTTP结果 wall52.8s，completion121，可见53 tokens（1.0 tok/s），reasoning58 tokens；启用DFlash K3的旧新默认结果 wall50.1s/可见80（1.6 tok/s）。二者都未达标。
 - 直接正文通道+身份/直答system提示（DFlash关闭、无隐藏reasoning）短“介绍一下你自己”HTTP：prompt201，completion129、可见约129 tokens；prefill8.42s+decode51.83s≈60.3s，可见约2.14 tok/s。已实际输出正确身份（Muse Glimmer，非ChatGPT/OpenAI）和完整能力列表；仍未达到16K硬目标5。
+- **16K严格真实多轮非流式基线（2026-12-22，当前默认：DFlash关、直接正文通道、无隐藏reasoning、全稠密、无WARM_STATE）**：真实prior turn prompt15388，wall515.31s（prompt prefill513.88s，生成3个可见汉字；不含在最终指标中）。随后3题（固定题目，逐轮追加历史）：
+
+| Q | prompt tokens | reused | prefill s | decode s | wall s | 可见tokens | reasoning tokens | usage completion | 可见tok/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Q1 自我介绍 | 15404 | 15361 | 4.925 | 67.444 | 72.443 | 165 | 0 | 166 | **2.278** |
+| Q2 擅长什么 | 15601 | 15570 | 4.195 | 67.379 | 71.650 | 162 | 0 | 163 | **2.261** |
+| Q3 使用注意 | 15796 | 15764 | 4.578 | 69.036 | 73.695 | 165 | 0 | 166 | **2.239** |
+
+平均可见端到端 **2.259 tok/s**（usage含reasoning 2.273）；内容均为完整中文约260–298字符（带直答system提示/直接正文通道，reasoning=0），仍需人工rubric复核。目标5 tok/s，需约 **2.21×** 加速。完整结果文件：`%TEMP%\lnr-real16-nonstream.json`。流式严格验收尚未跑。
 - GPU放置实验（与真正并行CPU–GPU分工相关）：rows策略budget3072/5600的短直接请求墙钟73.05s/51.44s，可见1.89/1.83 tok/s，均不优于layers budget3072/6500的约2.27/2.36 tok/s；`LUONNOTAR_NO_GPU_LINEAR=1`（GPU做attention、线性层全CPU）短直接请求43.58s/可见88=2.02 tok/s，与启用GPU resident layers的每token速度接近，说明当前GPU GEMV驻留层对单token路径几乎没有端到端收益，瓶颈仍是CPU读取权重。
 - 近似路由质量探针（默认全部关闭，仅研究）：整层限制39/49、跳20中间层、跳20个FFN、FFN宽度50%、CPU一致Q3/Q2/Q1权重掩码等大多产生空/重复输出；跳10个中间层得到短连贯中文但未达完整rubric，速度收益也不足。说明当前模型对这些粗粒度近似非常敏感，不能直接作为默认加速。
 
