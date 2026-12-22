@@ -143,3 +143,9 @@ speculator by itself.
   question makes this pruned model ramble/truncate and breaks the strict
   multi-turn protocol. The top75 artifact is therefore **not a usable
   acceptance candidate** despite its short-answer speed.
+- Further threshold probe: norm-top62.5% FFN (49/78 groups, 10.71GB file) with
+  NO_GPU_LINEAR=1 completed120 tokens in40.46s (decode0.274s/token, visible2.97
+  tok/s for that short capped probe), but produced repeated `## 欢迎！我是 Muse
+  Glimmer 本地 AI 助手` headings and finish=length. It is unusable quality-wise;
+  the coherent short-answer threshold lies between about62.5% and75% FFN width,
+  which cannot supply the ~2× weight-byte reduction needed for 5 tok/s.
