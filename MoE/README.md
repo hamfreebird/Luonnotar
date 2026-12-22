@@ -69,8 +69,9 @@
 | `moe_research/speculative.py` | 贪心/采样精确验证、自适应预算、成本模型 |
 | `moe_research/quant_mxfp4.py` | GGML MXFP4参考解码；`tools/check_expert_slice.py` 已读取并解码真实 layer3/expert0（见 `reports/expert-slice-check-*.json`） |
 | `moe_research/quant_k.py` | Q4_K/Q6_K参考解码；`tools/check_static_quants.py` 已烟测真实 `token_embd`/`output` 前64块（`reports/static-quant-smoke-*.json`） |
+| `moe_research/numerics.py` | float32参考算子：分块量化线性、RMSNorm、SiLU、squared-ReLU、sigmoid、softmax |
 
-离线测试：在仓库根执行 `python -m pytest MoE/tests -q`（当前24项，无需权重/GPU）。
+离线测试：在仓库根执行 `python -m pytest MoE/tests -q`（当前27项，无需权重/GPU）。
 **这些是策略/正确性原语，不是推理结果；尚未把研究原语接入真实模型内核。**
 
 ## 状态与下一步
