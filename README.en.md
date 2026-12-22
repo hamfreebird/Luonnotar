@@ -70,12 +70,13 @@ Technical design: [MoE/docs/ARCHITECTURE.md](MoE/docs/ARCHITECTURE.md).
 - `MoE/moe_research/quant_k.py`: reference Q4_K/Q6_K decoders, smoke-checked on real leading blocks of `token_embd`/`output`.
 - `MoE/moe_research/numerics.py`: float32 reference operators (chunked quantized linear, RMSNorm, SiLU, squared-ReLU, sigmoid, softmax).
 - `MoE/moe_research/capacity.py` + `MoE/tools/plan_memory.py`: explicit-budget expert-slot / cold-byte / prefill-union planning; see the [capacity plan](MoE/reports/capacity-plan-2026-12-23.md) (conditional arithmetic, not measured peaks).
+- `MoE/moe_research/state_memory.py` + `MoE/tools/estimate_state_memory.py`: shape-derived GDP/conv and DSA KV/indexer state estimate (about 214 MiB at 16K under FP16 KV/FP32 state assumptions; not a measured peak).
 
 ```powershell
 python -m pytest MoE/tests -q
 ```
 
-The current 30 tests are correctness/policy tests (real quant slices were also checked via separate tools), not throughput results.
+The current 31 tests are correctness/policy tests (real quant slices were also checked via separate tools), not throughput results.
 The download is user-controlled and must not be stopped or restarted. After all
 chunks arrive, the next steps are full SHA/manifest verification, complete audit,
 reference numerics (MXFP4/Q4_K/Q6_K, GDP/DSA, latent MoE, NextN), a correct CPU

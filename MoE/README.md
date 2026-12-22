@@ -71,8 +71,9 @@
 | `moe_research/quant_k.py` | Q4_K/Q6_K参考解码；`tools/check_static_quants.py` 已烟测真实 `token_embd`/`output` 前64块（`reports/static-quant-smoke-*.json`） |
 | `moe_research/numerics.py` | float32参考算子：分块量化线性、RMSNorm、SiLU、squared-ReLU、sigmoid、softmax |
 | `moe_research/capacity.py` + `tools/plan_memory.py` | 显式预算下的GPU/RAM专家槽、SSD冷字节、top-10并集估算；[条件容量规划](reports/capacity-plan-2026-12-23.md)（非实测峰值） |
+| `moe_research/state_memory.py` + `tools/estimate_state_memory.py` | 形状/公共布局估算GDP状态、DSA KV/indexer；[16K约214MiB的估算报告](reports/state-memory-estimate-2026-12-23.md)（非实测） |
 
-离线测试：在仓库根执行 `python -m pytest MoE/tests -q`（当前30项，无需权重/GPU）。
+离线测试：在仓库根执行 `python -m pytest MoE/tests -q`（当前31项，无需权重/GPU）。
 **这些是策略/正确性原语，不是推理结果；尚未把研究原语接入真实模型内核。**
 
 ## 状态与下一步

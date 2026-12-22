@@ -1,0 +1,34 @@
+{
+  "assumptions": {
+    "kv_bytes_per_element": 2.0,
+    "gdp_state_bytes_per_element": 4.0,
+    "gdp_householder_steps_from_public_impl": 3,
+    "dsa_kv_heads": 1,
+    "note": "shape-derived estimates; not peak memory measurements; runtime scratch/alignment not included"
+  },
+  "gdp_layers": 32,
+  "dsa_main_layers": 8,
+  "gdp_state_per_layer_values": 393216,
+  "gdp_conv_state_per_layer_values": 50688,
+  "gdp_recurrent_state_bytes_total": 50331648,
+  "gdp_conv_state_bytes_total": 6488064,
+  "dsa_kv_plus_indexer_bytes_per_token": 10240.0,
+  "contexts": {
+    "4096": {
+      "dsa_kv_plus_indexer_bytes": 41943040,
+      "total_estimated_state_bytes": 98762752,
+      "total_estimated_state_mib": 94.1875
+    },
+    "16384": {
+      "dsa_kv_plus_indexer_bytes": 167772160,
+      "total_estimated_state_bytes": 224591872,
+      "total_estimated_state_mib": 214.1875
+    },
+    "32768": {
+      "dsa_kv_plus_indexer_bytes": 335544320,
+      "total_estimated_state_bytes": 392364032,
+      "total_estimated_state_mib": 374.1875
+    }
+  },
+  "output_logits_float32_bytes": 1048576
+}
