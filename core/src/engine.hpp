@@ -157,6 +157,10 @@ private:
                           uint32_t feature_tail_count = 0);
     void quantize_input(const float* x, uint32_t n);
     void linear_w4a8(const QuantTensor& w, const float* x, float* y);
+    // Experimental sparse FFN down projection: compute only the listed
+    // 256-wide input groups. CPU-only, for dynamic neuron-group selection.
+    void linear_w4a8_groups(const QuantTensor& w, const float* x,
+                            const uint32_t* gids, uint32_t ngid, float* y);
     void rmsnorm(const float* x, const float* weight, uint32_t n, float eps, float* y);
     void apply_rope(float* x, uint32_t n_heads, uint32_t head_dim);
     void apply_qknorm(float* x, uint32_t n_heads, const float* weight, uint32_t head_dim);

@@ -149,3 +149,14 @@ speculator by itself.
   Glimmer 本地 AI 助手` headings and finish=length. It is unusable quality-wise;
   the coherent short-answer threshold lies between about62.5% and75% FFN width,
   which cannot supply the ~2× weight-byte reduction needed for 5 tok/s.
+- Round12 per-token dynamic FFN prototype (`LUONNOTAR_FFN_DYNAMIC_GROUPS`):
+  gate is evaluated at full width; only the top-N 256-neuron groups scored by
+  gate activations get up projection, and the down projection reads only those
+  groups (`linear_w4a8_groups` CPU kernel). With absolute-gate scoring, G=20
+  produced garbled numbers/words (120 tokens/49.07s, decode0.304s/token) and
+  G=39 produced repeated `我不是 Muse 的本地 AI 助手...` (decode0.365s/token).
+  Switching the score to summed SiLU(gate) improved the opening of G=39 into
+  correct identity text, but it still devolved into repeated `基于 Muse AI 的 AI
+  编程助手...` (120 tokens/53.28s, decode0.375s/token). Dynamic per-token group
+  selection is not quality-usable at these ratios and gate-full execution also
+  limits the theoretical speedup; no acceptance candidate yet.
