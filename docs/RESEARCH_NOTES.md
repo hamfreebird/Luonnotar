@@ -174,3 +174,18 @@ loss of effective precision). Per this decision:
 - the pruning/ranking scripts and the lossy routing/weight-mask/dynamic-FFN C++
   switches were removed from the source tree;
 - the negative-result record above is retained only as documentation.
+
+### Quality-preserving GPU GEMV follow-ups (all reverted when slower)
+
+After removing the lossy code, two further GEMV experiments were tried on the
+same direct-channel short probe with budget6500:
+
+- merging four code bytes into one 32-bit load per lane and two 32-bit
+  activation loads: wall40.28s/completion91, decode31.89s (about0.350 s/token),
+  slower than the scalar-load one-reduction version (~38s, decode30.08s);
+- assigning two output rows per subgroup to reuse activation loads: wall39.27s,
+  completion88, decode31.01s (~0.352 s/token), also slightly slower.
+
+Both were reverted; current best quality-preserving GPU GEMV stays at the
+single subgroup reduction after the group loop (about0.346 s/token at budget
+6500 before the short probe's output-length variation). No new target progress.
