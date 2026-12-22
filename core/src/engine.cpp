@@ -928,6 +928,11 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err,
             ffn_keep_rows = ffn_keep_rows / 256u * 256u;
             if (ffn_keep_rows < 256u) ffn_keep_rows = 256u;
         }
+        float ffn_output_scale = 1.0f;
+        if (const char* fs = std::getenv("LUONNOTAR_FFN_OUTPUT_SCALE")) {
+            float v = std::strtof(fs, nullptr);
+            if (v > 0.0f) ffn_output_scale = v;
+        }
         for (uint32_t il = 0; il < layer_limit; ++il) {
             if (approx_layer_skipped(il)) continue;
             const bool is_local = is_local_layer(il);
@@ -1117,7 +1122,8 @@ bool Session::eval_one(uint32_t token, bool compute_logits, std::string& err,
                 }
                 linear_w4a8(wfd, ffn_act.data(), ffn_down.data());
                 rmsnorm(ffn_down.data(), nullptr, n_embd, h.post_eps, norm.data());
-                for (uint32_t i = 0; i < n_embd; ++i) hidden[i] = hidden[i] + norm[i] * post_ffw_w[i];
+                for (uint32_t i = 0; i < n_embd; ++i)
+                    hidden[i] = hidden[i] + ffn_output_scale * norm[i] * post_ffw_w[i];
             }
             if (capture) {
                 for (uint32_t c = 0; c < kCaptureLayerCount; ++c) {

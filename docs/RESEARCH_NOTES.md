@@ -108,3 +108,29 @@ speculator by itself.
    not sequential XMX calls.
 4. More aggressive mathematical approximations only after a quality checkpoint
    is established; the current model is very sensitive to coarse perturbations.
+
+## Round 9 diagnostics: GPU GEMV and structured FFN pruning
+
+- GPU GEMV (single-token direct path) was rewritten to accumulate the per-group
+  weighted partial dots in each lane and perform the subgroup reduction once
+  after the group loop instead of once per group. Short direct-channel result:
+  budget3072 decode ~0.365 s/token (vs ~0.376 before); budget6500 decode
+  ~0.346 s/token (vs ~0.373 before), i.e. roughly 3–7% better, still far from 5.
+- Added a derived-LNF research path that narrows the FFN hidden dimension by
+  selecting 256-neuron groups, with weight-norm importance ranking. Main LNF is
+  untouched; derived caches live under the workspace parent.
+  - Even 50% groups: output repeats `#` (unusable).
+  - Norm-top 50%: English repetition; residual scaling α=√2 or2.0 made it
+    token-soup garbage (unusable).
+  - Norm-top 75% (58/78 groups): **coherent, correct-identity** Chinese answer
+    (Muse Glimmer; not ChatGPT/OpenAI) and a normal list of capabilities.
+    With `LUONNOTAR_NO_GPU_LINEAR=1`: wall29.10s, visible66 tokens, decode
+    22.36s/67 tokens = 0.334 s/token (about 11% faster decode than original
+    full-CPU path); with GPU layers enabled it was slower (~0.382 s/token).
+  - This proves structured pruning can preserve this short answer at 75%, but
+    the ~0.33 s/token speed is still ~2× too slow for the 16K 5 tok/s target;
+    going to 50% without retraining/QAT breaks quality.
+- Scripts: `scripts/rank_lnf_ffn_groups.py` and
+  `scripts/prune_lnf_ffn.py`; ranking JSON `ffn-group-importance.json` and
+  derived caches under `D:\Dev\library-muse-glimmer-1.5-latest\lnf-prune-*`
+  are research artifacts outside the repo.

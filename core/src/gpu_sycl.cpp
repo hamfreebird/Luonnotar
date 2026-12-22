@@ -459,13 +459,17 @@ uint32_t gpu_linear_begin(GpuBackend* gpu, const QuantTensor& w,
                         const int8_t* px = gx + c * 64 + lane;
                         dot += lo * (int32_t)px[0] + hi * (int32_t)px[32];
                     }
-                    // Reduce across all 32 lanes of the required-size subgroup.
-                    for (int off = 16; off > 0; off >>= 1) {
-                        dot += sycl::shift_group_left(it.get_sub_group(), dot, off);
-                    }
-                    if (lane == 0) {
-                        acc += rs[g] * (float)dot + rb[g] * (float)d_xsum[g];
-                    }
+                    // Each lane accumulates its partial dot for this group.
+                    // The subgroup-wide reduction is done once after the loop
+                    // instead of once per group (groups can be up to 78 for
+                    // the FFN down projection). The bias term is a scalar
+                    // per group and is added by lane 0 only.
+                    acc += rs[g] * (float)dot;
+                    if (lane == 0) acc += rb[g] * (float)d_xsum[g];
+                }
+                // Reduce across all 32 lanes of the required-size subgroup.
+                for (int off = 16; off > 0; off >>= 1) {
+                    acc += sycl::shift_group_left(it.get_sub_group(), acc, off);
                 }
                 if (lane == 0) d_out[row] = act_scale_value * acc;
             });

@@ -132,6 +132,11 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
     const float attn_scale = 1.0f / std::sqrt((float)head_dim);
     const uint32_t kmax = std::max(n_embd, n_ffn);
     const uint32_t groups_max = kmax / 256;
+    float ffn_output_scale = 1.0f;
+    if (const char* fs = std::getenv("LUONNOTAR_FFN_OUTPUT_SCALE")) {
+        float v = std::strtof(fs, nullptr);
+        if (v > 0.0f) ffn_output_scale = v;
+    }
 
     std::vector<float> hid, hnorm, hq, hk, hv, hgate, hattn, htmp;
     std::vector<float> hfg, hfu, hfa;
@@ -405,10 +410,11 @@ bool Session::eval_prefill_xmx(const std::vector<uint32_t>& input, std::string& 
                     for (size_t i = 0; i < (size_t)Treal * n_ffn; ++i) hfa[i] = p_silu(hfg[i]) * hfu[i];
                     if (!use_cpu_batch && !use_fp16_xmx) quantize_upload(hfa, Treal, Tpad, n_ffn);
                     gemm_prof(wfd, hfa.data(), htmp.data());
-                    for (uint32_t t = 0; t < Treal; ++t) {
-                        rmsnorm(htmp.data() + (size_t)t * n_embd, nullptr, n_embd, h.post_eps, hnorm.data());
-                        for (uint32_t i = 0; i < n_embd; ++i) hid[(size_t)t * n_embd + i] += hnorm[i] * post_ffw_w[i];
-                    }
+                for (uint32_t t = 0; t < Treal; ++t) {
+                    rmsnorm(htmp.data() + (size_t)t * n_embd, nullptr, n_embd, h.post_eps, hnorm.data());
+                    for (uint32_t i = 0; i < n_embd; ++i)
+                        hid[(size_t)t * n_embd + i] += ffn_output_scale * hnorm[i] * post_ffw_w[i];
+                }
                 }
                 if (features) {
                     for (uint32_t c = 0; c < kCaptureLayerCount; ++c) {
