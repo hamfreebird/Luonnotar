@@ -87,3 +87,10 @@ Same single server warm flow (prior turn wall511.81s excluded). Q1/Q2/Q3:
 walls 71.21/70.53/70.75s, visible tokens165/162/165, first visible content
 4.79/4.24/4.40s, visible e2e **2.317/2.297/2.332 tok/s**, mean **2.315 tok/s**
 (usage 2.329), reasoning=0. Saved in `results-16k-stream.json`.
+
+## Latest 8K non-stream strict report (2026-12-22, report-only)
+
+Same new default; prior turn222.09s excluded. Q1/Q2/Q3 walls69.85/96.04/71.18s,
+visible tokens170/236/172, visible e2e2.434/2.457/2.416 tok/s, **mean2.436 tok/s**
+(usage2.449), reasoning=0. Saved in `results-8k-nonstream.json`. 8K stream was
+not run; 8K has no hard target.

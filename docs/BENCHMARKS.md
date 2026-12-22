@@ -136,6 +136,8 @@ DFlash 草稿对该事实型续写的接受长度低于重复 prompt；一般 pr
 平均可见端到端 **2.259 tok/s**（usage含reasoning 2.273）；内容均为完整中文约260–298字符（带直答system提示/直接正文通道，reasoning=0），仍需人工rubric复核。目标5 tok/s，需约 **2.21×** 加速。完整结果文件：`%TEMP%\lnr-real16-nonstream.json`。流式严格验收尚未跑。
 
 **16K严格真实多轮流式基线（2026-12-22，相同新默认）**：prior turn等待511.81s（不计）；Q1/Q2/Q3墙钟71.21/70.53/70.75s，可见tokens165/162/165，首个可见正文4.79/4.24/4.40s，可见端到端2.317/2.297/2.332 tok/s，**平均2.315 tok/s**（usage2.329），reasoning=0，finish均stop；平均prompt15404→15601→15796、reused15361/15570/15764。流式与非流式都约2.26–2.32tok/s，目标5仍需约2.16×加速。结果见 `benchmarks/real_chat/results-16k-stream.json`。
+
+**8K严格真实多轮非流式报告（2026-12-22，只报告不设硬目标）**：新默认同上，prior turn222.09s（不计）；Q1/Q2/Q3墙钟69.85/96.04/71.18s，可见tokens170/236/172，可见端到端2.434/2.457/2.416 tok/s，**平均2.436 tok/s**（usage2.449），reasoning=0，finish均stop；正文约299/383/288字符，均在rubric附近。8K流式未跑。结果见 `benchmarks/real_chat/results-8k-nonstream.json`。
 - GPU放置实验（与真正并行CPU–GPU分工相关）：rows策略budget3072/5600的短直接请求墙钟73.05s/51.44s，可见1.89/1.83 tok/s，均不优于layers budget3072/6500的约2.27/2.36 tok/s；`LUONNOTAR_NO_GPU_LINEAR=1`（GPU做attention、线性层全CPU）短直接请求43.58s/可见88=2.02 tok/s，与启用GPU resident layers的每token速度接近，说明当前GPU GEMV驻留层对单token路径几乎没有端到端收益，瓶颈仍是CPU读取权重。
 - 近似路由质量探针（默认全部关闭，仅研究）：整层限制39/49、跳20中间层、跳20个FFN、FFN宽度50%、CPU一致Q3/Q2/Q1权重掩码等大多产生空/重复输出；跳10个中间层得到短连贯中文但未达完整rubric，速度收益也不足。说明当前模型对这些粗粒度近似非常敏感，不能直接作为默认加速。
 

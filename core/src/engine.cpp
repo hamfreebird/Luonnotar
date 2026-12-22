@@ -494,6 +494,35 @@ void Session::linear_w4a8(const QuantTensor& w, const float* x, float* y) {
         long m = std::atol(ov);
         if (m > 0 && m <= 255) weight_or = (uint8_t)m;
     }
+    if (std::getenv("LUONNOTAR_MASK_FFN_ONLY")) {
+        const bool is_ffn = w.index < engine->entries.size() &&
+            std::strstr(engine->entries[w.index].name, ".ffn_") != nullptr;
+        if (!is_ffn) {
+            weight_mask = 0xFF;
+            weight_or = 0;
+        }
+    }
+    if (const char* ml = std::getenv("LUONNOTAR_WEIGHT_MASK_LAYERS")) {
+        bool in_list = false;
+        unsigned int layer = 0;
+        if (w.index < engine->entries.size() &&
+            std::sscanf(engine->entries[w.index].name, "blk.%u.", &layer) == 1) {
+            const char* p = ml;
+            while (*p) {
+                while (*p == ',' || *p == ' ' || *p == ';') ++p;
+                if (!*p) break;
+                char* end = nullptr;
+                long v = std::strtol(p, &end, 10);
+                if (end == p) break;
+                if (v >= 0 && (unsigned long)v == layer) in_list = true;
+                p = end;
+            }
+        }
+        if (!in_list) {
+            weight_mask = 0xFF;
+            weight_or = 0;
+        }
+    }
     auto cpu_row = [&](uint64_t r) -> float {
         const uint8_t* row_codes = codes + r * row_code_bytes;
         const float* row_scales = scales + r * groups;

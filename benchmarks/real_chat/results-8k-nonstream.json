@@ -1,0 +1,85 @@
+{
+  "context": 8192,
+  "mode": "nonstream",
+  "warm_prompt_tokens": 7194,
+  "warm_wall_s": 222.09256910008844,
+  "results": [
+    {
+      "phase": "final_turn",
+      "context": 8192,
+      "mode": "nonstream",
+      "question_index": 0,
+      "question": "介绍一下你自己：你是谁、擅长什么、有哪些局限？请直接、完整地回答，约400个汉字。",
+      "wall_s": 69.84954519988969,
+      "visible_tokens": 170,
+      "reasoning_tokens_est": 0,
+      "usage_completion_tokens": 171,
+      "prompt_tokens": 7210,
+      "visible_tok_s": 2.43380253247903,
+      "usage_tok_s": 2.448119017964201,
+      "timings": {
+        "prefill_seconds": 4.263507900061086,
+        "decode_seconds": 65.52620070031844,
+        "time_to_first_token": 4.265131799969822,
+        "reused_tokens": 7167
+      },
+      "finish_reason": "stop",
+      "first_content_s": null,
+      "first_reasoning_s": null,
+      "content_chars": 299,
+      "reasoning_chars": 0
+    },
+    {
+      "phase": "final_turn",
+      "context": 8192,
+      "mode": "nonstream",
+      "question_index": 1,
+      "question": "你擅长什么？请举两个具体的使用例子，直接、完整地回答，约400个汉字。",
+      "wall_s": 96.03829930000938,
+      "visible_tokens": 236,
+      "reasoning_tokens_est": 0,
+      "usage_completion_tokens": 237,
+      "prompt_tokens": 7412,
+      "visible_tok_s": 2.4573529698060463,
+      "usage_tok_s": 2.46776548238997,
+      "timings": {
+        "prefill_seconds": 3.7965160000603646,
+        "decode_seconds": 92.161491398816,
+        "time_to_first_token": 3.7978466999484226,
+        "reused_tokens": 7381
+      },
+      "finish_reason": "stop",
+      "first_content_s": null,
+      "first_reasoning_s": null,
+      "content_chars": 383,
+      "reasoning_chars": 0
+    },
+    {
+      "phase": "final_turn",
+      "context": 8192,
+      "mode": "nonstream",
+      "question_index": 2,
+      "question": "使用你时应该注意什么？请给出实用的建议，直接、完整地回答，约400个汉字。",
+      "wall_s": 71.1846050999593,
+      "visible_tokens": 172,
+      "reasoning_tokens_est": 0,
+      "usage_completion_tokens": 173,
+      "prompt_tokens": 7681,
+      "visible_tok_s": 2.4162527804779286,
+      "usage_tok_s": 2.430300761759777,
+      "timings": {
+        "prefill_seconds": 3.7353510999819264,
+        "decode_seconds": 67.3726350000361,
+        "time_to_first_token": 3.737186699989252,
+        "reused_tokens": 7649
+      },
+      "finish_reason": "stop",
+      "first_content_s": null,
+      "first_reasoning_s": null,
+      "content_chars": 288,
+      "reasoning_chars": 0
+    }
+  ],
+  "mean_visible_tok_s": 2.4358027609210016,
+  "mean_usage_tok_s": 2.4487284207046494
+}

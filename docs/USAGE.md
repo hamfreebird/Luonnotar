@@ -169,7 +169,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8080/v1/chat/completions `
 | `LUONNOTAR_LOG_CONTENT` | `1` 时才在服务 stderr 记录完整请求 JSON 和回复正文；默认只记配置/路径/计时/token 等元数据，不记录正文 |
 | `LUONNOTAR_NO_DIRECT_HINT` | `1` 禁用服务在无 system/developer 消息时默认注入的“请直接回答，不要冗长内部推理”提示 |
 | `LUONNOTAR_DFLASH_FIXED_K` | 默认 `1`（固定基线K）；设为 `0` 可启用DFlash历史自适应K。仅显式启用DFlash时相关 |
-| `LUONNOTAR_LAYER_LIMIT`, `LUONNOTAR_SKIP_LAYERS`, `LUONNOTAR_SKIP_FFN_LAYERS`, `LUONNOTAR_FFN_KEEP_ROWS`, `LUONNOTAR_WEIGHT_MASK`, `LUONNOTAR_WEIGHT_OR` | **研究用近似诊断开关，默认全部关闭**；当前质量试验显示粗粒度跳层/跳FFN/低位权重掩码会严重退化，不能用于正式服务 |
+| `LUONNOTAR_LAYER_LIMIT`, `LUONNOTAR_SKIP_LAYERS`, `LUONNOTAR_SKIP_FFN_LAYERS`, `LUONNOTAR_FFN_KEEP_ROWS`, `LUONNOTAR_WEIGHT_MASK`, `LUONNOTAR_WEIGHT_OR`, `LUONNOTAR_MASK_FFN_ONLY`, `LUONNOTAR_WEIGHT_MASK_LAYERS`, `LUONNOTAR_NO_GPU_LINEAR` | **研究用近似/GPU诊断开关，默认全部关闭**；粗粒度跳层/跳FFN/低位权重掩码均严重退化，不能用于正式服务。`MASK_FFN_ONLY`仅对FFN权重应用掩码，`WEIGHT_MASK_LAYERS`为逗号分隔的层索引白名单；`NO_GPU_LINEAR=1`让线性层走CPU而attention继续用GPU |
 | `LUONNOTAR_NO_CPU_BATCH` | `1` 禁用短批次 CPU AVX-VNNI 批量路径，用于对照 |
 | `LUONNOTAR_BATCH_THREADS` | 覆盖 CPU 批量内核线程数（默认自动，最多 10） |
 | `LUONNOTAR_XMX_FP16` | 实验性 BF16 XMX 验证路径；比默认 CPU 批量慢，不建议日常使用 |

@@ -73,6 +73,21 @@ All switches are gated by environment variables and off by default.
   consistent layers: 48 completion tokens produced no visible/reasoning text.
   A valid low-bit route therefore needs calibrated scales / proper Q2_K-style
   quantization and matching CPU+GPU kernels, not bit-masking.
+- Direct user-recipient channel (no hidden reasoning) does **not** rescue simple
+  low-bit weight masks. With full-Q4 GPU prompt prefill + CPU-decoded masked
+  weights (via `LUONNOTAR_NO_GPU_LINEAR=1`), all-layer Q3/Q2 and FFN-only Q3/Q2
+  each produced the same degenerate repeated `объяс` text; restricting Q3 to
+  only layers 0–7 produced a brace/repetition fragment. The model is extremely
+  sensitive to weight rounding; a learned calibration/QAT-style lower-bit model
+  would be needed (not a simple nibble mask).
+- GPU placement diagnostics on the direct-channel single-token path:
+  - `layers` budget3072 vs6500 MiB: visible 2.27 vs 2.36 tok/s;
+  - `rows` budget3072 /5600 MiB: 1.89 /1.83 tok/s (worse; small GPU GEMV row
+    slices are inefficient);
+  - `LUONNOTAR_NO_GPU_LINEAR=1` (CPU linear, GPU attention): 2.02 tok/s and
+    ~0.376 s/token, essentially the same per-token time as GPU-resident layers.
+    Existing GPU GEMV resident layers give almost no end-to-end benefit;
+    CPU weight bandwidth is still the dominant cost.
 
 ## Self-speculation probe
 
