@@ -220,6 +220,24 @@ indexer top2048 等）一致。
 - 结论：当前数值已接近参考，但固定集top1≥99%尚未达标。下一阶段需继续减小
   深层压缩误差、扩大固定集统计，同时开始SYCL/CPU加速和自研tokenizer。
 
+### 11. 第一批自研DPC++/SYCL量化GEMV内核（第11轮）
+
+- 相关文件：`runtime/tools/sycl_info.cpp`、
+  `runtime/tools/sycl_linear_probe.cpp`、`scripts/build_sycl_probe.bat`。
+- 使用独立 `icpx -fsycl -O3` 编译，不链接ggml/oneMKL/oneDNN；`sycl_info`在
+  `Intel(R) Arc(TM) A750 Graphics` 上执行vector add成功，device global_mem≈
+  8,321,540,096字节。
+- 实现并数值对拍三个设备内核（每输出行一个workgroup，WG=128或MXFP4=64，
+  在设备上按GGUF block逐元素解码并与F32激活乘加）：
+  - Q4_K 3072×3072：max_abs=2.15e-6，allclose；测速0.2122 ms/GEMV，
+    effective 25.13 GB/s；
+  - Q6_K 4608×3072：max_abs=1.91e-6，allclose；0.2145 ms，54.28 GB/s；
+  - MXFP4 4096×768：max_abs=7.15e-7，allclose；0.0931 ms，18.16 GB/s。
+  证据：[sycl-gemv-first.txt](sycl-gemv-first.txt)。
+- 说明：这只是单GEMV内核基准，测试时权重常驻VRAM、不含上传、调度、专家缓存、
+  shared/gate/latent/dense算子，也不是端到端15 tok/s证据。当前完整自研Session
+  仍走CPU naive参考内核（约8.3s/token）；目标性能优化刚开始。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

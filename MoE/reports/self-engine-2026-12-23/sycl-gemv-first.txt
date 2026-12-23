@@ -1,0 +1,10 @@
+First self-written DPC++/oneAPI SYCL kernels on Intel Arc A750 (8 GB):
+device=Intel(R) Arc(TM) A750 Graphics, vendor=Intel(R) Corporation
+Independent build: icpx -fsycl -O3; no ggml, no oneMKL, no oneDNN.
+All three kernels verified against Python dequantized F32 reference:
+  Q4_K  3072x3072 GEMV: max_abs=2.15e-06 allclose=True; 0.2122 ms -> 25.13 GB/s effective
+  Q6_K  4608x3072 GEMV: max_abs=1.91e-06 allclose=True; 0.2145 ms -> 54.28 GB/s effective
+  MXFP4 4096x768  GEMV: max_abs=7.15e-07 allclose=True; 0.0931 ms -> 18.16 GB/s effective
+Measurements are simple per-row one-workgroup kernels, repeated kernels resident in VRAM;
+they exclude GGUF/upload and are not yet a full token engine benchmark.
+The Q6_K kernel initially had wrong qh/scales block offsets; corrected and re-verified.
