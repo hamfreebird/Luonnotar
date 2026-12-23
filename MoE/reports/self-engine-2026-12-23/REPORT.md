@@ -377,6 +377,24 @@ indexer top2048 等）一致。
 - 下一步应完成自研tokenizer的BPE/预分词并接HTTP SSE；性能上必须做设备端
   融合/更高效通用kernel，不再做零散线程并行。
 
+### 20. 自研tokenizer对拍通过；128K新目标确认（第20轮）
+
+- 用户把Mistral严格验收上下文改为 **128K**（总窗口131072 tokens），替代原
+  4K/16K；长文档由仓库现有中文文档/报告汇编、旧真实历史与旧三题仍保留；
+  仅Q1冷启动，Q1 15 tok/s口径为 `(prefill+生成 tokens)/总墙钟≥15`；Q2/Q3
+  正常prompt caching；Qwen4继续冻结，以后也按128K目标18 tok/s。
+- `include/luonnotar/mistral_tokenizer.hpp`、`src/mistral_tokenizer.cpp`、
+  `tools/tokenizer_encode.cpp`：自研GPT2 byte-level BPE，读取GGUF
+  262144 tokens/532391 merges，GPT2 bytes_to_unicode、merges rank、
+  tekken-num3兼容预分词（英文/中文/数字/标点/空白/换行）、特殊token切分。
+- 与llama.cpp Vulkan `/tokenize`逐ID比较，8个测试串全部完全一致，包括：
+  - `"The capital of France is"` → `[2599,9056,1398,10188,1460]`
+  - `"你好，世界！"` → `[93159,1756,41869,2223]`
+  - 含中文、数字、标点、多空格/换行和多轮问题的4个中文字符串。
+  证据：[tokenizer-parity.txt](tokenizer-parity.txt)。
+- 尚未验证整个旧fixture/128K长文档的tokenization，也未完成HTTP SSE；
+  新128K目标下的fixture与批量prefill引擎尚未实现。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

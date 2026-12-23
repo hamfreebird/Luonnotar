@@ -45,6 +45,14 @@ target_link_libraries(luonnotar_mxfp4_cpu_probe PRIVATE luonnotar_linalg)
 add_executable(luonnotar_tokenizer_probe tools/tokenizer_probe.cpp)
 target_link_libraries(luonnotar_tokenizer_probe PRIVATE luonnotar_gguf)
 
+add_library(luonnotar_mistral_tokenizer STATIC src/mistral_tokenizer.cpp)
+target_include_directories(luonnotar_mistral_tokenizer PUBLIC include)
+target_link_libraries(luonnotar_mistral_tokenizer PUBLIC luonnotar_gguf)
+target_compile_options(luonnotar_mistral_tokenizer PRIVATE /O2 /W4)
+
+add_executable(luonnotar_tokenizer_encode tools/tokenizer_encode.cpp)
+target_link_libraries(luonnotar_tokenizer_encode PRIVATE luonnotar_mistral_tokenizer)
+
 add_library(luonnotar_mistral_chat STATIC src/mistral_chat.cpp)
 target_include_directories(luonnotar_mistral_chat PUBLIC include)
 target_compile_options(luonnotar_mistral_chat PRIVATE /O2 /W4)
