@@ -209,3 +209,68 @@ RAM约22 GiB，加载后约19 GiB，运行最低约3.9 GiB，没有再崩溃。�
 16K 下 Q2/Q3 丢失生成 token 的缓存；继续探索关闭默认检查点同时保证 Q1 的
 normal prompt cache 可用的服务配置。Mistral 仍需要独立解决15 tok/s和4K/16K
 可行单次基线。
+
+## 第一轮持续优化：hybrid 检查点与 token-id 会话（23:00–23:25）
+
+### 服务器侧生成中检查点（Luonnotar补丁）
+
+在 `tools/server/server-context.cpp` 加入每16个生成 token 保存一个上下文
+检查点（仅在 `n_ctx > checkpoint_min_step` 时），解决重分词导致前缀 LCP 略短、
+却只能回退到最后一个用户边界检查点的问题。补丁归档：
+`MoE/patches/luonnotar-server-hybrid-checkpoints.patch`（包含生成结束快照与
+生成中周期快照）。
+
+结果（Qwen4 16K，`-cmoe --moe-cache-mib3072 --moe-cache-cpu-share0.95`、
+`max_tokens512`、chat API、默认检查点策略）：
+
+- Q1/Q2/Q3 可见 token 296/241/273，decode 18.31/18.83/18.03 tok/s，
+  平均可见端到端 **16.388 tok/s**（此前15.199/15.68）。
+- Q2 `prompt_n` 仍为252：Q1 生成的文本重分词在约80 token 后分叉，周期检查点
+  只能回退到该分叉前的最后一个16-token 快照；Q3 恢复 `prompt_n=35`。
+
+### token-id 级 Luonnotar 会话原型
+
+新增 `MoE/bench/token_session_probe.py`：将模板渲染交给 `/apply-template`，
+用 `/tokenize` 得到初始 token 序列；用 `/completion` 的 `tokens` 字段收集每个
+生成 token id，并把下一轮构造为 **上一轮精确 token 序列 + 新模板后缀**。
+不再把已生成中文重新分词回提示。短历史验证 `prompt_n=35`（仅新后缀），
+不再失去上轮输出。
+
+Qwen4 16K 完整三题（3 GiB cache/share0.95，max512）：
+
+| 题目 | 可见 token | 墙钟 s | 可见 tok/s | prompt_n | decode tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q1 | 275 | 17.075 | 16.105 | 35 | 17.15 |
+| Q2 | 293 | 17.743 | 16.513 | 35 | 17.37 |
+| Q3 | 302 | 18.213 | 16.582 | 35 | 17.44 |
+| **均值** | | | **16.400** | | |
+
+原始结果：`raw/qwen4-16k-prfix-midckpt-cache3072-share95-max512-tokensession.json`。
+这证明 token 级会话把16K下每个问题都恢复到最小新后缀（35 tokens），但
+`/completion` 路径的 decode 仅17.15–17.44，且预热 token 数更多（Q1 275 vs
+chat296），端到端仍只有16.4；离18仍差约10%。4 GiB cache 的 token 会话测试
+为14.526（decode 15.4–16.0），当时系统状态更慢；仍需稳定复测或真正内核加速。
+
+### 其他已排除的配置
+
+- Qwen4 16K `-cmoe --moe-cache-mib4096 --moe-cache-cpu-share0.90`：decode
+  降至14.46–15.51，可见均值13.76；0.90 比0.95差。
+- Qwen4 4K/16K 12线程：4K decode17.41（8线程同配置约19.8–20.0），16K
+  decode16.87；8线程仍优。
+- Qwen4 4K `--spec-type ngram-mod`：decode18.16、可见16.68，无收益。
+- Qwen4 16K `--warm-stream`（真实warm改用SSE）：Q1仍 `cache_n=0`（全量
+  prefill113s），不改变检查点行为；均值12.03，弃用。
+- Qwen4 4K cache-ram0 对照：Q1 decode18.35，较默认cache-ram有下降，不能把
+  cache-ram0 当作无损性能优化；但它可减少内存占用，后续只在稳定性需要时使用。
+- Mistral 自动专家卸载 + `--moe-cache-mib4096 --moe-cache-cpu-share0`：warm
+  prompt eval 21.67 tok/s、decode仅6.24 tok/s；运行中空闲RAM跌到0.91 GiB，
+  已由人工监控立即终止服务并恢复到26 GiB。该配置对Mistral既慢又危险，不再
+  重试。
+- Mistral `-cmoe` + 4 GiB cache/share0 在启动加载阶段两次触发内存安全门
+  （空闲RAM最低0.31/1.22 GiB，安全门终止），确认这类配置对32GB机器缺页压力
+  过大，不盲目重试。
+
+当前状态：**Mistral 15 tok/s与Qwen4 16K 18 tok/s尚未达成**；Qwen4 4K 19.107
+是唯一单项达标。下一阶段必须获得约10%的稳定Qwen4 16K解码提升，以及Mistral
+从11.7到15的约28%提升；优先考虑自研内核/更优内存布局，而不是继续排列组合
+有风险的 llama.cpp 启动参数。

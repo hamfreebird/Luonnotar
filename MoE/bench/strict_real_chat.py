@@ -123,23 +123,33 @@ def run(args: argparse.Namespace) -> int:
         {
             "messages": transcript + [{"role": "user", "content": fixture["warm_prompt"]}],
             "max_tokens": args.warm_max_tokens,
-            "stream": False,
+            "stream": bool(args.warm_stream),
         }
     )
-    warm, warm_wall = _post_json(chat_url, warm_body, args.timeout)
-    wm = warm["choices"][0]["message"]
-    warm_text = wm.get("content") or ""
-    warm_reason = wm.get("reasoning_content") or wm.get("reasoning") or ""
+    if args.warm_stream:
+        warm_body["stream_options"] = {"include_usage": True}
+        warm, warm_wall = _post_stream(chat_url, warm_body, args.timeout)
+        warm_usage = warm.get("usage")
+        warm_finish = warm.get("finish_reason")
+        warm_text = warm.get("content") or ""
+        warm_reason = warm.get("reasoning_content") or ""
+    else:
+        warm, warm_wall = _post_json(chat_url, warm_body, args.timeout)
+        wm = warm["choices"][0]["message"]
+        warm_usage = warm.get("usage")
+        warm_finish = warm["choices"][0].get("finish_reason")
+        warm_text = wm.get("content") or ""
+        warm_reason = wm.get("reasoning_content") or wm.get("reasoning") or ""
     print(
         json.dumps(
             {
                 "phase": "real_prior_turn",
                 "wall_s": warm_wall,
-                "usage": warm.get("usage"),
-                "finish": warm["choices"][0].get("finish_reason"),
+                "usage": warm_usage,
+                "finish": warm_finish,
                 "visible_chars": len(warm_text),
                 "reasoning_chars": len(warm_reason),
-                "prompt_tokens": (warm.get("usage") or {}).get("prompt_tokens"),
+                "prompt_tokens": (warm_usage or {}).get("prompt_tokens"),
             },
             ensure_ascii=False,
         ),
@@ -202,7 +212,7 @@ def run(args: argparse.Namespace) -> int:
         "fixture": str(Path(args.fixture).resolve()),
         "reasoning_effort": args.reasoning_effort,
         "max_tokens": args.max_tokens,
-        "warm_prompt_tokens": int((warm.get("usage") or {}).get("prompt_tokens", 0)),
+        "warm_prompt_tokens": int((warm_usage or {}).get("prompt_tokens", 0)),
         "warm_wall_s": warm_wall,
         "warm_content": warm_text,
         "warm_reasoning_chars": len(warm_reason),
@@ -228,6 +238,7 @@ def main() -> int:
     ap.add_argument("--chat-template-kwargs", default="")
     ap.add_argument("--questions", type=int, default=3)
     ap.add_argument("--warm-max-tokens", type=int, default=512)
+    ap.add_argument("--warm-stream", action="store_true")
     ap.add_argument("--max-tokens", type=int, default=2048)
     ap.add_argument("--timeout", type=float, default=14400.0)
     ap.add_argument("--out", default="")

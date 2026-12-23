@@ -21,6 +21,12 @@ source/build tree).
   which creates a context checkpoint after a completion finishes. It exercises
   the server's own hybrid/recurrent state path; in the old chat API it did not
   raise the observed cache hit, so it is not claimed as an optimization win.
+- `luonnotar-server-hybrid-checkpoints.patch`:
+  Combined current vendor diff for Luonnotar's end-of-generation and periodic
+  (every 16 generated tokens, only when `n_ctx > checkpoint_min_step`)
+  checkpoints. The periodic snapshots let a new request reuse up to the true
+  text/token LCP when detokenization/retokenization drifts mid-answer. Verified
+  at Qwen4 16K: mean visible end-to-end 16.388 tok/s with chat API.
 
 The local snapshot already contained `src/models/qwen4exp.cpp`. The patches were
 applied with `patch --fuzz=3` to the 2026-12-10 snapshot; one conflict in
