@@ -1006,6 +1006,13 @@ indexer top2048 等）一致。
   chunk调参。
 - 证据：[layer-major-chunk1024-negative.txt](layer-major-chunk1024-negative.txt)。
 
+### 75. OMP12线程负实验（第75轮）
+
+- 随机N1024 layer-major chunk256、默认原GEMM：OMP_NUM_THREADS=12耗时
+  113780.76ms，比OMP6基线100961.55ms慢约12.7%（cache/内存争用与并行开销）；
+  保持OMP6最佳实测。CPU线程数调参无法弥补16K 200tok/s差距。
+- 证据：[omp12-negative.txt](omp12-negative.txt)。
+
 ### 69. N16384真实fixture分段完成（第69轮）
 
 - N16384后台运行约22.79min后正常完成：
