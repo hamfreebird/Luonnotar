@@ -914,6 +914,20 @@ indexer top2048 等）一致。
   不是继续小修CPU。
 - 证据：[random-1024-phase-trace.txt](random-1024-phase-trace.txt)。
 
+### 59. 专家桶16×16 tiled GEMM实验（第59轮）
+
+- 新增`gemm_expert_buckets_tiled`（WG256=16rows×16tokens，Ktile32），
+  需`LUONNOTAR_EXPERT_TILED=1`启用；默认仍是原`gemm_expert_buckets`。
+- N8重复pattern：4196.94ms vs基线2795.36ms（桶多为count1，严重变慢）；
+  logits top1/top10同，max_abs0.00552。
+- 随机N1024 layer-major chunk256 OMP6、EXPERT_TILED=1：
+  104790.82ms vs基线100961.55ms（约3.8%慢）；top1/top10相同，
+  max_abs0.07376、corr0.9999758。
+- 原因：avg~20token桶上token tile导致权重tile被加载2次（ceil(count/16)=2），
+  原桶内核每行权重只加载一次给全部count token；额外tile/barrier开销大于
+  激活行复用收益。保留为opt-in实验，不声称提速；128K仍不可跑。
+- 证据：[expert-bucket-tiled-negative.txt](expert-bucket-tiled-negative.txt)。
+
 ### 54. nth_element top-K分支强制对拍（第54轮）
 
 - 增加`LUONNOTAR_DSA_NTH`阈值覆盖（默认4096）；将阈值强制设为1，使

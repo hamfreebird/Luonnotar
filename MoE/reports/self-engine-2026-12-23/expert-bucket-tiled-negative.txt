@@ -1,0 +1,14 @@
+Round 59: implemented tiled expert-bucket GEMM (16 rows x16 tokens per WG256,
+Ktile32), but it did not improve speed on measured cases.
+ - N8 repeated pattern, LUONNOTAR_EXPERT_TILED=1: batch4196.94ms vs baseline
+   2795.36ms (much slower; buckets mostly size1). final logits top1/top10 same,
+   max_abs0.00552 vs baseline.
+ - Random N1024 layer-major chunk256 OMP6, EXPERT_TILED=1:
+   104790.82ms vs baseline100961.55ms (~3.8% slower); top1/top10 equal,
+   max_abs0.07376, corr0.9999758.
+ - Reason: at these bucket sizes (avg~20 tokens) token tiling still loads
+   weight tiles twice (ceil(count/16)=2) while old bucket kernel loads each
+   weight row once per bucket and reuses it across all count tokens; extra
+   tile/barrier work outweighs activation-row sharing.
+ - Kept as opt-in experiment only (LUONNOTAR_EXPERT_TILED=1); default stays old
+   gemm_expert_buckets. No perf claim; 128K still not runnable.

@@ -405,13 +405,22 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
             }
         }
     } else {
-        if (!sycl_backend::gemm_expert_buckets(up_buckets.data(), starts.data(), counts.data(),
-                                               static_cast<int>(starts.size()), ff_exp, latent_dim,
-                                               x_packed.data(), up_all.data(), err)) return false;
+        const bool expert_tiled = std::getenv("LUONNOTAR_EXPERT_TILED") != nullptr;
+        if (expert_tiled) {
+            if (!sycl_backend::gemm_expert_buckets_tiled(up_buckets.data(), starts.data(), counts.data(),
+                                                         static_cast<int>(starts.size()), ff_exp, latent_dim,
+                                                         x_packed.data(), up_all.data(), err)) return false;
+        } else if (!sycl_backend::gemm_expert_buckets(up_buckets.data(), starts.data(), counts.data(),
+                                                      static_cast<int>(starts.size()), ff_exp, latent_dim,
+                                                      x_packed.data(), up_all.data(), err)) return false;
         linalg::relu_square_clamped_f32(up_all.data(), act_all.data(), M * static_cast<size_t>(ff_exp), 16.0f);
-        if (!sycl_backend::gemm_expert_buckets(down_buckets.data(), starts.data(), counts.data(),
-                                               static_cast<int>(starts.size()), latent_dim, ff_exp,
-                                               act_all.data(), down_all.data(), err)) return false;
+        if (expert_tiled) {
+            if (!sycl_backend::gemm_expert_buckets_tiled(down_buckets.data(), starts.data(), counts.data(),
+                                                         static_cast<int>(starts.size()), latent_dim, ff_exp,
+                                                         act_all.data(), down_all.data(), err)) return false;
+        } else if (!sycl_backend::gemm_expert_buckets(down_buckets.data(), starts.data(), counts.data(),
+                                                      static_cast<int>(starts.size()), latent_dim, ff_exp,
+                                                      act_all.data(), down_all.data(), err)) return false;
     }
     std::vector<float> normalized_all(nt * static_cast<size_t>(latent_dim));
     std::vector<float> agg_all(nt * static_cast<size_t>(latent_dim), 0.0f);

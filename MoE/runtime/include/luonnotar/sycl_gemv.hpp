@@ -51,6 +51,12 @@ bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
                          const int* counts, int n_buckets, int64_t rows,
                          int64_t cols, const float* x, float* y, std::string& err);
 
+// Tiled variant: 16 rows x 16 tokens per WG256 per expert bucket (K tile 32),
+// sharing decoded weights across 16 tokens and activations across 16 rows.
+bool gemm_expert_buckets_tiled(const uint8_t* const* weights, const int* starts,
+                               const int* counts, int n_buckets, int64_t rows,
+                               int64_t cols, const float* x, float* y, std::string& err);
+
 // Batched GDP Householder delta-net state update on the device.
 // state: [heads][d][d] in/out; qn: [tokens][heads*d];
 // kn: [tokens][r*heads*d] (substep-major); mixed: [tokens][channels];

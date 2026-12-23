@@ -612,6 +612,125 @@ bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
     }
 }
 
+bool gemm_expert_buckets_tiled(const uint8_t* const* weights, const int* starts,
+                               const int* counts, int n_buckets, int64_t rows,
+                               int64_t cols, const float* x, float* y, std::string& err) {
+    if (!weights || !starts || !counts || n_buckets <= 0 || rows <= 0 || cols <= 0 || !x || !y || cols % 32 != 0) return false;
+    Runtime& rt = runtime(err);
+    if (!rt.ready) return false;
+    try {
+        sycl::queue& q = *rt.q;
+        Stats& st = stats();
+        const auto t0 = std::chrono::steady_clock::now();
+        ++st.calls;
+        const size_t row_bytes = static_cast<size_t>(cols) / 32 * 17;
+        const size_t wbytes = static_cast<size_t>(rows) * row_bytes;
+        WeightCache& cache = weight_cache();
+        std::vector<uint8_t*> dw(static_cast<size_t>(n_buckets), nullptr);
+        for (int b = 0; b < n_buckets; ++b) {
+            if (!weights[b]) { err = "gemm_expert_buckets_tiled: null weight"; return false; }
+            const uint64_t key = key_for(weights[b], wbytes);
+            auto it = cache.entries.find(key);
+            if (it != cache.entries.end() && it->second.bytes == wbytes) {
+                dw[static_cast<size_t>(b)] = it->second.ptr; it->second.last_use = ++cache.clock; ++st.hits;
+            } else {
+                ++st.misses;
+                evict_to_fit(q, cache, wbytes);
+                uint8_t* d = sycl::malloc_device<uint8_t>(wbytes, q);
+                if (!d) { err = "gemm_expert_buckets_tiled: allocation failed"; return false; }
+                q.memcpy(d, weights[b], wbytes);
+                CacheEntry e; e.bytes = wbytes; e.ptr = d; e.last_use = ++cache.clock;
+                cache.entries.emplace(key, e); cache.used_bytes += wbytes;
+                st.upload_bytes += wbytes; dw[static_cast<size_t>(b)] = d;
+            }
+        }
+        int total_rows = 0;
+        for (int b = 0; b < n_buckets; ++b) total_rows += counts[b];
+        if (total_rows <= 0) return true;
+        const size_t nx = static_cast<size_t>(total_rows) * static_cast<size_t>(cols);
+        const size_t ny = static_cast<size_t>(total_rows) * static_cast<size_t>(rows);
+        if (!ensure_float(q, rt.scratch_x, rt.scratch_x_cap, nx) ||
+            !ensure_float(q, rt.scratch_y, rt.scratch_y_cap, ny)) {
+            err = "gemm_expert_buckets_tiled: scratch failed"; return false;
+        }
+        float* dx = rt.scratch_x; float* dy = rt.scratch_y;
+        q.memcpy(dx, x, nx * sizeof(float));
+        std::vector<int> host_off(static_cast<size_t>(n_buckets) + 1, 0);
+        for (int b = 0; b < n_buckets; ++b) {
+            const int rowt = static_cast<int>((rows + 15) / 16);
+            const int tokt = (counts[b] + 15) / 16;
+            host_off[static_cast<size_t>(b) + 1] = host_off[static_cast<size_t>(b)] + rowt * tokt;
+        }
+        const int total_groups = host_off[static_cast<size_t>(n_buckets)];
+        int* doff = sycl::malloc_device<int>(static_cast<size_t>(n_buckets) + 1, q);
+        int* dstarts = sycl::malloc_device<int>(static_cast<size_t>(n_buckets), q);
+        int* dcounts = sycl::malloc_device<int>(static_cast<size_t>(n_buckets), q);
+        uint8_t** dwdev = static_cast<uint8_t**>(sycl::malloc_device(static_cast<size_t>(n_buckets) * sizeof(uint8_t*), q));
+        if (!doff || !dstarts || !dcounts || !dwdev) { err = "gemm_expert_buckets_tiled: meta failed"; return false; }
+        q.memcpy(doff, host_off.data(), (static_cast<size_t>(n_buckets) + 1) * sizeof(int));
+        q.memcpy(dstarts, starts, static_cast<size_t>(n_buckets) * sizeof(int));
+        q.memcpy(dcounts, counts, static_cast<size_t>(n_buckets) * sizeof(int));
+        q.memcpy(dwdev, dw.data(), static_cast<size_t>(n_buckets) * sizeof(uint8_t*));
+        constexpr int TM = 16, TN = 16, KS = 32, WG = 256;
+        q.submit([&](sycl::handler& h) {
+            sycl::local_accessor<float, 1> lw(TM * KS, h);
+            sycl::local_accessor<float, 1> lx(TN * KS, h);
+            h.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(total_groups) * WG), sycl::range<1>(WG)),
+                           [=](sycl::nd_item<1> it) {
+                const int g = static_cast<int>(it.get_group(0));
+                int lo = 0, hi = n_buckets;
+                while (lo + 1 < hi) {
+                    const int mid = (lo + hi) / 2;
+                    if (doff[mid] <= g) lo = mid; else hi = mid;
+                }
+                const int b = lo;
+                const int local = g - doff[b];
+                const int cnt = dcounts[b];
+                const int rowt = static_cast<int>((rows + TM - 1) / TM);
+                const int tokt = (cnt + TN - 1) / TN;
+                const int rtile = local / tokt;
+                const int ttile = local % tokt;
+                const int r0 = rtile * TM, t0 = ttile * TN;
+                const int base = dstarts[b];
+                const int tid = static_cast<int>(it.get_local_linear_id());
+                float acc = 0.0f;
+                for (int k0 = 0; k0 < cols; k0 += KS) {
+                    for (int e = tid; e < TM * KS; e += WG) {
+                        const int rr = e / KS, kk = e % KS;
+                        const int r = r0 + rr, k = k0 + kk;
+                        float wv = 0.0f;
+                        if (r < rows && k < cols) {
+                            const uint8_t* wr = dwdev[b] + static_cast<size_t>(r) * row_bytes;
+                            wv = mxfp4_elem(wr + static_cast<size_t>(k / 32) * 17, k & 31);
+                        }
+                        lw[e] = wv;
+                    }
+                    for (int e = tid; e < TN * KS; e += WG) {
+                        const int tn = e / KS, kk = e % KS;
+                        const int tok = t0 + tn, k = k0 + kk;
+                        lx[e] = (tok < cnt && k < cols) ? dx[static_cast<size_t>(base + tok) * cols + k] : 0.0f;
+                    }
+                    it.barrier(sycl::access::fence_space::local_space);
+                    const int tm = tid / TN, tn = tid % TN;
+                    for (int kk = 0; kk < KS; ++kk) acc += lw[tm * KS + kk] * lx[tn * KS + kk];
+                    it.barrier(sycl::access::fence_space::local_space);
+                }
+                const int r = r0 + tid / TN, tn = tid % TN;
+                if (r < rows && t0 + tn < cnt) dy[static_cast<size_t>(base + t0 + tn) * rows + r] = acc;
+            });
+        }).wait();
+        q.memcpy(y, dy, ny * sizeof(float)).wait();
+        sycl::free(doff, q); sycl::free(dstarts, q); sycl::free(dcounts, q); sycl::free(dwdev, q);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        st.total_ms += ms;
+        if (std::getenv("LUONNOTAR_SYCL_TRACE")) st.recs.push_back({ms, 7, static_cast<int>(rows), static_cast<int>(cols), st.calls});
+        return true;
+    } catch (const std::exception& e) {
+        err = std::string("SYCL expert bucket tiled GEMM failed: ") + e.what();
+        return false;
+    }
+}
+
 bool gemm_tiled(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
                 const float* x, float* y, int64_t n_tokens, std::string& err) {
     int be = 0, bb = 0;
