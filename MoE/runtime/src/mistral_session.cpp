@@ -130,7 +130,7 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
     const int n = m_->hp.n_embd;
     const int ns = m_->hp.n_stream;
     const auto trace_t0 = std::chrono::steady_clock::now();
-    double st_embed = 0, st_read = 0, st_attn = 0, st_write = 0, st_ffn = 0;
+    double st_embed = 0, st_read = 0, st_attn = 0, st_write = 0, st_ffn = 0, st_moe = 0, st_dense = 0;
     auto tick = []() { return std::chrono::steady_clock::now(); };
     auto secs = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
         return std::chrono::duration<double>(b - a).count();
@@ -193,9 +193,13 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
         st_read += secs(p3, tick());
         auto p4 = tick();
         if (has_shortcut) {
+            auto pm = tick();
             if (!moe_forward_batch(*m_, il, ffn_in.data(), shortcut.data(), N, ffn_out.data(), err)) return false;
+            st_moe += secs(pm, tick());
         } else {
+            auto pd = tick();
             if (!dense_ffn_forward_batch(*m_, il, ffn_in.data(), N, ffn_out.data(), err)) return false;
+            st_dense += secs(pd, tick());
         }
         st_ffn += secs(p4, tick());
         auto p5 = tick();
@@ -212,8 +216,9 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
               streams_all.begin() + static_cast<size_t>(N) * sstride, streams_.begin());
     steps_ += N;
     if (std::getenv("LUONNOTAR_SESSION_TRACE")) {
-        std::fprintf(stderr, "session_batch N=%d embed=%.2f read=%.2f attn=%.2f ffn=%.2f write=%.2f total=%.2f ms\n",
-                     N, st_embed * 1000.0, st_read * 1000.0, st_attn * 1000.0, st_ffn * 1000.0, st_write * 1000.0,
+        std::fprintf(stderr, "session_batch N=%d embed=%.2f read=%.2f attn=%.2f ffn=%.2f moe=%.2f dense=%.2f write=%.2f total=%.2f ms\n",
+                     N, st_embed * 1000.0, st_read * 1000.0, st_attn * 1000.0, st_ffn * 1000.0,
+                     st_moe * 1000.0, st_dense * 1000.0, st_write * 1000.0,
                      secs(trace_t0, tick()) * 1000.0);
     }
     return true;

@@ -614,6 +614,20 @@ indexer top2048 等）一致。
 - 下一步优先攻FFN/MoE和attention内核；128K仍不可运行。
 - 证据：[session-timing-streamwrite.txt](session-timing-streamwrite.txt)。
 
+### 35. MoE子阶段拆分与N128大chunk扩展（第35轮）
+
+- 加入`LUONNOTAR_MOE_TRACE`：N64每MoE层平均gate12.8ms、
+  proj(latent/shared)31.3ms、expert-bucket85ms、post3.6ms，合计MoE~3.76s/
+  8.39s。expert桶主要受每层活跃专家H2D上传限制：约350个唯一专家×3.34MB
+  ≈1.17GB/层；6.5GB VRAM放不下28层集合。proj仍是逐token读权重无tile复用。
+- N128重复token batch：embed0.56/read66.41/attn5259.45/ffn6191.52
+  (moe5694.78,dense496.74)/write2017.21ms，total13538.83ms；
+  128/13.54s≈**9.45 tok/s** prefill吞吐，单token0.1058s vs N64的0.1313s
+  （约1.24×）。大chunk能摊销专家上传。
+- 仍主要受attn5.26s与专家上传限制；N<2048未走indexer top-2048；128K时
+  CPU DSA attention的O(N²)和indexer将成灾难。128K仍不可运行，15 tok/s未达。
+- 证据：[prefill-large-batch.txt](prefill-large-batch.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

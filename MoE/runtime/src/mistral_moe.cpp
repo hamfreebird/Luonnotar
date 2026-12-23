@@ -4,7 +4,9 @@
 #include "luonnotar/mistral_frontend.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <vector>
 
@@ -302,6 +304,8 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
     if (k != TOPK) { err = "moe_forward_batch: expected top-10"; return false; }
     const size_t nt = static_cast<size_t>(n_tokens);
     const size_t M = nt * TOPK;
+    auto mt0 = std::chrono::steady_clock::now();
+    auto msec = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     std::vector<float> bias(static_cast<size_t>(n_exp));
     if (!vector_f32(m, *l.ffn_exp_probs_b, bias.data(), n_exp, err)) return false;
     std::vector<float> gate_w(static_cast<size_t>(n_embd * n_exp));
@@ -318,6 +322,8 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
             lt[e] = 1.0f / (1.0f + std::exp(-static_cast<float>(acc)));
         }
     }
+    const double t_gate = msec(mt0, std::chrono::steady_clock::now());
+    auto mp1 = std::chrono::steady_clock::now();
     std::vector<float> latent_all(nt * static_cast<size_t>(latent_dim));
     if (!linear_mapped(m, *l.ffn_latent_down, routed, latent_all.data(), n_tokens, err)) return false;
     std::vector<float> sh_up_all(nt * static_cast<size_t>(ff_exp));
@@ -327,6 +333,8 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
     if (!linear_mapped(m, *l.ffn_down_shexp, sh_act_all.data(), out, n_tokens, err)) return false;
     std::vector<float> rnorm(static_cast<size_t>(latent_dim));
     if (!vector_f32(m, *l.ffn_routed_norm, rnorm.data(), latent_dim, err)) return false;
+    const double t_proj = msec(mp1, std::chrono::steady_clock::now());
+    auto mp2 = std::chrono::steady_clock::now();
 
     std::vector<int> sel_all(M), ids(static_cast<size_t>(n_exp));
     std::vector<float> weights_all(M);
@@ -419,9 +427,15 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
         linalg::rmsnorm_f32(agg, rnorm.data(), latent_dim, m.hp.f_norm_rms_eps,
                             normalized_all.data() + t * static_cast<size_t>(latent_dim));
     }
+    const double t_expert = msec(mp2, std::chrono::steady_clock::now());
+    auto mp3 = std::chrono::steady_clock::now();
     std::vector<float> routed_out(nt * static_cast<size_t>(n_embd));
     if (!linear_mapped(m, *l.ffn_latent_up, normalized_all.data(), routed_out.data(), n_tokens, err)) return false;
     for (size_t i = 0; i < routed_out.size(); ++i) out[i] += routed_out[i];
+    if (std::getenv("LUONNOTAR_MOE_TRACE")) {
+        std::fprintf(stderr, "moe_batch layer=%d N=%d gate=%.2f proj=%.2f expert=%.2f post=%.2f ms\n",
+                     il, n_tokens, t_gate, t_proj, t_expert, msec(mp3, std::chrono::steady_clock::now()));
+    }
     return true;
 #endif
 }
