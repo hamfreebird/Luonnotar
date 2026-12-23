@@ -11,6 +11,16 @@ source/build tree).
 - `upstream-3ea58b12-nemochonk-mtp.patch`:
   built-in MTP support, upstream commit
   `3ea58b123c87a5a9f414fd9cd7476092655e6b8f` (PR #35052).
+- `upstream-33890-strided-expert-ids.patch`:
+  upstream PR #33890, copies strided expert-id rows with 2D async copies instead
+  of copying the padding span. Fixes the Mistral/Vulkan `sched_copy_experts`
+  assertion (`id >= 0 && id < n_expert`) seen with automatic expert offload and
+  with `draft-mtp`.
+- `luonnotar-server-end-checkpoint.patch`:
+  Luonnotar-authored diagnostic change to `tools/server/server-context.cpp`
+  which creates a context checkpoint after a completion finishes. It exercises
+  the server's own hybrid/recurrent state path; in the old chat API it did not
+  raise the observed cache hit, so it is not claimed as an optimization win.
 
 The local snapshot already contained `src/models/qwen4exp.cpp`. The patches were
 applied with `patch --fuzz=3` to the 2026-12-10 snapshot; one conflict in

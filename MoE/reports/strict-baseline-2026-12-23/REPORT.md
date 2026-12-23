@@ -70,12 +70,18 @@ prompt tokens 的首轮 prefill；不属于最终三题统计）。与 18 tok/s 
    换页抖动：warm 的 2777-token prefill 从约 30 s 恶化到约 219 s，已终止。
    后续继续使用 mmap + 部分专家缓存。
 
-## Mistral 5 Nano 4K 预检（未完成最终三题基线）
+## Mistral 5 Nano 4K 预检与第一条核心修复（仍未完成最终三题基线）
 
 - 自动 `fit` 将部分专家留在 CPU 并将部分专家放 GPU 时，服务在 prompt
   processing 阶段触发 `llama-context.cpp:3237: GGML_ASSERT(id >= 0 && id < n_expert)`
   （`sched_copy_experts` 读取路由 ids）。这是旧本地源码 + NemoChonk 补丁 +
   Vulkan 的阻塞问题，后续需要修复根因，不能把它当作通过。
+- **根因已定位并修复**：上游 PR #33890 指出 `sched_copy_experts` 把跨步 ids
+  张量的整段 span 直接拷到 host，会读到行间 padding/未初始化值。将
+  `upstream-33890-strided-expert-ids.patch` 应用到本地源码并重编译后，
+  Mistral 自动专家卸载、以及自动卸载 + `--spec-type draft-mtp` 都越过了旧断言；
+  说明非法 id 来自该跨步拷贝 bug，不是 NemoChonk 路由本身。补丁归档在
+  `MoE/patches/`。
 - 改用 `-cmoe`（所有 MoE 专家留 CPU、非专家按可用显存放 GPU）后服务稳定。
   同一 4K fixture、真实 prior turn 成功生成（366 tokens；`max_tokens512`）；
   Q1/Q2 可运行（decode 9.32 / 10.08 tok/s；但 Q1/Q2 因 `max_tokens512`
@@ -86,6 +92,44 @@ prompt tokens 的首轮 prefill；不属于最终三题统计）。与 18 tok/s 
   中固定输出预算与上下文移位/截断策略（不能更换问题或 WARM_STATE），再重跑。
 - `-cmoe --moe-cache-mib 4096` 的 Mistral 4K 预检：Q1 decode 约 4.22 tok/s；
   对 Mistral 没有 Qwen4 那样的收益，暂不采用。
+
+### 修复后的探索结果（不是最终三题基线）
+
+同一 4K fixture、warm + 1 题、`max_tokens=256`；因为 cache/推理路径会改变
+贪心输出内容，以下只作机制/速度探索，不可直接横比模型质量。
+
+| 配置 | Q1 可见 tok/s | decode tok/s | prefill 新 tokens / 用时 | 备注 |
+| --- | ---: | ---: | ---: | --- |
+| `-cmoe`、无 cache、无检查点改动（此前） | 4.446 | 9.32 | 889 / 59.8 s | max_tokens512 时 Q1 |
+| `-cmoe --moe-cache-mib4096` | 2.960 | 4.22 | 615 / 25.7 s | Mistral 变慢，弃用 |
+| `-cmoe --checkpoint-min-step0` | 3.769 | 11.72 | 889 / 45.8 s | 仍未复用完整 warm |
+| 自动 fit + `draft-mtp`（PR33890 后） | 3.196 | 6.73 | 802 / 41.8 s | draft299，接受57；弃用 |
+| 自动 fit、无 MTP（PR33890 后） | 5.735 | 10.92 | 645 / 21.0 s | 较稳定，仍差目标 |
+| `-cmoe` + 生成后检查点补丁 | 3.148 | 9.97 | 889 / 55.3 s | chat API `cache_n` 仍2430 |
+
+`-cmoe --checkpoint-min-step0` 的 Q1 测得 decode 11.72 tok/s，是 Mistral 目前
+较快且稳定的 CPU 专家配置；但 4K chat API 的 cache 重用固定在约 2430 tokens
+（最后一个用户消息边界之前），导致 prefill 仍占约 45.8 s，严重拉低可见端到端。
+
+### chat 层前缀缓存问题与 Luonnotar 自研层的机会
+
+用 `-lv 4` trace 发现服务端最后一个 checkpoint 位于 user 消息之前；
+`get_reuse` 的阈值把生成后的最终 checkpoint 判为无效。另用短历史 fixture
+（固定4K fixture 的最后6轮，仅用于快速诊断，不替代正式 fixture）比较：
+
+- OpenAI `/v1/chat/completions`：warm prompt 340 tokens、生成107 tokens；
+  下一题454 tokens，`cache_n=1`，需要重算453 tokens。
+- 直接用 `/apply-template` 得到同一模板文本，再走 `/completion`：
+  warm prompt 339 tokens；下一题476 tokens **`cache_n=336`**，只需 prefill 140
+  tokens；decode 11.08 tok/s，Q1 wall 29.1 s（含 prefill 6.0 s）。
+- `/completion` 仍不能复用生成答案（只复用到 warm prompt 的 336/339），因为
+  chat 被序列化为文本后重新分词，生成 token 与重分词结果不完全一致。
+  Luonnotar 自研会话层应保存**生成的 token id**并按 token 拼接下一轮提示，
+  兼顾正常SSE与严格缓存；这比改服务端 checkpoint 更直接。
+
+补丁 `luonnotar-server-end-checkpoint.patch` 实现了“真实轮次生成结束后保存
+状态”，但在这条旧 server 的 chat 路径上并未增加可见缓存命中；保留作后续
+对照，不把未生效的改动当作达标依据。
 
 ## 自研底层算子的第一步（已对拍）
 
