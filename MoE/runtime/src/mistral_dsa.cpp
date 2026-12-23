@@ -236,8 +236,15 @@ bool dsa_forward_batch(const Model& m, int il, const float* x, int n_tokens,
                 }
                 scores[static_cast<size_t>(j)] = {static_cast<float>(s), j};
             }
-            std::partial_sort(scores.begin(), scores.begin() + topk, scores.end(),
-                              [](const auto& a, const auto& b) { return a.first > b.first; });
+            const auto score_cmp = [](const auto& a, const auto& b) { return a.first > b.first; };
+            if (state.n_kv >= 4096) {
+                // For very long histories nth_element is O(n) selection instead
+                // of partial_sort O(n log k); then sort only the selected K.
+                std::nth_element(scores.begin(), scores.begin() + topk, scores.end(), score_cmp);
+                std::sort(scores.begin(), scores.begin() + topk, score_cmp);
+            } else {
+                std::partial_sort(scores.begin(), scores.begin() + topk, scores.end(), score_cmp);
+            }
             allowed.resize(static_cast<size_t>(topk));
             for (int j = 0; j < topk; ++j) allowed[static_cast<size_t>(j)] = scores[static_cast<size_t>(j)].second;
         }

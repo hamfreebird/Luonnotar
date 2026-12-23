@@ -855,6 +855,15 @@ indexer top2048 等）一致。
   有利于更长上下文。CPU indexer key打分仍O(N²)；128K仍不可行。
 - 证据：[dsa-indexer-batched-projections.txt](dsa-indexer-batched-projections.txt)。
 
+### 53. 长历史DSA top-K选择改用nth_element（第53轮）
+
+- `state.n_kv>=4096`时，top-2048选择从partial_sort(O(n log K))改为
+  nth_element(O(n)期望)+仅排序选出的K；n_kv<4096保持原partial_sort
+  （所有已测N<=2304运行路径不变）。
+- CPU dsa_batch_probe N6 topk4仍bit-exact；>=4096分支本轮未实际跑，不声称
+  已测提速。128K下可显著减少选择比较量，但key score仍O(N²) CPU主导。
+- 证据：[dsa-topk-nth-element.txt](dsa-topk-nth-element.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
