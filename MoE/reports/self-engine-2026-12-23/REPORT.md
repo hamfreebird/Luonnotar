@@ -512,6 +512,22 @@ indexer top2048 等）一致。
   投影，并按(layer,expert)把多token路由合并到GPU批量专家计算。
 - 证据：[moe-batch-first.txt](moe-batch-first.txt)。
 
+### 28. MoE批量投影与专家路径验证（第28轮）
+
+- `moe_forward_batch`改为真正批量投影：ffn_latent_down、shared_up→activation→
+  shared_down、ffn_latent_up都通过linear_mapped(n_tokens)（SYCL下gemm_raw）；
+  路由gate仍在CPU双精度点积路径。
+- 首次尝试把gate也走GPU F32 GEMM：8token SYCL批量结果max_abs0.1622、
+  corr0.9998229、top10不一致，质量不可接受，已回退CPU gate以保持路由。
+- 最终对拍：
+  - CPU [1,1035] vs 顺序：max_abs0.005663，top10一致；
+  - SYCL 8token vs 顺序：max_abs0.014381、corr0.99999904、top10一致；
+  - SYCL 8token batch_forward **3055.78ms**（接线版4471.7ms，约1.46×）；
+    整进程wall 4.30s（顺序6.24s，接线版5.93s）。
+- 局限：routed experts仍逐token gemv_multi，是主要耗时；无跨token expert桶
+  批量、无GPU gate/top-k；GDP/DSA状态/attention仍在CPU；128K prefill不可跑。
+- 证据：[moe-batch-projected.txt](moe-batch-projected.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
