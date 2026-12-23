@@ -1,0 +1,14 @@
+Round 34: phase timing for forward_tokens + stream_write pre-round optimization.
+Phase timing (LUONNOTAR_SESSION_TRACE=1, N=64, SYCL default):
+  before: embed0.23 read33.24 attn3136.59 ffn4062.48 write1893.35 total9127.31ms
+  after : embed0.23 read33.20 attn3276.17 ffn4050.87 write1015.97 total8377.89ms
+  => stream_write 1893->1016ms; total ~9.13->8.38s (8.8% faster).
+Optimization in mistral_frontend.cpp stream_write:
+  pre-round each stream/update value to F16 exactly once per element (as the
+  reference Vulkan path requires) instead of recomputing f16_round inside the
+  3x3 output loops (streams had 3x redundant, update 3x redundant rounding).
+  Arithmetic order and values unchanged: N=8 logits vs previous version
+  max_abs=0.0 (bit exact), top10 equal.
+After breakdown N64: attn3276ms(39%) ffn4051ms(48%) write1016ms(12%) read33ms.
+N8 after: total2795.36ms (previous ~3084ms).
+Next focus: FFN/MoE and attention kernels; 128K still not runnable.

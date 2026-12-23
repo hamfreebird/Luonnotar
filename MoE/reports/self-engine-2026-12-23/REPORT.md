@@ -599,6 +599,21 @@ indexer top2048 等）一致。
   批量预填，当前batch N64仍约10s/64tokens。
 - 证据：[http-batch-prefill.txt](http-batch-prefill.txt)。
 
+### 34. Session阶段计时与stream_write去重舍入（第34轮）
+
+- `Session::forward_tokens`加入`LUONNOTAR_SESSION_TRACE`分阶段计时（embed/
+  read/attn/ffn/write/total）。N=64初始拆分：
+  embed0.23/read33.24/attn3136.59/ffn4062.48/write1893.35ms，total9127.31ms。
+  发现stream_write仅CPU3×3流混合却占1.89s。
+- 优化`stream_write`：按参考语义对stream/update做F16舍入，但每个元素只做一次
+  （原在3个输出循环内重复舍入，stream 3×、update 3×），放入临时数组后复用。
+  数值完全不变：N8最终logits与前版 max_abs=0.0（bit exact），top10一致。
+- 优化后N64：embed0.23/read33.20/attn3276.17/ffn4050.87/write1015.97ms，
+  total**8377.89ms**（8.8%提速）；stream_write1893→1016ms。
+  新占比：ffn48%、attn39%、write12%；N8 total2795.36ms（之前约3084ms）。
+- 下一步优先攻FFN/MoE和attention内核；128K仍不可运行。
+- 证据：[session-timing-streamwrite.txt](session-timing-streamwrite.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

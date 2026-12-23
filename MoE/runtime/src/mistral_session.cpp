@@ -5,6 +5,9 @@
 #include "luonnotar/mistral_moe.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 
 namespace luonnotar::mistral {
@@ -126,9 +129,16 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
     const int N = static_cast<int>(tokens.size());
     const int n = m_->hp.n_embd;
     const int ns = m_->hp.n_stream;
+    const auto trace_t0 = std::chrono::steady_clock::now();
+    double st_embed = 0, st_read = 0, st_attn = 0, st_write = 0, st_ffn = 0;
+    auto tick = []() { return std::chrono::steady_clock::now(); };
+    auto secs = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+        return std::chrono::duration<double>(b - a).count();
+    };
     const size_t sstride = static_cast<size_t>(ns) * static_cast<size_t>(n);
     std::vector<float> streams_all(static_cast<size_t>(N) * sstride);
     std::vector<float> emb(static_cast<size_t>(n));
+    auto ph0 = tick();
     for (int t = 0; t < N; ++t) {
         if (!embedding_row(*m_, tokens[static_cast<size_t>(t)], emb.data(), err)) return false;
         float* dst = streams_all.data() + static_cast<size_t>(t) * sstride;
@@ -136,11 +146,13 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
             for (int i = 0; i < n; ++i)
                 dst[static_cast<size_t>(i * ns + s)] = emb[static_cast<size_t>(i)];
     }
+    st_embed += secs(ph0, tick());
     const size_t vn = static_cast<size_t>(N) * n;
     const size_t vs = static_cast<size_t>(N) * sstride;
     std::vector<float> attn_in(vn), shortcut(vn), attn_out(vn), ffn_in(vn), ffn_out(vn), next_streams(vs);
     for (int il = 0; il < m_->hp.n_layer_trunk; ++il) {
         const auto& l = m_->layers[static_cast<size_t>(il)];
+        auto p0 = tick();
         for (int t = 0; t < N; ++t) {
             if (!stream_read(*m_, *l.hc_attn_read, *l.attn_norm,
                              streams_all.data() + static_cast<size_t>(t) * sstride,
@@ -154,11 +166,15 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
                                  shortcut.data() + static_cast<size_t>(t) * n, err)) return false;
             }
         }
+        st_read += secs(p0, tick());
+        auto p1 = tick();
         if (m_->hp.is_recurrent[il]) {
             if (!gdp_forward_batch(*m_, il, attn_in.data(), N, gdp_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
         } else {
             if (!dsa_forward_batch(*m_, il, attn_in.data(), N, dsa_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
         }
+        st_attn += secs(p1, tick());
+        auto p2 = tick();
         for (int t = 0; t < N; ++t) {
             if (!stream_write(*m_, *l.hc_attn_mix, *l.hc_attn_write,
                               streams_all.data() + static_cast<size_t>(t) * sstride,
@@ -166,17 +182,23 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
                               next_streams.data() + static_cast<size_t>(t) * sstride, err)) return false;
         }
         streams_all.swap(next_streams);
+        st_write += secs(p2, tick());
         if (!l.has_ffn) continue;
+        auto p3 = tick();
         for (int t = 0; t < N; ++t) {
             if (!stream_read(*m_, *l.hc_ffn_read, *l.ffn_norm,
                              streams_all.data() + static_cast<size_t>(t) * sstride,
                              ffn_in.data() + static_cast<size_t>(t) * n, err)) return false;
         }
+        st_read += secs(p3, tick());
+        auto p4 = tick();
         if (has_shortcut) {
             if (!moe_forward_batch(*m_, il, ffn_in.data(), shortcut.data(), N, ffn_out.data(), err)) return false;
         } else {
             if (!dense_ffn_forward_batch(*m_, il, ffn_in.data(), N, ffn_out.data(), err)) return false;
         }
+        st_ffn += secs(p4, tick());
+        auto p5 = tick();
         for (int t = 0; t < N; ++t) {
             if (!stream_write(*m_, *l.hc_ffn_mix, *l.hc_ffn_write,
                               streams_all.data() + static_cast<size_t>(t) * sstride,
@@ -184,10 +206,16 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
                               next_streams.data() + static_cast<size_t>(t) * sstride, err)) return false;
         }
         streams_all.swap(next_streams);
+        st_write += secs(p5, tick());
     }
     std::copy(streams_all.begin() + static_cast<size_t>(N - 1) * sstride,
               streams_all.begin() + static_cast<size_t>(N) * sstride, streams_.begin());
     steps_ += N;
+    if (std::getenv("LUONNOTAR_SESSION_TRACE")) {
+        std::fprintf(stderr, "session_batch N=%d embed=%.2f read=%.2f attn=%.2f ffn=%.2f write=%.2f total=%.2f ms\n",
+                     N, st_embed * 1000.0, st_read * 1000.0, st_attn * 1000.0, st_ffn * 1000.0, st_write * 1000.0,
+                     secs(trace_t0, tick()) * 1000.0);
+    }
     return true;
 }
 

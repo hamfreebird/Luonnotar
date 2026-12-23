@@ -134,14 +134,25 @@ bool stream_write(const Model& m, const gguf::TensorInfo& mix_w, const gguf::Ten
     if (!vector_f32(m, write_w, write.data(), ns, err)) return false;
     for (float& z : write) z = f16_round(z);
     for (float& z : mix) z = f16_round(z);
+    // The reference Vulkan path rounds stream/update operands to F16 before
+    // the 3x3 stream mix. Pre-round each operand once instead of recomputing
+    // it for every output stream (9x less bit-fiddling per element).
+    std::vector<float> stream_r(static_cast<size_t>(n) * ns);
+    std::vector<float> update_r(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        for (int in = 0; in < ns; ++in) {
+            stream_r[static_cast<size_t>(i * ns + in)] = f16_round(streams[static_cast<size_t>(i * ns + in)]);
+        }
+        update_r[static_cast<size_t>(i)] = f16_round(update[i]);
+    }
     for (int o = 0; o < ns; ++o) {
         for (int i = 0; i < n; ++i) {
             float v = 0.0f;
             for (int in = 0; in < ns; ++in) {
-                v += mix[static_cast<size_t>(o * ns + in)] * f16_round(streams[static_cast<size_t>(i * ns + in)]);
+                v += mix[static_cast<size_t>(o * ns + in)] * stream_r[static_cast<size_t>(i * ns + in)];
             }
             const float mixv = f16_round(v);
-            const float wt = write[static_cast<size_t>(o)] * f16_round(update[i]);
+            const float wt = write[static_cast<size_t>(o)] * update_r[static_cast<size_t>(i)];
             out[static_cast<size_t>(i * ns + o)] = mixv + wt;
         }
     }
