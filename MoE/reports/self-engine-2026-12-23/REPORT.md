@@ -313,6 +313,26 @@ indexer top2048 等）一致。
   或真正的GPU/RAM/SSD专家缓存/预取；同时需优化静态投影内核。
 - 证据：[sycl-cache-trace.txt](sycl-cache-trace.txt)。
 
+### 16. 自研CPU AVX2/FMA W4A8 MXFP4 GEMV与可选冷专家回退（第16轮）
+
+- `linalg_cpu.cpp`、`linalg.hpp`新增`mxfp4_gemv_avx2`：权重保持原始MXFP4、
+  PSHUFB/int8 madd在线解码，激活按32元素块量化成Q8-style d/int8；使用
+  AVX2/FMA；`build_runtime.bat`和`build_sycl_session.bat`加入
+  `-mavx2 -mfma -mf16c -mavxvnni`，并加入`mxfp4_cpu_probe`与OpenMP实验。
+- 真实层3权重单线程测试：
+  - 单专家4096×768：0.1368ms，12.36GB/s effective；
+  - 10专家up 40960×768：1.4728ms，11.46GB/s；
+  - 10专家down 7680×4096：1.2404ms，13.51GB/s。
+  （这些是重复热缓冲测试；完整会话里冷数据流仍受内存/页缓存限制）
+- SYCL构建加入按行的OpenMP实验，线程1/4/6/8的会话总耗时约
+  4.33/4.39/4.62/4.17s，无明显扩展，因此默认仍选择GPU批量专家路径；
+  可通过`LUONNOTAR_EXPERT_CPU=1`选择CPU W4A8专家路径。
+- CPU专家模式的token1 top10仍与llama.cpp参考完全相同，
+  max_abs=0.0052487、corr=0.999999814，比GPU F32专家(max_abs=0.0059969)
+  略接近参考（参考也用INT8激活）；但三token耗时约4.3s，默认GPU path约
+  3.9–4.13s。故CPU AVX2目前是可选数值/混合路径，尚未带来端到端加速。
+- 证据：[cpu-avx2-mxfp4.txt](cpu-avx2-mxfp4.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

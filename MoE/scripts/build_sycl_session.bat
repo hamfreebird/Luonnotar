@@ -5,7 +5,7 @@ call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat" intel64 >nul
 set ROOT=D:\Dev\Luonnotar\Luonnotar\MoE
 set OUT=%ROOT%\vendor\luonnotar-sycl-build
 if not exist "%OUT%" mkdir "%OUT%"
-icpx -fsycl -O3 -DNDEBUG -std=c++20 -DLUONNOTAR_USE_SYCL -I"%ROOT%\runtime\include" ^
+icpx -fsycl -O3 -DNDEBUG -std=c++20 -mavx2 -mfma -mf16c -mavxvnni -fiopenmp -DLUONNOTAR_USE_SYCL -I"%ROOT%\runtime\include" ^
   "%ROOT%\runtime\src\gguf.cpp" ^
   "%ROOT%\runtime\src\quant_cpu.cpp" ^
   "%ROOT%\runtime\src\linalg_cpu.cpp" ^

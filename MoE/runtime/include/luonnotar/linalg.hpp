@@ -31,4 +31,9 @@ void rmsnorm_f32(const float* x, const float* w, int64_t n, float eps, float* y)
 void silu_f32(const float* x, float* y, int64_t n);
 void relu_square_clamped_f32(const float* x, float* y, int64_t n, float clamp);
 
+// AVX2/FMA W4A8 MXFP4 GEMV for the CPU hot path (activation quantized to
+// Q8_0-like groups of 32; weights stay exact MXFP4 and are decoded on the fly).
+bool mxfp4_gemv_avx2(const uint8_t* src, int64_t rows, int64_t cols,
+                     const float* x, float* y);
+
 } // namespace luonnotar::linalg

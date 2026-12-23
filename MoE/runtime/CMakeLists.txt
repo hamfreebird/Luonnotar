@@ -39,6 +39,9 @@ target_link_libraries(luonnotar_linear_probe PRIVATE luonnotar_linalg luonnotar_
 add_executable(luonnotar_expert_probe tools/expert_probe.cpp)
 target_link_libraries(luonnotar_expert_probe PRIVATE luonnotar_linalg luonnotar_mistral_model)
 
+add_executable(luonnotar_mxfp4_cpu_probe tools/mxfp4_cpu_probe.cpp)
+target_link_libraries(luonnotar_mxfp4_cpu_probe PRIVATE luonnotar_linalg)
+
 add_library(luonnotar_mistral_chat STATIC src/mistral_chat.cpp)
 target_include_directories(luonnotar_mistral_chat PUBLIC include)
 target_compile_options(luonnotar_mistral_chat PRIVATE /O2 /W4)

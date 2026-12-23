@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 
 #ifdef LUONNOTAR_USE_SYCL
@@ -80,11 +81,31 @@ bool moe_forward(const Model& m, int il, const float* x, const float* routed,
         std::vector<float> up_all(static_cast<size_t>(TOPK * ff_exp));
         std::vector<float> act_all(static_cast<size_t>(TOPK * ff_exp));
         std::vector<float> down_all(static_cast<size_t>(TOPK * latent_dim));
-        if (!sycl_backend::gemv_multi(39, TOPK, up_ptrs.data(), ff_exp, latent_dim,
-                                      latent.data(), up_all.data(), err)) return false;
-        linalg::relu_square_clamped_f32(up_all.data(), act_all.data(), TOPK * ff_exp, 16.0f);
-        if (!sycl_backend::gemv_multi(39, TOPK, down_ptrs.data(), latent_dim, ff_exp,
-                                      act_all.data(), down_all.data(), err, true)) return false;
+        const bool cpu_experts = std::getenv("LUONNOTAR_EXPERT_CPU") != nullptr;
+        if (cpu_experts) {
+            // Optional CPU AVX2/FMA W4A8 path for cold experts: avoids
+            // uploading the changing expert working set over PCIe.
+            for (int j = 0; j < TOPK; ++j) {
+                if (!linalg::mxfp4_gemv_avx2(up_ptrs[static_cast<size_t>(j)], ff_exp, latent_dim,
+                                               latent.data(), up_all.data() + static_cast<size_t>(j * ff_exp))) {
+                    err = "moe_forward: CPU MXFP4 up GEMV failed"; return false;
+                }
+            }
+            linalg::relu_square_clamped_f32(up_all.data(), act_all.data(), TOPK * ff_exp, 16.0f);
+            for (int j = 0; j < TOPK; ++j) {
+                if (!linalg::mxfp4_gemv_avx2(down_ptrs[static_cast<size_t>(j)], latent_dim, ff_exp,
+                                               act_all.data() + static_cast<size_t>(j * ff_exp),
+                                               down_all.data() + static_cast<size_t>(j * latent_dim))) {
+                    err = "moe_forward: CPU MXFP4 down GEMV failed"; return false;
+                }
+            }
+        } else {
+            if (!sycl_backend::gemv_multi(39, TOPK, up_ptrs.data(), ff_exp, latent_dim,
+                                          latent.data(), up_all.data(), err)) return false;
+            linalg::relu_square_clamped_f32(up_all.data(), act_all.data(), TOPK * ff_exp, 16.0f);
+            if (!sycl_backend::gemv_multi(39, TOPK, down_ptrs.data(), latent_dim, ff_exp,
+                                          act_all.data(), down_all.data(), err, true)) return false;
+        }
         for (int j = 0; j < TOPK; ++j) {
             const float w = weights[static_cast<size_t>(j)];
             for (int d = 0; d < latent_dim; ++d) agg[static_cast<size_t>(d)] += w * down_all[static_cast<size_t>(j * latent_dim + d)];

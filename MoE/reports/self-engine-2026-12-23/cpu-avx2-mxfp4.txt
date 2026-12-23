@@ -1,0 +1,18 @@
+Self-written CPU AVX2/FMA W4A8 MXFP4 GEMV (no ggml runtime):
+  - weights stay exact MXFP4, decoded on the fly with pshufb/int8 madd;
+  - activations quantized per 32 elements (Q8-style d and int8 q);
+  - implemented in runtime/src/linalg_cpu.cpp, enabled by AVX2 compile flags.
+Standalone real-layer-3 expert benchmarks (OMP_NUM_THREADS=1):
+  single expert up 4096x768:  0.1368 ms, effective 12.36 GB/s
+  10-expert up  40960x768:    1.4728 ms, effective 11.46 GB/s
+  10-expert down 7680x4096:   1.2404 ms, effective 13.51 GB/s
+OpenMP row parallelism gave no gain (1/4/6/8 threads session totals
+4.33/4.39/4.62/4.17s), so the default remains the faster GPU expert path.
+
+Optional full-session CPU expert mode (LUONNOTAR_EXPERT_CPU=1):
+  token1 top10 exactly equal to llama.cpp Vulkan:
+  max_abs=0.00524870, corr=0.9999998139 (slightly closer than GPU-expert F32
+  max_abs=0.00599694, consistent with reference using quantized activations).
+  Three-token elapsed ~4.3s (OMP=1); default GPU expert path ~3.9-4.13s.
+  Therefore CPU AVX2 is kept as an optional numeric/hybrid path, not default yet;
+  the session bottleneck remains PCIe expert uploads and cold cache misses.
