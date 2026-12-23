@@ -938,6 +938,15 @@ indexer top2048 等）一致。
 - 无提速声称；MoE计算/上传与CPU attention仍是128K阻碍。
 - 证据：[moe-gate-openmp-negative.txt](moe-gate-openmp-negative.txt)。
 
+### 62. expert-tiled KS=64调参负结果（第62轮）
+
+- 随机N1024层主序chunk256 OMP6、EXPERT_TILED=1：
+  KS32 104790.82ms；KS64 116132.89ms（约慢10.8%）；默认旧桶内核100961.55ms。
+- 更大local tile（16×64权重+16×64激活）降低occupancy/barrier效率；KS32
+  已更好但仍慢于默认桶内核。已恢复KS32，experttiled仍opt-in关闭；默认不变。
+- 128K仍未跑；15tok/s未达。
+- 证据：[expert-tiled-ks64-negative.txt](expert-tiled-ks64-negative.txt)。
+
 ### 54. nth_element top-K分支强制对拍（第54轮）
 
 - 增加`LUONNOTAR_DSA_NTH`阈值覆盖（默认4096）；将阈值强制设为1，使

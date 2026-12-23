@@ -1,0 +1,9 @@
+Round 62: tried reducing expert-tiled barrier count with KS=64 (from32).
+Random N1024 layer-major chunk256 OMP6, LUONNOTAR_EXPERT_TILED=1:
+  KS32 (round59): 104790.82ms
+  KS64:          116132.89ms (~10.8% worse)
+  baseline old bucket kernel: 100961.55ms.
+Larger local tiles (16x64 weights+16x64 activations=8KB+ per WG) reduce
+occupancy/barrier efficiency; KS32 was better even though still slower than
+the default bucket kernel. Reverted to KS=32; expert tiled stays opt-in OFF.
+No default performance change; 128K still not runnable.
