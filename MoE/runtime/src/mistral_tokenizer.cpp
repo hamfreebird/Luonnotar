@@ -63,6 +63,8 @@ bool Tokenizer::load(const gguf::Reader& r, std::string& err) {
         err = "tokenizer: unexpected GGUF vocab geometry"; return false;
     }
     token_to_id_.clear(); special_to_id_.clear(); specials_by_len_.clear(); ranks_.clear();
+    token_types_ = types;
+    cpt_to_byte_.clear();
     specials_by_len_.clear();
     // GPT2 bytes_to_unicode mapping.
     bool used[256] = {};
@@ -73,6 +75,7 @@ bool Tokenizer::load(const gguf::Reader& r, std::string& err) {
     for (int b = 0; b < 256; ++b) {
         const uint32_t c = used[b] ? static_cast<uint32_t>(b) : static_cast<uint32_t>(next_extra++);
         byte_to_encoded_[static_cast<size_t>(b)] = utf8_of_cp(c);
+        cpt_to_byte_[c] = static_cast<uint8_t>(b);
     }
     for (size_t id = 0; id < tokens_.size(); ++id) {
         const auto& s = tokens_[id];
@@ -227,6 +230,38 @@ void Tokenizer::bpe_word(const std::string& word, std::vector<int>& ids, std::st
             return;
         }
     }
+}
+
+std::string Tokenizer::decode_token(int id) const {
+    if (id < 0 || id >= static_cast<int>(tokens_.size())) return {};
+    if (id < static_cast<int>(token_types_.size()) && token_types_[static_cast<size_t>(id)] == 3) return {};
+    const std::string& s = tokens_[static_cast<size_t>(id)];
+    std::string out;
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char b = static_cast<unsigned char>(s[i]);
+        size_t len = 1;
+        uint32_t cp = b;
+        if (b >= 0xf0 && i + 3 < s.size()) {
+            len = 4; cp = ((b & 7u) << 18) | ((static_cast<unsigned char>(s[i+1]) & 63u) << 12) |
+                           ((static_cast<unsigned char>(s[i+2]) & 63u) << 6) | (static_cast<unsigned char>(s[i+3]) & 63u);
+        } else if (b >= 0xe0 && i + 2 < s.size()) {
+            len = 3; cp = ((b & 15u) << 12) | ((static_cast<unsigned char>(s[i+1]) & 63u) << 6) |
+                           (static_cast<unsigned char>(s[i+2]) & 63u);
+        } else if (b >= 0xc0 && i + 1 < s.size()) {
+            len = 2; cp = ((b & 31u) << 6) | (static_cast<unsigned char>(s[i+1]) & 63u);
+        }
+        auto it = cpt_to_byte_.find(cp);
+        if (it != cpt_to_byte_.end()) out.push_back(static_cast<char>(it->second));
+        i += len;
+    }
+    return out;
+}
+
+std::string Tokenizer::decode(const std::vector<int>& ids) const {
+    std::string out;
+    for (int id : ids) out += decode_token(id);
+    return out;
 }
 
 bool Tokenizer::encode(const std::string& text, bool add_bos, std::vector<int>& ids, std::string& err) const {

@@ -414,6 +414,27 @@ indexer top2048 等）一致。
   自适应Q1/Q2/Q3追加，并验证完整prompt/模板与参考tokenizer/模板一致。
 - 证据：[fixture-128k.txt](fixture-128k.txt)。
 
+### 22. 自研HTTP SSE服务器与tokenizer解码闭环（第22轮）
+
+- 新增`runtime/tools/http_server.cpp`与`scripts/build_sycl_server.bat`：
+  Winsock2 + 自研最小JSON解析 + 自研chat模板/tokenizer + 自研SYCL Session，
+  不链接llama.cpp/ggml；支持`/health`、`/v1/models`、`/tokenize`、
+  `/v1/chat/completions`的非流式JSON与流式SSE（delta.content、
+  finish_reason、usage、[DONE]），greedy生成；UTF-8安全地按完整codepoint
+  切分SSE delta。
+- Tokenizer新增`decode_token/decode`（GPT2 byte decode、特殊token跳过）。
+- 自研SSE冒烟：
+  - 冷请求 non-stream：prompt20/completion4，内容"I need to"，prefill9.47s、
+    decode2.239s（首次含冷JIT）。
+  - 把该生成答案追加后发第二题stream：prompt30、cached_tokens24、
+    completion4、wall约4.91s，SSE解析content/usage/finish/[DONE]均通过。
+  - 生成答案后的增量缓存直接追加已生成token ID，避免重新tokenize漂移；
+    独立请求安全reset。
+- 当前限制：单线程accept、无TLS、仅greedy；没有batch prefill内核，
+  128K fixture尚未实际运行；当前逐token预填约15小时，仍与128K冷启动
+  15 tok/s目标相差数量级。下一步必须实现批量prefill与128K状态。
+- 证据：[self-http-sse-smoke.txt](self-http-sse-smoke.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

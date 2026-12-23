@@ -1,0 +1,34 @@
+Self-written HTTP/1.1 + SSE server (Winsock2, no llama.cpp runtime):
+Executable: MoE/vendor/luonnotar-sycl-build/luonnotar_http_server.exe
+Build: MoE/scripts/build_sycl_server.bat (same self-written tokenizer/chat/
+SYCL Session sources).
+
+Endpoints verified:
+  GET /health -> 200 {"status":"ok"}
+  GET /v1/models -> model id "mistral-5-nano-95b-128k-self"
+  POST /tokenize {"content":"你好，世界！","add_special":false}
+      -> {"tokens":[93159,1756,41869,2223]} (exact llama reference)
+  POST /v1/chat/completions supports stream=false JSON and stream=true SSE.
+
+Smoke request 1 (cold, non-stream, greedy, max_tokens=4):
+  messages=[user "The capital of France is"]
+  wall ~11.75s; prompt_tokens=20; completion_tokens=4; content="I need to";
+  prefill_s=9.47; decode_s=2.239 (first call includes cold/JIT).
+
+Smoke request 2 (stream SSE, Q1 generated answer appended + user):
+  messages=[user Q1, assistant "I need to", user "What next?"]
+  wall ~4.91s; prompt_tokens=30; cached_tokens=24; completion_tokens=4;
+  content="I need to"; finish_reason="length";
+  usage {"prompt_tokens":30,"completion_tokens":4,"total_tokens":34}.
+  SSE lines parsed: delta.content chunks, final finish_reason, usage chunk,
+  [DONE].
+
+Prompt-cache implementation: after generation the server retains the exact
+generated token IDs; when the next Chat Completions request appends that
+assistant content plus a new user message, it appends EOS + user template
+tokens directly to the retained token sequence, avoiding re-tokenization drift.
+Independent requests reset safely.
+
+Limits: single-threaded accept loop; no TLS; greedy only (temperature ignored);
+no batching/prefill kernel yet; 128K fixture not yet run (current sequential
+prefill would be ~15h). Still far from 128K 15 tok/s.
