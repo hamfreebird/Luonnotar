@@ -136,6 +136,29 @@ indexer top2048 等）一致。
   必须先乘1/sqrt(d)再进入门控/RMSNorm（RMSNorm不能精确抵消因为eps）。
   当前参考仍是独立Python实现；尚未与llama.cpp真实logits/中间张量对拍。
 
+### 8. 自研DSA attention与indexer（第7轮）
+
+- `include/luonnotar/mistral_dsa.hpp`、`src/mistral_dsa.cpp`、`tools/dsa_probe.cpp`：
+  自研DSA单token路径（真实层3权重）：
+  - q=wq x（3072→4096，16 heads×256），k/v=wk/wv x（3072→256，共享1个KV head）；
+  - 将当前k/v追加到按层持久化KV cache；
+  - indexer key=`attn_k`线性（3072→128）→标准LayerNorm(k_norm weight/bias,
+    eps=attention.layer_norm_epsilon)→追加128维indexer key cache；
+  - n_kv≤top_k(2048)时不启用稀疏mask，因果范围=所有已有key；
+  - n_kv>top_k时：对x做标准LayerNorm(q_norm weight/bias)，q把
+    indexer attn_q_b投影到4×128，weights把indexer.proj投影到4并乘
+    1/sqrt(128×4)；score_j=Σ_h ReLU(dot(q_h,k_j))*weight_h；选top_k并仅让
+    这些key进入attention；
+  - 16个query heads分别做 q·k/sqrt(256) 的softmax加权v，拼回4096；
+  - wo投影回3072；未引入RoPE（参考NemoChonk图也没有对DSA q/k调用RoPE）。
+- 真实层3、两个连续随机输入、空cache起步的对拍：
+  - 短上下文（n_kv=1、2）两输出 max_abs=2.94e-6 / 3.10e-6，allclose；
+  - 为在本轮验证indexer路径，临时把top_k覆盖为1，使第二个token的n_kv=2>
+    top_k；Python选择key [1]，输出 max_abs=2.41e-6，allclose。
+  证据：[mistral-dsa-parity.txt](mistral-dsa-parity.txt)。
+- 这是本轮新增的自研覆盖；尚未在实际长上下文2048阈值以上测试，也尚未与
+  llama.cpp的真实logits对拍。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
