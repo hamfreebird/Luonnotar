@@ -953,6 +953,17 @@ indexer top2048 等）一致。
   尚无完整128K结果。基线先记录，之后再做优化。
 - 证据：[fixture-128k-prefix-baseline.txt](fixture-128k-prefix-baseline.txt)。
 
+### 65-66. N4096真实fixture分段完成（第65-66轮）
+
+- 第65轮N4096运行中（3.5min时WS23.6GiB、free1.25GiB，最终正常完成，
+  未OOM）。
+- 第66轮结果：batch_forward**391039.56ms**→prefill-only
+  4096/391.0396=**10.47tok/s**。每token约95.5ms，比N2304的105.1ms略好；
+  模型文件页已在OS cache中变暖，说明基线对host page-cache状态敏感。
+- 已后台启动N8192段；仍远低于Prefill>=221.1新门槛，完整128K Q1/Decode
+  尚未执行。
+- 证据：[fixture-128k-prefix-baseline.txt](fixture-128k-prefix-baseline.txt)。
+
 ### 64. 新Prefill/Decode目标确认与N2304真实fixture分段（第64轮）
 
 - 用户确认新目标：128K下Prefill>=221.1tok/s、Decode>=15.4tok/s，替代旧

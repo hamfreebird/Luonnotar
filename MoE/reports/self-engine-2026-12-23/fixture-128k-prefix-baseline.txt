@@ -19,7 +19,13 @@ Second segment N=2304 (cold, round64):
   First segment to cross n_kv>2048 and execute CPU indexer/top-K path.
   Per-token only slightly worse than N2048 (0.1025s vs0.1037s/token) at this
   short crossing, but indexer cost will grow linearly with history.
-Next: N=4096 segment started in background (job pwsh-e64f57d3fec34f3f).
+Third segment N=4096 (cold, round66):
+  batch_forward = 391039.56ms => 4096/391.0396 = 10.47 tok/s prefill-only.
+  Segment completed successfully. Per-token ~95.5ms, better than N2304's
+  105.1ms in part because model file pages were already warm in OS cache;
+  this shows baseline is sensitive to host page-cache state. Still far below
+  the new221.1 tok/s target.
+Next: N=8192 segment started in background (job pwsh-b9398c6d86214748).
 No full 128K result yet. Baseline must be recorded before further optimization.
 
 2026-12-24 target update (confirmed by user):
