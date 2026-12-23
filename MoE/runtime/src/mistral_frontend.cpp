@@ -156,11 +156,12 @@ bool stream_write(const Model& m, const gguf::TensorInfo& mix_w, const gguf::Ten
     // The reference Vulkan path rounds stream/update operands to F16 before
     // the 3x3 stream mix. Pre-round each operand once instead of recomputing
     // it for every output stream (9x less bit-fiddling per element).
-    std::vector<float> stream_r(static_cast<size_t>(n) * ns);
-    std::vector<float> update_r(static_cast<size_t>(n));
+    thread_local std::vector<float> stream_r, update_r, mix_v;
+    stream_r.resize(static_cast<size_t>(n) * ns);
+    update_r.resize(static_cast<size_t>(n));
     f16_round_array(streams, stream_r.data(), static_cast<size_t>(n) * ns);
     f16_round_array(update, update_r.data(), static_cast<size_t>(n));
-    std::vector<float> mix_v(static_cast<size_t>(n) * ns);
+    mix_v.resize(static_cast<size_t>(n) * ns);
     for (int o = 0; o < ns; ++o) {
         for (int i = 0; i < n; ++i) {
             float v = 0.0f;

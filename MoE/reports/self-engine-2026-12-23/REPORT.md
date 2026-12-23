@@ -744,6 +744,17 @@ indexer top2048 等）一致。
   还未对128K fixture实际执行。
 - 证据：[strict-128k-harness.txt](strict-128k-harness.txt)。
 
+### 44. stream_write线程局部缓冲复用（第44轮）
+
+- F16C优化后stream_write仍每调用分配stream_r/update_r/mix_v；改为resize复用
+  的thread_local向量，无算术变化。
+- N256默认auto-tiled：embed0.86/read121.36/attn5463.34(gdp5015.64,dsa447.69)/
+  ffn8279.96(moe7938.50,dense341.46)/write411.68/total14282.17ms。
+  write423.32→411.68ms（约2.7%），total约14.313→14.282s；
+  最终logits与前版max_abs=0.0（bit exact）、top10一致。
+- 仍由GDP约5.0s、MoE约7.9s主导，128K不可跑。
+- 证据：[streamwrite-threadlocal.txt](streamwrite-threadlocal.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

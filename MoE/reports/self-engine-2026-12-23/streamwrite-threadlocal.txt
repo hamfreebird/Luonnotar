@@ -1,0 +1,10 @@
+Round 44: stream_write buffer reuse (thread_local) after F16C optimization.
+ - Replaced per-call allocations of stream_r/update_r/mix_v (3n+n+3n floats)
+   with resized thread_local vectors; no arithmetic change.
+N256 with default auto-tiled GEMM:
+  embed0.86 read121.36 attn5463.34(gdp5015.64,dsa447.69)
+  ffn8279.96(moe7938.50,dense341.46) write411.68 total14282.17ms.
+  write 423.32 ->411.68ms (~2.7%); total ~14.313 ->14.282s.
+  final logits vs previous version max_abs=0.0 (bit exact), top10 equal.
+Still dominated by GDP 5.02s, MoE 7.94s, and DSA for longer contexts; 128K not
+runnable.
