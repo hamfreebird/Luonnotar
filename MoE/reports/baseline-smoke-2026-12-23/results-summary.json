@@ -1,0 +1,65 @@
+{
+  "schema": "luonnotar-moe-baseline-smoke-v1",
+  "runs": [
+    {
+      "name": "qwen4-35b-a3b-q4_K_M",
+      "model_path": "D:\\Dev\\Luonnotar\\library-qwen4-35b-a3b-q4_K_M\\model-daea797ee6a0.gguf",
+      "model_bytes": 36078191648,
+      "model_sha256": "daea797ee6a0390bb39e5326cc8655400d2adaff038a9ef663991723546af1f5",
+      "exit_code": 0,
+      "wall_seconds_with_sampling": 29.602,
+      "peak_sampled_working_set_bytes": 15163965440,
+      "peak_sampled_gpu_dedicated_bytes": 3768614912.0,
+      "peak_sampled_gpu_shared_bytes": 2998677504.0,
+      "load_ms": 7199.94,
+      "prompt_eval": {
+        "ms": 1099.44,
+        "tokens": 23,
+        "ms_per_token": 47.8,
+        "tokens_per_second": 20.92
+      },
+      "eval": {
+        "ms": 13149.3,
+        "tokens": 57,
+        "ms_per_token": 230.69,
+        "tokens_per_second": 4.33
+      },
+      "total_internal_ms": 14287.25,
+      "total_internal_tokens": 80,
+      "ended_with_eos_text_marker": true,
+      "stdout_text": "The user greeted me in Chinese with \"你好\" (hello). I should respond warmly in Chinese and offer to help.你好！很高兴见到你 😊\n\n有什么我可以帮你的吗？无论是写作、翻译、编程、学习问题，还是只是想聊聊天，都可以告诉我。 [end of text]\n\n\n",
+      "prompt_case": "你好（内嵌 Jinja 模板，reasoning off）",
+      "result_json": "D:\\Dev\\Luonnotar\\Luonnotar\\MoE\\reports\\baseline-smoke-2026-12-23\\raw\\qwen4-35b-a3b-q4_K_M.result.json"
+    },
+    {
+      "name": "mistral-5-nano-95b-a7b-q4_K_M",
+      "model_path": "D:\\Dev\\Luonnotar\\library-mistral-5-nano-95b-a7b-q4_K_M\\model-958508076de8.gguf",
+      "model_bytes": 53016190400,
+      "model_sha256": "958508076de80ddcc73e78727ef4e9673877253e21d34a97520a75a46936d9b8",
+      "exit_code": 0,
+      "wall_seconds_with_sampling": 50.9,
+      "peak_sampled_working_set_bytes": 22758686720,
+      "peak_sampled_gpu_dedicated_bytes": 3520819200.0,
+      "peak_sampled_gpu_shared_bytes": 3346034688.0,
+      "load_ms": 16238.74,
+      "prompt_eval": {
+        "ms": 12548.06,
+        "tokens": 40,
+        "ms_per_token": 313.7,
+        "tokens_per_second": 3.19
+      },
+      "eval": {
+        "ms": 11423.41,
+        "tokens": 41,
+        "ms_per_token": 278.62,
+        "tokens_per_second": 3.59
+      },
+      "total_internal_ms": 24000.06,
+      "total_internal_tokens": 81,
+      "ended_with_eos_text_marker": true,
+      "stdout_text": "我是一名 AI 助手，擅长中文写作和编程。我可以帮助你撰写文章、解答问题，也能编写代码、调试程序，让你的工作更高效。 [end of text]\n\n\n",
+      "prompt_case": "约80字中文自我介绍（内嵌 Jinja 模板渲染为 raw prompt，并预置 [THINK][/THINK] 关闭思考）",
+      "result_json": "D:\\Dev\\Luonnotar\\Luonnotar\\MoE\\reports\\baseline-smoke-2026-12-23\\raw\\mistral-5-nano-95b-a7b-q4_K_M.result.json"
+    }
+  ]
+}

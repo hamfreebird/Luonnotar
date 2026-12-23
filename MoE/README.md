@@ -78,11 +78,16 @@
 
 ## 状态与下一步
 
-权重仍在用户下载中。已完成：研究分支、收尾报告提交、模型只读审计、四项技术
-的研究原语与单元测试、README/架构文档更新。尚未完成：完整 SHA/摘要校验、参考
-数值对拍、真实 CPU/GPU 前向与基准、服务。
+2026-12-23：两个模型均已下载完整并通过 SHA-256 校验。按用户确认，在
+Luonnotar 内用本地已有源码和本机工具链编译了 llama.cpp Vulkan 基线；两个模型
+均完成一次 4096 上下文中文请求（Mistral 41 tokens / 3.59 decode tok/s；
+Qwen4 57 tokens / 4.33 decode tok/s），exit 0、自然 EOS。完整证据、命令、
+原始 stdout/stderr、峰值采样与限制见
+[baseline smoke 报告](reports/baseline-smoke-2026-12-23/REPORT.md)及
+[汇总 JSON](reports/baseline-smoke-2026-12-23/results-summary.json)。
+验证使用的是本地 llama.cpp 基线，不是 Luonnotar 自研内核；本轮未做优化。
+完整 SHA/摘要校验已完成；参考数值对拍、自研 CPU/GPU 内核、SSD/RAM/GPU 缓存与
+异构调度、NextN 自投机和服务仍待后续。
 
-下一步按 [docs/PLAN.md](docs/PLAN.md) 执行：权重完整后重跑审计 → 真实张量/量化
-解码与参考数值 → 可运行正确性基线 → SSD/RAM/GPU 缓存与异构调度 → NextN 自投机
-→ CLI/OpenAI 服务/基准。公开架构实现参考连接见架构文档 §7，仅作参考，未下载或
-安装外部框架。
+下一步：按用户后续范围，先用自研 dpc++/oneAPI 内核逐步替换本地 llama.cpp 基线，
+再做参考数值对拍、专家缓存/流式与投机解码；公开架构参考连接见架构文档 §7。

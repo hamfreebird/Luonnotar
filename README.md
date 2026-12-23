@@ -7,9 +7,26 @@ GGUF 架构 `nemochonk`，名称 `NemoChonk Nano 95B A7B Preview`），目标是
 **Intel Arc A750 8 GB + i5-12490F + 32 GB RAM + Windows 11** 上追求尽可能高的
 诚实端到端推理效率。
 
-> **状态声明：** 项目处于 MoE 准备阶段。权重尚在下载；已从下载前缀完成只读模型
-> 审计并提交了调度/缓存/流式读取/投机验证的研究原语与测试。**尚未在本模型中
-> 运行推理，没有 MoE 速度或质量结果。**
+> **状态声明（2026-12-23 更新）：** 两个模型 `mistral-5-nano:95b-a7b-q4_K_M`
+> 与 `qwen4-35b-a3b` Q4_K_M 均已下载完整。已在 Luonnotar 内用本机 Visual Studio
+> + Vulkan SDK 编译本地 llama.cpp（Vulkan 后端；oneAPI icx CPU 变体也编译成功，
+> SYCL 变体因缺少 oneMKL 开发包未用于最终运行）作为**首个获准的可运行基线**，
+> 两者均成功完成一次 4096 上下文中文请求。它们是本地 llama.cpp 基线的
+> 结果，**不是 Luonnotar 自研 dpc++/oneAPI 内核结果**；自研推理实现与优化仍待
+> 后续进行。研究原语、模型审计与离线测试仍保留。
+
+## 首次运行基线（2026-12-23）
+
+完整证据与原始日志：[MoE/reports/baseline-smoke-2026-12-23/REPORT.md](MoE/reports/baseline-smoke-2026-12-23/REPORT.md)
+（数据：[results-summary.json](MoE/reports/baseline-smoke-2026-12-23/results-summary.json)）。
+
+| 模型（4096 上下文，单次请求） | 生成 token | 加载时间 | Prefill | Decode | 结果 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Mistral 5 Nano 95B-A7B Q4_K_M | 41 | 16.24 s | 3.19 tok/s | 3.59 tok/s | exit0，自然 EOS，中文答复完整 |
+| Qwen4 35B-A3B Q4_K_M | 57 | 7.20 s | 20.92 tok/s | 4.33 tok/s | exit0，自然 EOS；含前置英文规划句，中文回复完整 |
+
+两组提示/模板不同，且含外部内存采样开销，**不能当作同条件模型排名**；本轮未做
+优化或调参。自研 MoE 内核、真实专家缓存/流式性能与下一阶段优化仍未完成。
 
 ## 旧 dense 阶段（已停止）
 

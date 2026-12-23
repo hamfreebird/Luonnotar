@@ -6,10 +6,20 @@ The target is the user-downloaded Ollama model `mistral-5-nano:95b-a7b-q4_K_M` (
 GGUF architecture `nemochonk`, `NemoChonk Nano 95B A7B Preview`) on **Intel Arc
 A750 8 GB + i5-12490F + 32 GB RAM + Windows 11**.
 
-> **Status:** MoE preparation only. Weights are still downloading. A read-only audit
-> of the verified download prefix and weight-free scheduling/cache/streaming/
-> speculative-verification primitives are committed with unit tests. **No MoE
-> inference has run yet; no MoE throughput or quality result is claimed.**
+> **Status update (2026-12-23):** Both models (`mistral-5-nano:95b-a7b-q4_K_M` and
+> `qwen4-35b-a3b` Q4_K_M) are fully downloaded. A locally compiled llama.cpp
+> Vulkan baseline (inside this repository, using local toolchains) completed one
+> 4096-context request for each model. These are **llama.cpp baseline results,
+> not self-written Luonnotar dpc++/oneAPI kernel results**. Full evidence:
+> [baseline smoke report](MoE/reports/baseline-smoke-2026-12-23/REPORT.md).
+
+| Model (4096 context, single request) | Generated tokens | Load | Prefill | Decode | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Mistral 5 Nano 95B-A7B Q4_K_M | 41 | 16.24 s | 3.19 tok/s | 3.59 tok/s | exit0, natural EOS, complete Chinese reply |
+| Qwen4 35B-A3B Q4_K_M | 57 | 7.20 s | 20.92 tok/s | 4.33 tok/s | exit0, natural EOS; English planning sentence before complete Chinese reply |
+
+Prompts/templates differed and process wall clock included memory sampling, so these
+are not a matched model ranking. No optimization was done this round.
 
 ## Previous dense stage (stopped)
 

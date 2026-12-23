@@ -1,9 +1,12 @@
 # NemoChonk 95B-A7B / Luonnotar MoE 架构准备
 
-**状态（2026-12-23）：** 设计 + 无权重依赖的研究原语；权重仍在用户下载中。
-本文件不代表已经可运行推理，也不包含任何新的速度实测。模型结构来自对
-下载前缀的真实 GGUF 只读审计（[model-audit-2026-12-23.md](../reports/model-audit-2026-12-23.md)）
-及公开实现（见 §7）。
+**状态（2026-12-23 更新）：** 两模型已完整下载并通过 SHA-256。首个可运行结果
+来自在 Luonnotar 内编译的本地 llama.cpp Vulkan 基线（Mistral 与 Qwen4 各完成
+一次 4096 上下文请求，见
+[baseline smoke 报告](../reports/baseline-smoke-2026-12-23/REPORT.md)）；它是
+外部底层引擎基线，**不是**本文件设计的自研 dpc++/oneAPI 算子。设计原语仍为
+无权重/参考级实现，后续逐步替换；本轮不做优化。模型结构来自真实 GGUF 审计
+（[model-audit-2026-12-23.md](../reports/model-audit-2026-12-23.md)）及公开实现。
 
 ## 1. 目标与非目标
 

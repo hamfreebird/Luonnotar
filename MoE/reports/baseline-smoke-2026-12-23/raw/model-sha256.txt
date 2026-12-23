@@ -1,0 +1,2 @@
+958508076de80ddcc73e78727ef4e9673877253e21d34a97520a75a46936d9b8  D:\Dev\Luonnotar\library-mistral-5-nano-95b-a7b-q4_K_M\model-958508076de8.gguf
+daea797ee6a0390bb39e5326cc8655400d2adaff038a9ef663991723546af1f5  D:\Dev\Luonnotar\library-qwen4-35b-a3b-q4_K_M\model-daea797ee6a0.gguf
