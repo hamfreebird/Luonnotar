@@ -351,6 +351,18 @@ indexer top2048 等）一致。
   预取及设备端融合以消除host同步点。距目标仍约6倍。
 - 证据：[sycl-ram-staging-negative.txt](sycl-ram-staging-negative.txt)。
 
+### 18. 持久设备scratch缓冲复用（第18轮）
+
+- `sycl_gemv.cpp`的Runtime新增可扩容的持久设备缓冲：`dx`、`dy`、`dptrs`、
+  `dprops`，三个GEMV入口都改为复用，不再每次`sycl::malloc_device/free`。
+- 三token [1,1035,1032] 测试：总4.06s，gemv2246.5ms，calls=771、
+  hits1136、misses1699、upload4640.3MB；seq第3步logits与此前默认bit-exact
+  (max_abs=0.0)。此前默认范围3.89–4.13s、gemv2191.3ms，说明malloc/free不是
+  主要瓶颈，差异属于运行噪声；保留该低风险清理。
+- 结论未变：仍约0.44s/token，距15 tok/s的66.7ms/token约6×。主要优化空间在
+  descriptor-heavy kernels、每调用同步等待、H2D，以及设备端融合。
+- 证据：[sycl-scratch-reuse.txt](sycl-scratch-reuse.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

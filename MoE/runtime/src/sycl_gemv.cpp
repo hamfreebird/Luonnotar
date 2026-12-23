@@ -72,7 +72,39 @@ struct Runtime {
     std::unique_ptr<sycl::queue> q;
     std::string error;
     bool ready = false;
+    float* scratch_x = nullptr;
+    size_t scratch_x_cap = 0;
+    float* scratch_y = nullptr;
+    size_t scratch_y_cap = 0;
+    uint64_t* scratch_ptrs = nullptr;
+    size_t scratch_ptrs_cap = 0;
+    void* scratch_props = nullptr;
+    size_t scratch_props_cap = 0;
 };
+
+bool ensure_float(sycl::queue& q, float*& p, size_t& cap, size_t need) {
+    if (need <= cap) return true;
+    if (p) sycl::free(p, q);
+    p = sycl::malloc_device<float>(need, q);
+    cap = p ? need : 0;
+    return p != nullptr;
+}
+
+bool ensure_ptrs(sycl::queue& q, uint64_t*& p, size_t& cap, size_t need) {
+    if (need <= cap) return true;
+    if (p) sycl::free(p, q);
+    p = sycl::malloc_device<uint64_t>(need, q);
+    cap = p ? need : 0;
+    return p != nullptr;
+}
+
+bool ensure_props(sycl::queue& q, void*& p, size_t& cap, size_t need) {
+    if (need <= cap) return true;
+    if (p) sycl::free(p, q);
+    p = sycl::malloc_device(need, q);
+    cap = p ? need : 0;
+    return p != nullptr;
+}
 
 struct CacheEntry {
     size_t bytes = 0;
@@ -204,12 +236,12 @@ bool gemv_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
                 dw = sycl::malloc_device<uint8_t>(wbytes, q);
             }
         }
-        float* dx = sycl::malloc_device<float>(static_cast<size_t>(cols), q);
-        float* dy = sycl::malloc_device<float>(static_cast<size_t>(rows), q);
-        if (!dw || !dx || !dy) {
+        const bool scratch_ok = ensure_float(q, r.scratch_x, r.scratch_x_cap, static_cast<size_t>(cols)) &&
+                                ensure_float(q, r.scratch_y, r.scratch_y_cap, static_cast<size_t>(rows));
+        float* dx = r.scratch_x;
+        float* dy = r.scratch_y;
+        if (!dw || !scratch_ok) {
             if (dw) sycl::free(dw, q);
-            if (dx) sycl::free(dx, q);
-            if (dy) sycl::free(dy, q);
             err = "SYCL device allocation failed"; return false;
         }
         if (!cached_hit) q.memcpy(dw, w, wbytes);
@@ -252,7 +284,6 @@ bool gemv_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
         }).wait();
         q.memcpy(y, dy, static_cast<size_t>(rows) * sizeof(float)).wait();
         if (!may_cache) sycl::free(dw, q);
-        sycl::free(dx, q); sycl::free(dy, q);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         st.total_ms += ms;
         if (std::getenv("LUONNOTAR_SYCL_TRACE")) st.recs.push_back({ms, 0, static_cast<int>(rows), static_cast<int>(cols), st.calls});
@@ -325,11 +356,15 @@ bool gemv_multi(uint32_t type_id, int count, const uint8_t* const* weights,
         const size_t total_rows = static_cast<size_t>(count) * static_cast<size_t>(rows_each);
         std::vector<uint64_t> host_ptrs(static_cast<size_t>(count));
         for (int i = 0; i < count; ++i) host_ptrs[static_cast<size_t>(i)] = reinterpret_cast<uintptr_t>(dw[i]);
-        uint64_t* dptrs = sycl::malloc_device<uint64_t>(static_cast<size_t>(count), q);
         const size_t x_elems = per_slice_x ? static_cast<size_t>(count) * static_cast<size_t>(cols)
                                            : static_cast<size_t>(cols);
-        float* dx = sycl::malloc_device<float>(x_elems, q);
-        float* dy = sycl::malloc_device<float>(total_rows, q);
+        const bool scratch_ok = ensure_ptrs(q, r.scratch_ptrs, r.scratch_ptrs_cap, static_cast<size_t>(count)) &&
+                                ensure_float(q, r.scratch_x, r.scratch_x_cap, x_elems) &&
+                                ensure_float(q, r.scratch_y, r.scratch_y_cap, total_rows);
+        if (!scratch_ok) { err = "SYCL scratch allocation failed"; return false; }
+        uint64_t* dptrs = r.scratch_ptrs;
+        float* dx = r.scratch_x;
+        float* dy = r.scratch_y;
         q.memcpy(dptrs, host_ptrs.data(), static_cast<size_t>(count) * sizeof(uint64_t));
         q.memcpy(dx, x, x_elems * sizeof(float));
         const int WG = 128;
@@ -367,7 +402,6 @@ bool gemv_multi(uint32_t type_id, int count, const uint8_t* const* weights,
         }).wait();
         q.memcpy(y, dy, total_rows * sizeof(float)).wait();
         for (int i = 0; i < count; ++i) if (temp[i]) sycl::free(dw[i], q);
-        sycl::free(dptrs, q); sycl::free(dx, q); sycl::free(dy, q);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         st.total_ms += ms;
         if (std::getenv("LUONNOTAR_SYCL_TRACE")) st.recs.push_back({ms, 1, static_cast<int>(total_rows), static_cast<int>(cols), st.calls});
@@ -448,15 +482,20 @@ bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err)
             }
         }
         std::vector<DeviceSlice> props(count);
-        float* dx = sycl::malloc_device<float>(static_cast<size_t>(total_x), q);
-        float* dy = sycl::malloc_device<float>(static_cast<size_t>(total_rows), q);
+        const bool scratch_ok = ensure_float(q, r.scratch_x, r.scratch_x_cap, static_cast<size_t>(total_x)) &&
+                                ensure_float(q, r.scratch_y, r.scratch_y_cap, static_cast<size_t>(total_rows)) &&
+                                ensure_props(q, r.scratch_props, r.scratch_props_cap,
+                                             static_cast<size_t>(count) * sizeof(DeviceSlice));
+        if (!scratch_ok) { err = "SYCL scratch allocation failed"; return false; }
+        float* dx = r.scratch_x;
+        float* dy = r.scratch_y;
         int64_t xoff = 0;
         for (int i = 0; i < count; ++i) {
             q.memcpy(dx + xoff, slices[i].x, static_cast<size_t>(cols[i]) * sizeof(float));
             props[i] = {dw[i], dx + xoff, rows[i], cols[i], types[i], offs[i], bes[i], bbs[i], rbytes[i]};
             xoff += cols[i];
         }
-        DeviceSlice* dprops = sycl::malloc_device<DeviceSlice>(static_cast<size_t>(count), q);
+        DeviceSlice* dprops = static_cast<DeviceSlice*>(r.scratch_props);
         q.memcpy(dprops, props.data(), static_cast<size_t>(count) * sizeof(DeviceSlice));
         const int WG = 128;
         q.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(total_rows) * WG), sycl::range<1>(WG)),
@@ -493,7 +532,6 @@ bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err)
         }).wait();
         q.memcpy(y, dy, static_cast<size_t>(total_rows) * sizeof(float)).wait();
         for (int i = 0; i < count; ++i) if (temp[i]) sycl::free(dw[i], q);
-        sycl::free(dx, q); sycl::free(dy, q); sycl::free(dprops, q);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         st.total_ms += ms;
         if (std::getenv("LUONNOTAR_SYCL_TRACE")) st.recs.push_back({ms, 2, static_cast<int>(total_rows), static_cast<int>(total_x), st.calls});
