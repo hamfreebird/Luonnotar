@@ -453,6 +453,20 @@ indexer top2048 等）一致。
   真正的tile级权重复用和高层prefill批量状态。
 - 证据：[sycl-gemm-batch.txt](sycl-gemm-batch.txt)。
 
+### 24. 批量GDP前向步骤（第24轮）
+
+- 新增`gdp_forward_batch(model,il,x,n_tokens,GdpState&,out,err)`：
+  q/k/v/alpha/beta/gate/wo投影通过`linear_mapped(n_tokens)`批量（SYCL下走
+  gemm_raw，CPU为批量线性）；深度4因果卷积与Householder delta-net状态递推
+  仍按token顺序作用在同一持久GdpState上，保持原语义。
+- `gdp_batch_probe`验证层0、ntok=2、确定sin输入：与两次顺序gdp_forward对拍
+  `out_maxdiff=0、conv_state_maxdiff=0、state_maxdiff=0`（CPU build位级一致）。
+  SYCL Session完整构建也通过。
+- 尚未接入Session（目前没有forward_tokens）；递推本身仍在CPU逐token完成，
+  128K冷prefill远不可行。下一步：实现批量DSA前向/批量MoE并接入层主序批量
+  Session，再把GDP/DSA状态递推与attention迁到GPU kernel。
+- 证据：[gdp-batch-first.txt](gdp-batch-first.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

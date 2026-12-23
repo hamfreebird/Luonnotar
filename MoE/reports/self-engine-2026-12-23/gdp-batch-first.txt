@@ -1,0 +1,16 @@
+Round 24: self-written multi-token GDP prefill step.
+API: mistral::gdp_forward_batch(model, il, x[n_tokens][n_embd], n_tokens,
+                              GdpState&, out[n_tokens][n_embd], err)
+ - q/wk/wv/alpha/beta/gate/wo projections go through linear_mapped with
+   n_tokens, i.e. SYCL gemm_raw for n_tokens>1 or CPU batched linear.
+ - causal depth-4 conv and Householder delta-net recurrence run token by token
+   in order on the same persistent GdpState, preserving mathematical semantics.
+Probe: gdp_batch_probe, layer 0 (GDP), ntok=2, deterministic sin input:
+  out_maxdiff=0, conv_state_maxdiff=0, state_maxdiff=0 (CPU build, bit exact
+  against two sequential gdp_forward calls).
+  CPU build compiled by build_runtime.bat; full SYCL session build also compiles
+  the new function.
+Limits: batch GDP is NOT yet integrated into Session::forward_tokens (none
+exists); no end-to-end batch prefill speed measured. Recurrence still per-token
+on CPU, so 128K cold prefill remains far from feasible; needs GPU state kernels
+and layer-major batch Session.

@@ -53,6 +53,9 @@ target_compile_options(luonnotar_mistral_tokenizer PRIVATE /O2 /W4)
 add_executable(luonnotar_tokenizer_encode tools/tokenizer_encode.cpp)
 target_link_libraries(luonnotar_tokenizer_encode PRIVATE luonnotar_mistral_tokenizer)
 
+add_executable(luonnotar_gdp_batch_probe tools/gdp_batch_probe.cpp)
+target_link_libraries(luonnotar_gdp_batch_probe PRIVATE luonnotar_mistral_gdp luonnotar_mistral_model luonnotar_linalg)
+
 add_library(luonnotar_mistral_chat STATIC src/mistral_chat.cpp)
 target_include_directories(luonnotar_mistral_chat PUBLIC include)
 target_compile_options(luonnotar_mistral_chat PRIVATE /O2 /W4)

@@ -35,4 +35,10 @@ struct GdpTrace {
 bool gdp_forward(const Model& m, int il, const float* x, GdpState& state,
                  float* out, std::string& err, GdpTrace* trace = nullptr);
 
+// Multi-token GDP prefill step. Projections are batched over n_tokens (SYCL
+// gemm_raw / CPU linear batch); the causal depth-4 conv and delta-net state
+// recurrence are applied token by token in order so semantics are identical.
+bool gdp_forward_batch(const Model& m, int il, const float* x, int n_tokens,
+                       GdpState& state, float* out, std::string& err);
+
 } // namespace luonnotar::mistral
