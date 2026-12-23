@@ -1,0 +1,10 @@
+Round 76: tried a thread-per-output 16x16 tiled W4A8 DP4a expert kernel
+(TM16 rows x TN16 tokens WG256, KS256, local int8 weight/activation tiles,
+per-block MXFP4/int8 scales), replacing the row-reduction W4A8 opt-in path.
+Result N8 repeated pattern:
+  batch_forward 4641.70ms (slower than old W4A8 4211.82ms and baseline2795.36ms).
+  top1 same, top10 NOT equal, max_abs0.56084, corr0.997577 (worse numeric than
+  old W4A8's max_abs0.21508). Tiling with only count5 buckets leaves most
+  token lanes idle and changes accumulation order; not acceptable.
+Default remains original FP32 expert bucket; W4A8 path still env opt-in only.
+No speedup; 16K target not approached.

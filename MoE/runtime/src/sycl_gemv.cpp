@@ -679,6 +679,16 @@ bool gemm_expert_buckets_w4a8(const uint8_t* const* weights, const int* starts,
         q.memcpy(dst_starts, starts, static_cast<size_t>(n_buckets) * sizeof(int));
         q.memcpy(dst_counts, counts, static_cast<size_t>(n_buckets) * sizeof(int));
         q.memcpy(dst_weights, dw.data(), static_cast<size_t>(n_buckets) * sizeof(uint8_t*));
+        std::vector<int> host_off(static_cast<size_t>(n_buckets) + 1, 0);
+        for (int b = 0; b < n_buckets; ++b) {
+            const int rowt = static_cast<int>((rows + 15) / 16);
+            const int tokt = (counts[b] + 15) / 16;
+            host_off[static_cast<size_t>(b) + 1] = host_off[static_cast<size_t>(b)] + rowt * tokt;
+        }
+        const int total_groups = host_off[static_cast<size_t>(n_buckets)];
+        int* doff = sycl::malloc_device<int>(static_cast<size_t>(n_buckets) + 1, q);
+        if (!doff) { err = "gemm_expert_buckets_w4a8: group metadata failed"; return false; }
+        q.memcpy(doff, host_off.data(), (static_cast<size_t>(n_buckets) + 1) * sizeof(int));
         q.submit([&](sycl::handler& h) {
             h.parallel_for(sycl::range<1>(static_cast<size_t>(total_rows) * blocks), [=](sycl::id<1> id) {
                 const size_t rowb = id[0] / blocks;
@@ -700,51 +710,93 @@ bool gemm_expert_buckets_w4a8(const uint8_t* const* weights, const int* starts,
             });
         }).wait();
         q.submit([&](sycl::handler& h) {
-            sycl::local_accessor<int8_t, 1> lw(static_cast<size_t>(cols), h);
-            sycl::local_accessor<float, 1> lws(static_cast<size_t>(blocks), h);
-            const int WG = 128;
-            h.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(n_buckets) * rows * WG), sycl::range<1>(WG)),
+            constexpr int TM = 16, TN = 16, KS = 256, BKS = KS / 32, WG = 256;
+            sycl::local_accessor<int8_t, 1> lw(TM * KS, h);
+            sycl::local_accessor<int8_t, 1> lq(TN * KS, h);
+            sycl::local_accessor<float, 1> lws(TM * BKS, h);
+            sycl::local_accessor<float, 1> las(TN * BKS, h);
+            h.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(total_groups) * WG), sycl::range<1>(WG)),
                            [=](sycl::nd_item<1> it) {
                 const int g = static_cast<int>(it.get_group(0));
-                const int b = g / static_cast<int>(rows);
-                const int row = g % static_cast<int>(rows);
-                const int tid = static_cast<int>(it.get_local_linear_id());
-                const int start = dst_starts[b];
+                int lo = 0, hi = n_buckets;
+                while (lo + 1 < hi) {
+                    const int mid = (lo + hi) / 2;
+                    if (doff[mid] <= g) lo = mid; else hi = mid;
+                }
+                const int b = lo;
+                const int local = g - doff[b];
                 const int cnt = dst_counts[b];
-                const uint8_t* wr = dst_weights[b] + static_cast<size_t>(row) * row_bytes;
+                const int rowt = static_cast<int>((rows + TM - 1) / TM);
+                const int tokt = (cnt + TN - 1) / TN;
+                const int rtile = local / tokt;
+                const int ttile = local % tokt;
+                const int r0 = rtile * TM, t0 = ttile * TN;
+                const int base = dst_starts[b];
+                const int tid = static_cast<int>(it.get_local_linear_id());
+                const int rr = tid / TN, tn = tid % TN;
+                const int r = r0 + rr;
+                const bool valid = (r < rows && t0 + tn < cnt);
+                const uint8_t* wbase = dst_weights[b];
                 constexpr int8_t kv[16] = {0,1,2,3,4,6,8,12,0,-1,-2,-3,-4,-6,-8,-12};
-                for (int k = tid; k < cols; k += WG) {
-                    const uint8_t* wb = wr + static_cast<size_t>(k / 32) * 17;
-                    const int pos = k & 31;
-                    const uint8_t byte = wb[1 + (pos & 15)];
-                    const int code = pos < 16 ? (byte & 0x0f) : (byte >> 4);
-                    lw[k] = kv[code];
-                }
-                for (int bk = tid; bk < blocks; bk += WG) {
-                    const uint8_t e = wr[static_cast<size_t>(bk) * 17];
-                    const uint32_t bits = e < 2 ? (0x00200000u << e) : (static_cast<uint32_t>(e - 1) << 23);
-                    float d = 0.0f; std::memcpy(&d, &bits, 4); lws[bk] = d;
-                }
-                it.barrier(sycl::access::fence_space::local_space);
-                const int groups = static_cast<int>(cols / 4);
-                for (int z = 0; z < cnt; ++z) {
-                    float acc = 0.0f;
-                    const int8_t* aq = dq + static_cast<size_t>(start + z) * cols;
-                    const float* asc = das + static_cast<size_t>(start + z) * blocks;
-                    for (int gi = tid; gi < groups; gi += WG) {
-                        int w4, q4;
-                        std::memcpy(&w4, &lw[static_cast<size_t>(gi) * 4], 4);
-                        std::memcpy(&q4, &aq[static_cast<size_t>(gi) * 4], 4);
-                        const int bk = gi / 8;
-                        acc += static_cast<float>(dp4a_i8(w4, q4, 0)) * lws[bk] * asc[bk];
+                float acc = 0.0f;
+                for (int k0 = 0; k0 < cols; k0 += KS) {
+                    for (int e = tid; e < TM * KS; e += WG) {
+                        const int er = e / KS, ek = e % KS;
+                        const int gr = r0 + er, gk = k0 + ek;
+                        int8_t code = 0;
+                        if (gr < rows) {
+                            const uint8_t* wb = wbase + static_cast<size_t>(gr) * row_bytes + static_cast<size_t>(gk / 32) * 17;
+                            const int pos = gk & 31;
+                            const uint8_t byte = wb[1 + (pos & 15)];
+                            code = kv[pos < 16 ? (byte & 0x0f) : (byte >> 4)];
+                        }
+                        lw[e] = code;
                     }
-                    const float total = sycl::reduce_over_group(it.get_group(), acc, sycl::plus<float>());
-                    if (tid == 0) dy[static_cast<size_t>(start + z) * rows + row] = total;
+                    for (int e = tid; e < TN * KS; e += WG) {
+                        const int et = e / KS, ek = e % KS;
+                        const int tok = t0 + et;
+                        lq[e] = tok < cnt ? dq[static_cast<size_t>(base + tok) * cols + k0 + ek] : 0;
+                    }
+                    for (int e = tid; e < TM * BKS; e += WG) {
+                        const int er = e / BKS, eb = e % BKS;
+                        const int gr = r0 + er;
+                        float d = 0.0f;
+                        if (gr < rows) {
+                            const uint8_t sc = wbase[static_cast<size_t>(gr) * row_bytes + static_cast<size_t>((k0 / 32) + eb) * 17];
+                            const uint32_t bits = sc < 2 ? (0x00200000u << sc) : (static_cast<uint32_t>(sc - 1) << 23);
+                            std::memcpy(&d, &bits, 4);
+                        }
+                        lws[e] = d;
+                    }
+                    for (int e = tid; e < TN * BKS; e += WG) {
+                        const int et = e / BKS, eb = e % BKS;
+                        const int tok = t0 + et;
+                        las[e] = tok < cnt ? das[static_cast<size_t>(base + tok) * blocks + (k0 / 32) + eb] : 0.0f;
+                    }
+                    it.barrier(sycl::access::fence_space::local_space);
+                    if (valid) {
+                        for (int blk = 0; blk < BKS; ++blk) {
+                            int sum = 0;
+                            for (int g4 = 0; g4 < 8; ++g4) {
+                                const int offw = rr * KS + blk * 32 + g4 * 4;
+                                const int offq = tn * KS + blk * 32 + g4 * 4;
+                                int w4 = 0, q4 = 0;
+                                for (int j = 0; j < 4; ++j) {
+                                    w4 |= (static_cast<unsigned int>(static_cast<uint8_t>(lw[offw + j])) << (8 * j));
+                                    q4 |= (static_cast<unsigned int>(static_cast<uint8_t>(lq[offq + j])) << (8 * j));
+                                }
+                                sum += dp4a_i8(w4, q4, 0);
+                            }
+                            acc += static_cast<float>(sum) * lws[rr * BKS + blk] * las[tn * BKS + blk];
+                        }
+                    }
+                    it.barrier(sycl::access::fence_space::local_space);
                 }
+                if (valid) dy[static_cast<size_t>(base + t0 + tn) * rows + r] = acc;
             });
         }).wait();
         q.memcpy(y, dy, ny * sizeof(float)).wait();
-        sycl::free(dq, q); sycl::free(das, q); sycl::free(dst_starts, q); sycl::free(dst_counts, q); sycl::free(dst_weights, q);
+        sycl::free(dq, q); sycl::free(das, q); sycl::free(dst_starts, q); sycl::free(dst_counts, q); sycl::free(dst_weights, q); sycl::free(doff, q);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         st.total_ms += ms;
         if (std::getenv("LUONNOTAR_SYCL_TRACE")) st.recs.push_back({ms, 8, static_cast<int>(rows), static_cast<int>(cols), st.calls});

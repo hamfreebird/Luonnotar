@@ -1013,6 +1013,17 @@ indexer top2048 等）一致。
   保持OMP6最佳实测。CPU线程数调参无法弥补16K 200tok/s差距。
 - 证据：[omp12-negative.txt](omp12-negative.txt)。
 
+### 76. W4A8 thread-per-output 16×16 tile负实验（第76轮）
+
+- 尝试把W4A8 DP4a专家内核改成TM16×TN16、WG256、KS256、local int8权重/
+  激活tile、每线程负责一个输出、每32块scale相乘（类似XeStrata grouped tile
+  的简化版）。
+- N8重复pattern：4641.70ms（比旧W4A8 4211.82ms、原FP32基线2795.36ms更慢）；
+  top1同但top10不同，max_abs0.56084、corr0.997577，数值更差。小桶下多数
+  token lane空闲、累加顺序改变；不可接受。默认仍原FP32专家桶；W4A8仍仅env
+  opt-in。未达到16K目标。
+- 证据：[w4a8-thread-output-tile-negative.txt](w4a8-thread-output-tile-negative.txt)。
+
 ### 69. N16384真实fixture分段完成（第69轮）
 
 - N16384后台运行约22.79min后正常完成：
