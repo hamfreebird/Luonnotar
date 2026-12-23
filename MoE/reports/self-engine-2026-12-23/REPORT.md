@@ -864,6 +864,17 @@ indexer top2048 等）一致。
   已测提速。128K下可显著减少选择比较量，但key score仍O(N²) CPU主导。
 - 证据：[dsa-topk-nth-element.txt](dsa-topk-nth-element.txt)。
 
+### 54. nth_element top-K分支强制对拍（第54轮）
+
+- 增加`LUONNOTAR_DSA_NTH`阈值覆盖（默认4096）；将阈值强制设为1，使
+  N6/topk4测试实际走nth_element+sort分支。
+- CPU dsa_batch_probe仍out/k/v/indexer maxdiff=0（bit exact vs partial_sort
+  顺序路径）。证明在选择分值无平局改变的情况下nth_element分支保持同样
+  top-K顺序与数值。>=4096真实长历史仍未实际运行（耗时风险）。
+- 仍主要为CPU indexer O(N²)/attention；128K未验证、15tok/s总口径未达。
+- 证据：[dsa-topk-nth-element.txt](dsa-topk-nth-element.txt)（本文新增
+  LUONNOTAR_DSA_NTH 对拍结果）。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

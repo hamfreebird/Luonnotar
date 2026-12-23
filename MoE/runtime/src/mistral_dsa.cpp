@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <cstdlib>
 
 #ifdef LUONNOTAR_USE_SYCL
 #include "luonnotar/sycl_gemv.hpp"
@@ -237,7 +238,12 @@ bool dsa_forward_batch(const Model& m, int il, const float* x, int n_tokens,
                 scores[static_cast<size_t>(j)] = {static_cast<float>(s), j};
             }
             const auto score_cmp = [](const auto& a, const auto& b) { return a.first > b.first; };
-            if (state.n_kv >= 4096) {
+            int nth_threshold = 4096;
+            if (const char* e = std::getenv("LUONNOTAR_DSA_NTH")) {
+                const int v = std::atoi(e);
+                if (v > 0) nth_threshold = v;
+            }
+            if (state.n_kv >= nth_threshold) {
                 // For very long histories nth_element is O(n) selection instead
                 // of partial_sort O(n log k); then sort only the selected K.
                 std::nth_element(scores.begin(), scores.begin() + topk, scores.end(), score_cmp);
