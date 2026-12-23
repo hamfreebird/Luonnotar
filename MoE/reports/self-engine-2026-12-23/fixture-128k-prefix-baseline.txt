@@ -25,7 +25,11 @@ Third segment N=4096 (cold, round66):
   105.1ms in part because model file pages were already warm in OS cache;
   this shows baseline is sensitive to host page-cache state. Still far below
   the new221.1 tok/s target.
-Next: N=8192 segment started in background (job pwsh-b9398c6d86214748).
+Fourth segment N=8192 (cold, round68):
+  batch_forward = 705514.75ms => 8192/705.51475 = 11.61 tok/s prefill-only.
+  ~86.1ms/token, better than N4096's95.5ms; more model pages are warm and
+  larger chunk workload amortizes fixed per-layer costs. Took ~11.76min.
+Next: N=16384 segment started in background (job pwsh-0c5b9e702f7240fa).
 No full 128K result yet. Baseline must be recorded before further optimization.
 
 2026-12-24 target update (confirmed by user):
