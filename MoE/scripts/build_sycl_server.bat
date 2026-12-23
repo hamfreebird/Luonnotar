@@ -19,6 +19,7 @@ icpx -fsycl -O3 -DNDEBUG -std=c++20 -mavx2 -mfma -mf16c -mavxvnni -fiopenmp -DLU
   "%ROOT%\runtime\src\mistral_chat.cpp" ^
   "%ROOT%\runtime\src\mistral_tokenizer.cpp" ^
   "%ROOT%\runtime\src\sycl_gemv.cpp" ^
+  -Xspirv-translator --spirv-ext=+SPV_KHR_integer_dot_product ^
   "%ROOT%\runtime\tools\http_server.cpp" ^
   -o "%OUT%\luonnotar_http_server.exe"
 if errorlevel 1 exit /b 1

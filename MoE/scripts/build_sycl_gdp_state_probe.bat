@@ -7,6 +7,7 @@ set OUT=%ROOT%\vendor\luonnotar-sycl-build
 if not exist "%OUT%" mkdir "%OUT%"
 icpx -fsycl -O3 -DNDEBUG -std=c++20 -I"%ROOT%\runtime\include" ^
   "%ROOT%\runtime\src\sycl_gemv.cpp" "%ROOT%\runtime\tools\gdp_state_sycl_probe.cpp" ^
+  -Xspirv-translator --spirv-ext=+SPV_KHR_integer_dot_product ^
   -o "%OUT%\sycl_gdp_state_probe.exe"
 if errorlevel 1 exit /b 1
 echo built luonnotar-sycl-build\sycl_gdp_state_probe.exe

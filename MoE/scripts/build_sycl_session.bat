@@ -18,6 +18,7 @@ icpx -fsycl -O3 -DNDEBUG -std=c++20 -mavx2 -mfma -mf16c -mavxvnni -fiopenmp -DLU
   "%ROOT%\runtime\src\mistral_session.cpp" ^
   "%ROOT%\runtime\src\sycl_gemv.cpp" ^
   "%ROOT%\runtime\tools\session_probe.cpp" ^
+  -Xspirv-translator --spirv-ext=+SPV_KHR_integer_dot_product ^
   -o "%OUT%\luonnotar_sycl_session_probe.exe"
 if errorlevel 1 exit /b 1
 echo built luonnotar-sycl-build\luonnotar_sycl_session_probe.exe

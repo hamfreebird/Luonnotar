@@ -57,6 +57,11 @@ bool gemm_expert_buckets_tiled(const uint8_t* const* weights, const int* starts,
                                const int* counts, int n_buckets, int64_t rows,
                                int64_t cols, const float* x, float* y, std::string& err);
 
+// MXFP4 weights + per-32-block int8 quantized activations, SPIR-V DP4a dot.
+bool gemm_expert_buckets_w4a8(const uint8_t* const* weights, const int* starts,
+                              const int* counts, int n_buckets, int64_t rows,
+                              int64_t cols, const float* x, float* y, std::string& err);
+
 // Batched GDP Householder delta-net state update on the device.
 // state: [heads][d][d] in/out; qn: [tokens][heads*d];
 // kn: [tokens][r*heads*d] (substep-major); mixed: [tokens][channels];

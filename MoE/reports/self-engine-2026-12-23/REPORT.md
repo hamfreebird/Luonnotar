@@ -982,6 +982,21 @@ indexer top2048 等）一致。
 - 证据：[xestrata-reference-notes.md](xestrata-reference-notes.md)；
   [random-token-n256-reality-check.txt](random-token-n256-reality-check.txt)。
 
+### 72. 受XeStrata启发的MXFP4 W4A8 DP4a专家内核（第72轮）
+
+- 新实现`gemm_expert_buckets_w4a8`（仅`LUONNOTAR_EXPERT_W4A8=1`启用）：
+  MXFP4权重精确解码成int码{0,±1,2,3,4,6,8,12}×d，激活每32值块量化为
+  int8+float块scale，使用XeStrata同款`__spirv_SDotKHR`做4×int8点积。
+  设备编译加`-Xspirv-translator --spirv-ext=+SPV_KHR_integer_dot_product`。
+- N8重复pattern：W4A8 4211.82ms vs基线2795.36ms（慢约1.5×，量化/meta开销
+  主导小桶）；top1/top10同，max_abs0.21508/corr0.999626（int8激活量化带来
+  更大数值偏差）。
+- 随机N1024 layer-major chunk256 OMP6：W4A8 98112.80ms vs基线100961.55ms
+  （仅约2.8%快，N1024未复验质量）。远不足以16K>=200tok/s；默认未启用。
+- 下一步必须采用XeStrata的XMX joint_matrix grouped tile/Flash attention/
+  分块GDN算法，不能停留在DP4a GEMV。
+- 证据：[xestrata-inspired-w4a8-expert.txt](xestrata-inspired-w4a8-expert.txt)。
+
 ### 69. N16384真实fixture分段完成（第69轮）
 
 - N16384后台运行约22.79min后正常完成：
