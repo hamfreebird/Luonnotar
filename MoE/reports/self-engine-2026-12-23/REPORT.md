@@ -795,6 +795,17 @@ indexer top2048 等）一致。
 - 层主序N2304残差流约86MB；状态仍正常。128K未测试；15 tok/s总口径未达。
 - 证据：[long-context-2304.txt](long-context-2304.txt)。
 
+### 48. 批量DSA索引器缓冲/权重加载复用（第48轮）
+
+- `dsa_forward_batch`把每个token在n_kv>topk时重复加载的q_norm权重提前到
+  每批量一次；qn/iq/iw/allowed/probs/scores复用；scores容量按几何增长而
+  非每token精确reserve。
+- CPU对拍layer3 ntok6 topk4：out/k/v/indexer maxdiff均=0（bit exact）。
+- N2304层主序chunk256：129345.33ms（改前125639.95ms，本次慢约3%，可能噪声
+  或提前加载开销）；不声称提速，保留用于128K避免每token大数组堆分配。
+- CPU attention/indexer仍是>2048主要瓶颈；128K未跑。
+- 证据：[dsa-indexer-buffer-reuse.txt](dsa-indexer-buffer-reuse.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
