@@ -31,3 +31,17 @@
 4096 边界之外。必须在**不更换固定三题**的前提下，选定一个真实服务策略：
 固定每题输出预算，或启用正常上下文滑动窗口；并显式记录哪种策略用于严格验收。
 不能用更短/更容易的问题替代。
+
+## 2026-12-23 晚更新（用户最新确认）
+
+- Qwen4 全部冻结：4K已达19.107 tok/s只保留记录，Mistral达标后再恢复；最终
+  目标仍保留两模型。
+- 当前唯一硬目标：**Mistral 5 Nano 95B-A7B Q4_K_M**，4K与16K都必须严格
+  端到端达到15 tok/s。
+- 两上下文统一 **每题 max_tokens=256**；沿用旧固定三题、真实多轮历史、
+  SSE可见正文/墙钟；**不使用 context shift**。
+- 目标引擎必须全部自研（C++20 + DPC++/oneAPI SYCL + Level Zero；CPU可
+  AVX2/FMA/F16C/AVX-VNNI），包括GGUF读取、tokenizer与HTTP服务；ggml/llama.cpp
+  只允许离线参考。原GGUF只读，可生成无损sidecar重排。
+- 质量参考=当前本地llama.cpp Vulkan同GGUF/前向语义；测试集=旧三题4K/16K+
+  预先固定短中文prompt；逐位置top-1≥99%且人工rubric。

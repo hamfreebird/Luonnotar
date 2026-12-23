@@ -1,0 +1,102 @@
+# Mistral全面自研执行引擎：阶段0基础与内核对拍
+
+日期：2026-12-23 晚  
+依据用户最新确认：**Qwen4全部冻结**（4K已达19.107 tok/s仅保留记录，Mistral
+达标后再恢复）；当前唯一硬目标是 **Mistral 5 Nano 95B-A7B Q4_K_M**，在
+4K与16K两种上下文下严格流式端到端达到 **15 tok/s**。
+
+## 用户确认的新边界
+
+- 目标/计时路径中所有模型前向计算（嵌入、norm、GDP/DSA、路由、MoE、
+  输出头、KV/递推状态）必须由 **Luonnotar自研 C++20 + DPC++/oneAPI SYCL +
+  Level Zero** 实现；CPU热路径可用自研AVX2/FMA/F16C/AVX-VNNI。
+- **ggml/llama.cpp 仅离线作为参考/对照，不参与目标运行**；目标引擎的
+  GGUF读取、tokenizer、HTTP SSE服务也自研；不依赖oneMKL/oneDNN/ggml运行时。
+- 原GGUF只读；允许离线生成无损sidecar重排/索引，保留相同权重值、位宽与
+  全部专家，不重新量化到更低精度。
+- 质量：固定测试集=旧三题4K/16K + 预先固定短中文prompt；逐位置相对于当前
+  本地llama.cpp Vulkan同GGUF/前向语义的logits top-1≥99%，另过人工rubric。
+- 目标协议：Mistral的4K与16K都达到15 tok/s，沿用旧固定三题/真实多轮历史/
+  流式SSE可见正文和墙钟；**统一每题max_tokens=256，不用context shift**。
+- 固定硬件：Arc A750 8GB + i5-12490F + 31.82GiB RAM + SSD，不换硬件/超频/云。
+
+## 已完成的C++20自研基础
+
+目录：`MoE/runtime/`（独立于ggml，使用icx C++20 + Ninja构建）。
+
+### 1. 自研GGUF v3只读解析器
+
+- `include/luonnotar/gguf.hpp`、`src/gguf.cpp`：自研头部/KV/数组/张量表解析；
+  支持标量、字符串、嵌套数组；记录metadata_end、tensor_info_end、对齐后的
+  data_offset、每个张量的绝对文件偏移与字节数；带边界与溢出检查。
+- 支持Mistral实际用到的GGML类型 0(F32)、1(F16)、12(Q4_K)、14(Q6_K)、
+  39(MXFP4)，并为后续SSM/量化格式保留常见类型尺寸。
+- `tools/mistral_info.cpp`、`tools/mistral_layout.cpp` 是独立验证工具，不链接
+  任何ggml/llama库。
+
+对真实Mistral GGUF的输出（[mistral-gguf-info.json](mistral-gguf-info.json)）
+与Python审计完全一致：1075张量、57 metadata、data_offset=19,268,640、
+文件53,016,190,400字节，类型计数531/72/375/39/58（F32/F16/Q4K/Q6K/MXFP4），
+hparams（3072 hidden、41 blocks、512 experts、top10、latent768、3 streams、
+indexer top2048 等）一致。
+
+### 2. 自研模型张量映射与hparams校验
+
+- `include/luonnotar/mistral_model.hpp`、`src/mistral_model.cpp`：
+  自研解析NemoChonk hparams并建立逐层张量清单；校验全部必需张量存在、
+  hidden/专家/GDP参数符合当前架构；区分 `gdp_dense` / `gdp_only` / `gdp_moe`
+  / `dsa_moe` / `nextn_dsa_moe`。
+- 输出见 [mistral-layout.json](mistral-layout.json)：层0/1 GDP+dense、层2/6/11/
+  16/21/26/31/35 GDP-only、层3/7/12/17/22/27/32/36 DSA+MoE、其余GDP+MoE、
+  层40 NextN；全部MoE层每专家up+down=3,342,336字节。
+
+### 3. 自研CPU参考线性与专家FFN
+
+- `include/luonnotar/linalg.hpp`、`src/linalg_cpu.cpp`：自研矩阵-向量乘，
+  按权重行调用自研反量化并对FP32点积；支持指定tensor前若干行，以及按
+  字节切片读取一个专家的up/down权重。
+- `tools/linear_probe.cpp`、`tools/expert_probe.cpp` 为对拍工具。
+- 已用真实Mistral权重块对拍：
+  - Q4_K `blk.0.attn_q.weight` 前8行 × 随机FP32 x：max_abs=1.15e-6，allclose；
+  - Q6_K `blk.0.attn_v.weight` 前8行：max_abs=8.34e-7，allclose；
+  - MXFP4 `blk.3` expert 0：up→clamp(0,16)²→down：max_abs=1.07e-6，allclose；
+  - 之前已提交的标量反量化4类真实块对拍均为 max_abs=0。
+
+这些是正确性参考路径，性能远未达到目标；尚未接入全模型前向或SYCL。
+
+## 已冻结的旧路线资料
+
+- Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
+  llama.cpp基线/缓存实验、失败尝试和崩溃诊断都保留在
+  `MoE/reports/strict-baseline-2026-12-23/`。
+- **不再继续做基于llama.cpp参数的Qwen4/Mistral性能调参**；后续只在需要时
+  用本地llama.cpp Vulkan离线取参考logits/输出。
+- 额外事实：虽然最初的CPUID位读取显示不支持AVX-VNNI，实际编译并执行
+  `_mm256_dpbusd_avx_epi32` 成功（输出24）；先前判断有误。后续自研CPU内核
+  可以使用AVX-VNNI。为ggml参考构建启用AVX-VNNI的A/B在Qwen上未看到提速
+  （4GB cache/share0.95 Q1 decode17.17 vs旧构建约19.8-20，可能是代码路径
+  或运行波动）；不影响自研方向。
+
+## 下一步实施顺序
+
+1. 在不用ggml的前向里实现嵌入、RMSNorm、宽残差3-stream读写与线性层；逐层
+   用离线参考抓取对齐中间量。
+2. 实现GDP（q/k/v/卷积/L2 norm/Householder delta-net、递归状态）与DSA
+   （RoPE/attention/indexer top-k/top-k mask、KV/indexer状态）；和参考logits
+   对拍。
+3. 实现latent-MoE路由（sigmoid、score-space bias、top10、权重归一与3.16缩放）
+   + MXFP4专家+shared expert+squared-ReLU clamped；再NextN。
+4. 自研tokenizer（GPT2风格、tekken-num3预处理、262144词表、special tokens）
+    + chat template渲染 + token级会话。
+5. SYCL/Level Zero在A750上的自研内核、无损sidecar重排与GPU/RAM/SSD专家调度；
+   自研HTTP SSE服务。
+6. 冻结参考集、逐位置top1≥99%与人工rubric；跑Mistral 4K/16K严格三题、
+   max_tokens256、无context shift，追到15 tok/s。
+
+## 当前限制与风险
+
+- 目前没有可用的完整自研Mistral前向；GPU阶段尚未开始；15 tok/s远未验证。
+- 机器的32GB RAM已经多次被llama.cpp缓存实验推到很低；后续自研引擎绝不
+  重现“把全部专家同时读入RAM”的行为，必须按专家有界缓存/流式读取。
+- 本文只申报已经完成并实际对拍过的自研部分；不把旧ggml基线的速度算作
+  自研引擎成绩。

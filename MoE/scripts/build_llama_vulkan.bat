@@ -11,6 +11,7 @@ cmake -S vendor\llama.cpp -B vendor\llama-build-vulkan -G Ninja ^
   -DCMAKE_BUILD_TYPE=Release ^
   -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
   -DGGML_SYCL=OFF -DGGML_VULKAN=ON ^
+  -DGGML_AVX_VNNI=ON ^
   -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_CURL=OFF -DGGML_NATIVE=ON
 if errorlevel 1 exit /b %errorlevel%
 if /I "%~1"=="configure" exit /b 0

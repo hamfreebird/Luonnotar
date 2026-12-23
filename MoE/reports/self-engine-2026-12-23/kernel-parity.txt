@@ -1,0 +1,15 @@
+self-written CPU kernel parity on real Mistral GGUF blocks
+Q5_0   per_layer_token_embd.weight (Qwen4 block test kept from prior work): max_abs=0
+Q4_K   blk.0.ffn_gate_exps.weight (Qwen4 block test): max_abs=0
+Q6_K   blk.0.ffn_down_exps.weight (Qwen4 block test): max_abs=0
+MXFP4  blk.3.ffn_up_exps.weight (Mistral block test): max_abs=0
+
+self-written CPU linear probe on Mistral
+Q4_K blk.0.attn_q.weight first 8 rows: max_abs=1.1473894e-06 allclose=True
+Q6_K blk.0.attn_v.weight first 8 rows: max_abs=8.3446503e-07 allclose=True
+MXFP4 blk.3 expert 0 up->clamp(0,16)^2->down: max_abs=1.0728836e-06 allclose=True
+
+GGUF C++ reader output matches Python audit:
+1075 tensors, 57 metadata KV, data_offset=19268640, file_size=53016190400
+types: F32=531, F16=72, Q4_K=375, Q6_K=39, MXFP4=58
+layer mapping: mistral-layout.json
