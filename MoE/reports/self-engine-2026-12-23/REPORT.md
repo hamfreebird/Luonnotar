@@ -892,6 +892,16 @@ indexer top2048 等）一致。
 - 本轮无代码改动，是随机输入真实扩展测量；128K未跑。
 - 证据：[random-1024-layer-major.txt](random-1024-layer-major.txt)。
 
+### 57. 随机N1024层主序chunk调参（第57轮）
+
+- 同seed20261224随机N1024、OMP6、默认原GEMM，无tiled env：
+  - chunk256：100961.55ms→10.14tok/s prefill-only；
+  - chunk512：116318.73ms→8.80tok/s，慢约15%。
+- 更大chunk带来的临时MoE scratch/大batch attention开销超过减少chunk切换
+  的收益；layer-major专家权重在两种chunk下都能驻留VRAM。暂保持默认
+  chunk256；chunk1024未测。真实随机prefill最佳实测仍约10tok/s；128K未跑。
+- 证据：[random-1024-chunk512.txt](random-1024-chunk512.txt)。
+
 ### 54. nth_element top-K分支强制对拍（第54轮）
 
 - 增加`LUONNOTAR_DSA_NTH`阈值覆盖（默认4096）；将阈值强制设为1，使
