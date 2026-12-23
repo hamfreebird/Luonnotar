@@ -1,0 +1,17 @@
+Round 51: end-to-end smoke of strict_real_chat_128k.py with the self HTTP SSE
+server and forced layer-major chunking (LUONNOTAR_PREFILL_CHUNK=4).
+Small temporary fixture: document short, 2 history messages, 2 questions,
+fixture max_tokens=4; not the 128K target.
+ - Found/fixed harness issue: the old helper appended only assistant answers
+   to transcript and omitted previous questions; Q2 prompt then was not a
+   continuation (server cached=0, full recompute). New 128K harness now appends
+   both the actual user question and assistant answer, making Q2/Q3 true
+   multi-turn continuations and enabling normal prompt caching.
+ - Smoke result (server log):
+   Q1 cold: prompt=150 tokens, cached=0, prefill_s=29.264, decode_s=2.743,
+            wall32.01s; prompt+completion total_tok_s=4.81.
+   Q2: prompt=161 tokens, cached=154, prefill_s=2.104, decode_s=2.349,
+       wall4.454s; total_tok_s=37.04.
+   => Q2 reused full Q1 prompt+answer token prefix via server extension cache;
+      layer-major path and SSE usage/tokenization worked end-to-end.
+ - Caveat: 128K fixture still not executed; 15 tok/s total still far away.

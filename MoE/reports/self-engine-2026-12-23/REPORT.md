@@ -829,6 +829,21 @@ indexer top2048 等）一致。
   解决128K。
 - 证据：[dsa-indexer-openmp.txt](dsa-indexer-openmp.txt)。
 
+### 51. 128K严格harness小fixture端到端冒烟与问题历史修复（第51轮）
+
+- 用自研HTTP SSE服务+强制chunk4触发layer-major，跑临时小fixture
+  （短文档+2条历史+2题+max_tokens4；不是128K目标）。
+- 发现旧helper只追加assistant回答、不追加上一题user；导致Q2 prompt不是
+  上一请求的延续（服务端cached=0）。新128K harness改为追加真实user问题
+  +assistant回答，使Q2/Q3是真正多轮延续并启用正常prompt caching。
+- 服务端日志：
+  Q1冷：prompt150、cached0、prefill29.264s、decode2.743s、wall32.01s；
+  Q2：prompt161、**cached154**、prefill2.104s、decode2.349s、wall4.454s。
+  → Q2完整复用Q1 prompt+回答token前缀；layer-major、SSE usage与/tokenize
+  闭环通过。
+- 128K fixture仍未实际运行；15tok/s总口径仍远未达到。
+- 证据：[harness-smoke.txt](harness-smoke.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

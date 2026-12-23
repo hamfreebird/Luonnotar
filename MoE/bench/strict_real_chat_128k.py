@@ -144,6 +144,10 @@ def main() -> int:
         print(json.dumps({k: v for k, v in row.items() if k != "content"}, ensure_ascii=False), flush=True)
         if not content.strip():
             raise RuntimeError(f"Q{qi + 1} produced no visible content")
+        # Keep the actual question in the real multi-turn transcript too, so
+        # Q2/Q3 are true conversation continuations and their prompts share the
+        # complete preceding prompt+answer prefix (normal prompt caching).
+        transcript.append({"role": "user", "content": question})
         transcript.append({"role": "assistant", "content": content})
     result = {
         "fixture": args.fixture,
