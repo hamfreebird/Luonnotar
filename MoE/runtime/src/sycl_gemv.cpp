@@ -3,6 +3,7 @@
 #include <sycl/sycl.hpp>
 
 #include <chrono>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -105,11 +106,23 @@ struct WeightCache {
 struct Stats {
     uint64_t calls = 0, hits = 0, misses = 0, upload_bytes = 0;
     double total_ms = 0.0;
+    struct Rec { double ms; int kind; int rows; int cols; uint64_t seq; };
+    std::vector<Rec> recs;
     ~Stats() {
         if (std::getenv("LUONNOTAR_SYCL_STATS")) {
             std::fprintf(stderr, "sycl_stats calls=%llu hits=%llu misses=%llu upload_mb=%.1f gemv_ms=%.1f\n",
                          static_cast<unsigned long long>(calls), static_cast<unsigned long long>(hits),
                          static_cast<unsigned long long>(misses), upload_bytes / 1048576.0, total_ms);
+            if (std::getenv("LUONNOTAR_SYCL_TRACE") && !recs.empty()) {
+                std::vector<Rec> s = recs;
+                std::sort(s.begin(), s.end(), [](const Rec& a, const Rec& b) { return a.ms > b.ms; });
+                const bool all = std::string(std::getenv("LUONNOTAR_SYCL_TRACE")) == "all";
+                const size_t n = all ? s.size() : std::min<size_t>(s.size(), 24);
+                for (size_t i = 0; i < n; ++i) {
+                    std::fprintf(stderr, "  slow[%zu] seq=%llu kind=%d rows=%d cols=%d ms=%.2f\n", i,
+                                 static_cast<unsigned long long>(s[i].seq), s[i].kind, s[i].rows, s[i].cols, s[i].ms);
+                }
+            }
         }
     }
 };
@@ -199,7 +212,7 @@ bool gemv_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
             if (dy) sycl::free(dy, q);
             err = "SYCL device allocation failed"; return false;
         }
-        if (!cached_hit) q.memcpy(dw, w, wbytes).wait();
+        if (!cached_hit) q.memcpy(dw, w, wbytes);
         if (!cached_hit) st.upload_bytes += wbytes;
         if (may_cache && !cached_hit) {
             CacheEntry e;
@@ -207,7 +220,7 @@ bool gemv_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
             cache.entries.emplace(key, e);
             cache.used_bytes += wbytes;
         }
-        q.memcpy(dx, x, static_cast<size_t>(cols) * sizeof(float)).wait();
+        q.memcpy(dx, x, static_cast<size_t>(cols) * sizeof(float));
         const int WG = 128;
         q.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(rows) * WG), sycl::range<1>(WG)),
                        [=](sycl::nd_item<1> it) {
@@ -240,7 +253,9 @@ bool gemv_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
         q.memcpy(y, dy, static_cast<size_t>(rows) * sizeof(float)).wait();
         if (!may_cache) sycl::free(dw, q);
         sycl::free(dx, q); sycl::free(dy, q);
-        st.total_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        st.total_ms += ms;
+        if (std::getenv("LUONNOTAR_SYCL_TRACE")) st.recs.push_back({ms, 0, static_cast<int>(rows), static_cast<int>(cols), st.calls});
         return true;
     } catch (const std::exception& e) {
         err = std::string("SYCL GEMV failed: ") + e.what();
@@ -298,7 +313,7 @@ bool gemv_multi(uint32_t type_id, int count, const uint8_t* const* weights,
                     temp[i] = true;
                 }
                 if (!dw[i]) { err = "gemv_multi: device weight allocation failed"; return false; }
-                q.memcpy(dw[i], weights[i], wbytes).wait();
+                q.memcpy(dw[i], weights[i], wbytes);
                 st.upload_bytes += wbytes;
                 if (may_cache) {
                     CacheEntry e; e.bytes = wbytes; e.ptr = dw[i]; e.last_use = ++cache.clock;
@@ -315,8 +330,8 @@ bool gemv_multi(uint32_t type_id, int count, const uint8_t* const* weights,
                                            : static_cast<size_t>(cols);
         float* dx = sycl::malloc_device<float>(x_elems, q);
         float* dy = sycl::malloc_device<float>(total_rows, q);
-        q.memcpy(dptrs, host_ptrs.data(), static_cast<size_t>(count) * sizeof(uint64_t)).wait();
-        q.memcpy(dx, x, x_elems * sizeof(float)).wait();
+        q.memcpy(dptrs, host_ptrs.data(), static_cast<size_t>(count) * sizeof(uint64_t));
+        q.memcpy(dx, x, x_elems * sizeof(float));
         const int WG = 128;
         q.parallel_for(sycl::nd_range<1>(sycl::range<1>(total_rows * WG), sycl::range<1>(WG)),
                        [=](sycl::nd_item<1> it) {
@@ -353,10 +368,138 @@ bool gemv_multi(uint32_t type_id, int count, const uint8_t* const* weights,
         q.memcpy(y, dy, total_rows * sizeof(float)).wait();
         for (int i = 0; i < count; ++i) if (temp[i]) sycl::free(dw[i], q);
         sycl::free(dptrs, q); sycl::free(dx, q); sycl::free(dy, q);
-        st.total_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        st.total_ms += ms;
+        if (std::getenv("LUONNOTAR_SYCL_TRACE")) st.recs.push_back({ms, 1, static_cast<int>(total_rows), static_cast<int>(cols), st.calls});
         return true;
     } catch (const std::exception& e) {
         err = std::string("SYCL multi GEMV failed: ") + e.what();
+        return false;
+    }
+}
+
+struct DeviceSlice {
+    const uint8_t* w;
+    const float* x;
+    int rows;
+    int cols;
+    int type_id;
+    int out_offset;
+    int be;
+    int bb;
+    size_t row_bytes;
+};
+
+bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err) {
+    if (!slices || count <= 0 || !y) return false;
+    Runtime& r = runtime(err);
+    if (!r.ready) return false;
+    try {
+        sycl::queue& q = *r.q;
+        WeightCache& cache = weight_cache();
+        Stats& st = stats();
+        const auto t0 = std::chrono::steady_clock::now();
+        ++st.calls;
+        int64_t total_rows = 0, total_x = 0;
+        std::vector<int> bes(count), bbs(count), types(count), rows(count), cols(count), offs(count);
+        std::vector<size_t> rbytes(count), wbytes(count);
+        for (int i = 0; i < count; ++i) {
+            int be = 0, bb = 0;
+            switch (slices[i].type_id) {
+                case 0: be = 1; bb = 4; break;
+                case 1: be = 1; bb = 2; break;
+                case 12: be = 256; bb = 144; break;
+                case 14: be = 256; bb = 210; break;
+                case 39: be = 32; bb = 17; break;
+                default: err = "gemv_slices: unsupported type"; return false;
+            }
+            if (!slices[i].w || !slices[i].x || slices[i].rows <= 0 || slices[i].cols <= 0 ||
+                slices[i].cols % be != 0) { err = "gemv_slices: bad slice"; return false; }
+            bes[i] = be; bbs[i] = bb; types[i] = static_cast<int>(slices[i].type_id);
+            rows[i] = static_cast<int>(slices[i].rows); cols[i] = static_cast<int>(slices[i].cols);
+            offs[i] = static_cast<int>(total_rows);
+            rbytes[i] = static_cast<size_t>(cols[i]) / be * bb;
+            wbytes[i] = static_cast<size_t>(rows[i]) * rbytes[i];
+            total_rows += rows[i]; total_x += cols[i];
+        }
+        std::vector<uint8_t*> dw(count, nullptr);
+        std::vector<bool> temp(count, false);
+        for (int i = 0; i < count; ++i) {
+            const uint8_t* w = slices[i].w;
+            const size_t wb = wbytes[i];
+            const bool may_cache = cache.capacity_bytes > 0 && wb <= cache.capacity_bytes;
+            bool hit = false;
+            if (may_cache) {
+                auto it = cache.entries.find(key_for(w, wb));
+                if (it != cache.entries.end() && it->second.bytes == wb) {
+                    dw[i] = it->second.ptr; it->second.last_use = ++cache.clock; hit = true;
+                }
+            }
+            if (hit) { ++st.hits; continue; }
+            ++st.misses;
+            if (may_cache) { evict_to_fit(q, cache, wb); dw[i] = sycl::malloc_device<uint8_t>(wb, q); }
+            else { dw[i] = sycl::malloc_device<uint8_t>(wb, q); temp[i] = true; }
+            if (!dw[i]) { err = "gemv_slices: weight allocation failed"; return false; }
+            q.memcpy(dw[i], w, wb);
+            st.upload_bytes += wb;
+            if (may_cache) {
+                CacheEntry e; e.bytes = wb; e.ptr = dw[i]; e.last_use = ++cache.clock;
+                cache.entries.emplace(key_for(w, wb), e); cache.used_bytes += wb;
+            }
+        }
+        std::vector<DeviceSlice> props(count);
+        float* dx = sycl::malloc_device<float>(static_cast<size_t>(total_x), q);
+        float* dy = sycl::malloc_device<float>(static_cast<size_t>(total_rows), q);
+        int64_t xoff = 0;
+        for (int i = 0; i < count; ++i) {
+            q.memcpy(dx + xoff, slices[i].x, static_cast<size_t>(cols[i]) * sizeof(float));
+            props[i] = {dw[i], dx + xoff, rows[i], cols[i], types[i], offs[i], bes[i], bbs[i], rbytes[i]};
+            xoff += cols[i];
+        }
+        DeviceSlice* dprops = sycl::malloc_device<DeviceSlice>(static_cast<size_t>(count), q);
+        q.memcpy(dprops, props.data(), static_cast<size_t>(count) * sizeof(DeviceSlice));
+        const int WG = 128;
+        q.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(total_rows) * WG), sycl::range<1>(WG)),
+                       [=](sycl::nd_item<1> it) {
+            int row = static_cast<int>(it.get_group(0));
+            const int tid = static_cast<int>(it.get_local_linear_id());
+            int which = 0;
+            while (which + 1 < count && row >= dprops[which].out_offset + dprops[which].rows) ++which;
+            const DeviceSlice& p = dprops[which];
+            const int local = row - p.out_offset;
+            const uint8_t* wr = p.w + static_cast<size_t>(local) * p.row_bytes;
+            float acc = 0.0f;
+            if (p.type_id == 39) {
+                for (int col = tid; col < p.cols; col += WG) {
+                    acc += mxfp4_elem(wr + static_cast<size_t>(col / 32) * p.bb, col & 31) * p.x[col];
+                }
+            } else if (p.type_id == 0) {
+                const float* wf = reinterpret_cast<const float*>(wr);
+                for (int col = tid; col < p.cols; col += WG) acc += wf[col] * p.x[col];
+            } else if (p.type_id == 1) {
+                for (int col = tid; col < p.cols; col += WG) acc += f16val(wr + static_cast<size_t>(col) * 2) * p.x[col];
+            } else {
+                const int nblocks = p.cols / p.be;
+                for (int blk = 0; blk < nblocks; ++blk) {
+                    const uint8_t* b = wr + static_cast<size_t>(blk) * p.bb;
+                    for (int j = tid; j < p.be; j += WG) {
+                        const float we = p.type_id == 12 ? q4k_elem(b, j) : q6k_elem(b, j);
+                        acc += we * p.x[blk * p.be + j];
+                    }
+                }
+            }
+            const float total = sycl::reduce_over_group(it.get_group(), acc, sycl::plus<float>());
+            if (tid == 0) dy[p.out_offset + local] = total;
+        }).wait();
+        q.memcpy(y, dy, static_cast<size_t>(total_rows) * sizeof(float)).wait();
+        for (int i = 0; i < count; ++i) if (temp[i]) sycl::free(dw[i], q);
+        sycl::free(dx, q); sycl::free(dy, q); sycl::free(dprops, q);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        st.total_ms += ms;
+        if (std::getenv("LUONNOTAR_SYCL_TRACE")) st.recs.push_back({ms, 2, static_cast<int>(total_rows), static_cast<int>(total_x), st.calls});
+        return true;
+    } catch (const std::exception& e) {
+        err = std::string("SYCL gemv_slices failed: ") + e.what();
         return false;
     }
 }

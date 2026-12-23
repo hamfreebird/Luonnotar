@@ -7,6 +7,10 @@
 #include <cmath>
 #include <numeric>
 
+#ifdef LUONNOTAR_USE_SYCL
+#include "luonnotar/sycl_gemv.hpp"
+#endif
+
 namespace luonnotar::mistral {
 namespace {
 
@@ -37,15 +41,31 @@ bool dsa_forward(const Model& m, int il, const float* x, DsaState& state,
     std::vector<float> q(static_cast<size_t>(n_head * dim));
     std::vector<float> k(static_cast<size_t>(kv_dim));
     std::vector<float> v(static_cast<size_t>(kv_dim));
-    if (!linear_mapped(m, *l.wq, x, q.data(), 1, err)) return false;
-    if (!linear_mapped(m, *l.wk, x, k.data(), 1, err)) return false;
-    if (!linear_mapped(m, *l.wv, x, v.data(), 1, err)) return false;
-
-    // Indexer key: linear -> standard LayerNorm -> persistent 128-d cache.
     const int idx_dim = m.hp.indexer_head_size;
     const int idx_heads = m.hp.indexer_n_head;
     std::vector<float> ik(static_cast<size_t>(idx_dim));
+#ifdef LUONNOTAR_USE_SYCL
+    {
+        const sycl_backend::SliceDesc slices[] = {
+            {l.wq->type_id, m.ptr(*l.wq), n_head * dim, n_embd, x},
+            {l.wk->type_id, m.ptr(*l.wk), kv_dim, n_embd, x},
+            {l.wv->type_id, m.ptr(*l.wv), kv_dim, n_embd, x},
+            {l.indexer_k_proj->type_id, m.ptr(*l.indexer_k_proj), idx_dim, n_embd, x},
+        };
+        std::vector<float> proj(static_cast<size_t>(n_head * dim + kv_dim * 2 + idx_dim));
+        if (!sycl_backend::gemv_slices(slices, 4, proj.data(), err)) return false;
+        size_t off = 0;
+        auto take = [&](std::vector<float>& dst) { std::copy(proj.begin() + off, proj.begin() + off + dst.size(), dst.begin()); off += dst.size(); };
+        take(q); take(k); take(v); take(ik);
+    }
+#else
+    if (!linear_mapped(m, *l.wq, x, q.data(), 1, err)) return false;
+    if (!linear_mapped(m, *l.wk, x, k.data(), 1, err)) return false;
+    if (!linear_mapped(m, *l.wv, x, v.data(), 1, err)) return false;
     if (!linear_mapped(m, *l.indexer_k_proj, x, ik.data(), 1, err)) return false;
+#endif
+
+    // Indexer key: linear -> standard LayerNorm -> persistent 128-d cache.
     std::vector<float> knw(static_cast<size_t>(idx_dim)), knb(static_cast<size_t>(idx_dim));
     if (!vector_f32(m, *l.indexer_k_norm, knw.data(), idx_dim, err) ||
         !vector_f32(m, *l.indexer_k_norm_b, knb.data(), idx_dim, err)) return false;

@@ -276,6 +276,24 @@ indexer top2048 等）一致。
 - 证据：[sycl-session-first.txt](sycl-session-first.txt)。
 - 另：固定6-token prompt的top1仍为5/6（上一轮结果）；性能优化未改变正确性结论。
 
+### 14. 按层多投影融合与异步H2D拷贝（第14轮）
+
+- `gemv_slices`：一个设备启动中处理多个不同类型/行数/列数/输入指针的投影，
+  输出按切片顺序拼接；GDP的6个共享输入投影（wq/wk/wv/alpha/beta/wgate）
+  合并为一次kernel，DSA的4个共享输入投影（wq/wk/wv/indexer_k）合并为一次。
+  SYCL GEMV调用数从441/token降到**257/token**；token1 top10仍与参考相同，
+  max_abs=0.00965、corr=0.99999930。
+- 去掉每个切片`q.memcpy(...).wait()`的串行同步，依赖in-order队列在一次kernel
+  前统一等待；三token总耗时从4.73s降到**4.13s**，seq第3步logits与此前
+  bit-exact。
+- 统计：3 tokens calls=771、hits=1138、misses=1697、upload=4637.1MB、
+  gemv_ms=2195.1；首token3.24s（含初始化/JIT）且gemv=1467.7ms；
+  稳态token2+3约 **363ms GEMV/token**、总耗时约**445ms/token**。
+- 目前仍距66.7ms/token（15 tok/s）约6.7倍。逐调用trace显示：稳态主要成本
+  仍是MoE每层两次批量专家投影的缓存未命中（从原格式mmap上传），而不是
+  kernel计算。5GB LRU缓存/VRAAM与RAM/SSD分层调度仍是下一关键。
+- 证据：[sycl-fusion-async.txt](sycl-fusion-async.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

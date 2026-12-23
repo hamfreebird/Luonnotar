@@ -18,4 +18,17 @@ bool gemv_multi(uint32_t type_id, int count, const uint8_t* const* weights,
                 int64_t rows_each, int64_t cols, const float* x, float* y,
                 std::string& err, bool per_slice_x = false);
 
+struct SliceDesc {
+    uint32_t type_id;
+    const uint8_t* w;
+    int64_t rows;
+    int64_t cols;
+    const float* x;
+};
+
+// Fuse several independent projections into one device launch. Output is
+// concatenated in descriptor order. Rows, cols, types and input pointers may
+// differ between slices.
+bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err);
+
 } // namespace luonnotar::sycl_backend

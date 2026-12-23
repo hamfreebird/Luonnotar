@@ -7,6 +7,10 @@
 #include <cmath>
 #include <vector>
 
+#ifdef LUONNOTAR_USE_SYCL
+#include "luonnotar/sycl_gemv.hpp"
+#endif
+
 namespace luonnotar::mistral {
 
 void GdpState::reset(int channels, int h, int d) {
@@ -35,9 +39,31 @@ bool gdp_forward(const Model& m, int il, const float* x, GdpState& state,
     std::vector<float> qpart(static_cast<size_t>(h * d));
     std::vector<float> kpart(static_cast<size_t>(h * r * d));
     std::vector<float> vpart(static_cast<size_t>(h * r * v));
+    std::vector<float> alpha(static_cast<size_t>(h));
+    std::vector<float> beta(static_cast<size_t>(h * r));
+    std::vector<float> gate(static_cast<size_t>(h * v));
+#ifdef LUONNOTAR_USE_SYCL
+    {
+        const sycl_backend::SliceDesc slices[] = {
+            {l.wq->type_id, m.ptr(*l.wq), h * d, m.hp.n_embd, x},
+            {l.wk->type_id, m.ptr(*l.wk), h * r * d, m.hp.n_embd, x},
+            {l.wv->type_id, m.ptr(*l.wv), h * r * v, m.hp.n_embd, x},
+            {l.ssm_alpha->type_id, m.ptr(*l.ssm_alpha), h, m.hp.n_embd, x},
+            {l.ssm_beta->type_id, m.ptr(*l.ssm_beta), h * r, m.hp.n_embd, x},
+            {l.wgate->type_id, m.ptr(*l.wgate), h * v, m.hp.n_embd, x},
+        };
+        const size_t total = static_cast<size_t>(h * d + h * r * d + h * r * v + h + h * r + h * v);
+        std::vector<float> proj(total);
+        if (!sycl_backend::gemv_slices(slices, 6, proj.data(), err)) return false;
+        size_t off = 0;
+        auto take = [&](std::vector<float>& dst) { std::copy(proj.begin() + off, proj.begin() + off + dst.size(), dst.begin()); off += dst.size(); };
+        take(qpart); take(kpart); take(vpart); take(alpha); take(beta); take(gate);
+    }
+#else
     if (!linear_mapped(m, *l.wq, x, qpart.data(), 1, err)) return false;
     if (!linear_mapped(m, *l.wk, x, kpart.data(), 1, err)) return false;
     if (!linear_mapped(m, *l.wv, x, vpart.data(), 1, err)) return false;
+#endif
     std::vector<float> qkv(static_cast<size_t>(channels));
     std::copy(qpart.begin(), qpart.end(), qkv.begin());
     std::copy(kpart.begin(), kpart.end(), qkv.begin() + h * d);
@@ -78,12 +104,12 @@ bool gdp_forward(const Model& m, int il, const float* x, GdpState& state,
             l2norm(mixed.data() + src_off, kn.data() + dst_off, d);
         }
     }
-    std::vector<float> alpha(static_cast<size_t>(h));
     std::vector<float> dtb(static_cast<size_t>(h));
     std::vector<float> sa(static_cast<size_t>(h));
-    std::vector<float> beta(static_cast<size_t>(h * r));
+#ifndef LUONNOTAR_USE_SYCL
     if (!linear_mapped(m, *l.ssm_alpha, x, alpha.data(), 1, err)) return false;
     if (!linear_mapped(m, *l.ssm_beta, x, beta.data(), 1, err)) return false;
+#endif
     if (!vector_f32(m, *l.ssm_dt_b, dtb.data(), h, err)) return false;
     if (!vector_f32(m, *l.ssm_a, sa.data(), h, err)) return false;
     std::vector<float> g(static_cast<size_t>(h));
@@ -138,8 +164,9 @@ bool gdp_forward(const Model& m, int il, const float* x, GdpState& state,
             }
         }
     }
-    std::vector<float> gate(static_cast<size_t>(h * v));
+#ifndef LUONNOTAR_USE_SYCL
     if (!linear_mapped(m, *l.wgate, x, gate.data(), 1, err)) return false;
+#endif
     std::vector<float> normw(static_cast<size_t>(h * v));
     if (!vector_f32(m, *l.ssm_norm, normw.data(), h * v, err)) return false;
     std::vector<float> gated(static_cast<size_t>(h * v));
