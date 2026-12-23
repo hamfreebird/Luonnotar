@@ -1,6 +1,7 @@
 #pragma once
 
 #include "luonnotar/gguf.hpp"
+#include "luonnotar/mapped_file.hpp"
 
 #include <array>
 #include <cstdint>
@@ -111,6 +112,7 @@ struct ExpertLayout {
 
 struct Model {
     gguf::Reader reader;
+    MappedFile mapped;
     HParams hp;
     std::vector<LayerTensors> layers;
     std::vector<ExpertLayout> experts;
@@ -120,6 +122,7 @@ struct Model {
     const gguf::TensorInfo* hc_head_read = nullptr;
 
     bool open(const std::string& path, std::string& err);
+    const uint8_t* ptr(const gguf::TensorInfo& t) const;
     const gguf::TensorInfo* tensor(const std::string& name) const { return reader.tensor(name); }
     bool has_tensor(const std::string& name) const { return reader.tensor(name) != nullptr; }
     uint64_t expert_pair_bytes(int layer) const;

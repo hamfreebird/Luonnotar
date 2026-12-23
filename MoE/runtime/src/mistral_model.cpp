@@ -190,7 +190,16 @@ bool Model::open(const std::string& path, std::string& err) {
             experts[il].down_bytes_per_expert = l.ffn_down_exps->n_bytes / hp.n_expert;
         }
     }
+    if (!mapped.open(path, err)) return false;
+    if (mapped.size() != reader.file_info().file_size) {
+        err = "mapped file size differs from indexed GGUF"; return false;
+    }
     return true;
+}
+
+const uint8_t* Model::ptr(const gguf::TensorInfo& t) const {
+    if (!mapped.is_open() || t.abs_offset > mapped.size() || t.n_bytes > mapped.size() - t.abs_offset) return nullptr;
+    return mapped.data() + t.abs_offset;
 }
 
 uint64_t Model::expert_pair_bytes(int il) const {

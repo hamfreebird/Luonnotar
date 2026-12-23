@@ -76,6 +76,23 @@ indexer top2048 等）一致。
   **exact_byte_equal=true**（[mistral-template-parity.txt](mistral-template-parity.txt)）。
 - 注意：tokenizer本身尚未实现；模板输出与tokenization是分开的后续模块。
 
+### 5. 只读权重内存映射与前端算子（第4轮）
+
+- `include/luonnotar/mapped_file.hpp`、`src/mapped_file.cpp`：Windows只读
+  `CreateFileW/CreateFileMappingW/MapViewOfFile`的53GB GGUF映射（非Windows
+  有mmap回退）；不拷贝、不改写原权重。`Model::ptr`带文件边界校验。
+- `include/luonnotar/mistral_frontend.hpp`、`src/mistral_frontend.cpp`：
+  自研 embedding查表、线性层（直接读取映射权重并解量化）、小向量读取、
+  3-stream宽残差read（按read weights加权求和+RMSNorm）和write
+  （streams' = mix*streams + write*update）算子，完全不调用ggml。
+- `tools/frontend_probe.cpp` 在真实Mistral上验证（token=12345）：
+  - embedding 3072维与Python Q4_K参考 `max_abs=0.0`；
+  - 层0 `hc_attn_read`（3条相同stream）+ `attn_norm` RMSNorm：
+    `max_abs=2.38e-7`，allclose；
+  - 全过程使用真实53,016,190,400字节GGUF的只读mmap。
+  证据：[mistral-frontend-parity.txt](mistral-frontend-parity.txt)。
+- 这是自研模型图的第一步；尚未实现GDP/DSA/MoE层，不能产出完整logits。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

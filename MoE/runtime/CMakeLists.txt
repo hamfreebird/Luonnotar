@@ -20,6 +20,7 @@ add_executable(luonnotar_mistral_info tools/mistral_info.cpp)
 target_link_libraries(luonnotar_mistral_info PRIVATE luonnotar_gguf)
 
 add_library(luonnotar_mistral_model STATIC src/mistral_model.cpp)
+target_sources(luonnotar_mistral_model PRIVATE src/mapped_file.cpp)
 target_include_directories(luonnotar_mistral_model PUBLIC include)
 target_link_libraries(luonnotar_mistral_model PUBLIC luonnotar_gguf)
 target_compile_options(luonnotar_mistral_model PRIVATE /O2 /W4)
@@ -44,3 +45,11 @@ target_compile_options(luonnotar_mistral_chat PRIVATE /O2 /W4)
 
 add_executable(luonnotar_chat_probe tools/chat_probe.cpp)
 target_link_libraries(luonnotar_chat_probe PRIVATE luonnotar_mistral_chat)
+
+add_library(luonnotar_mistral_frontend STATIC src/mistral_frontend.cpp)
+target_include_directories(luonnotar_mistral_frontend PUBLIC include)
+target_link_libraries(luonnotar_mistral_frontend PUBLIC luonnotar_mistral_model luonnotar_linalg)
+target_compile_options(luonnotar_mistral_frontend PRIVATE /O2 /W4)
+
+add_executable(luonnotar_frontend_probe tools/frontend_probe.cpp)
+target_link_libraries(luonnotar_frontend_probe PRIVATE luonnotar_mistral_frontend)
