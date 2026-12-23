@@ -502,6 +502,16 @@ indexer top2048 等）一致。
   逐token；小批量总体收益仅约5%；128K prefill仍不可运行。
 - 证据：[session-batch-first.txt](session-batch-first.txt)。
 
+### 27. 批量MoE预填充入口（第27轮）
+
+- 新增`moe_forward_batch(model,il,x,routed,n_tokens,out,err)`；当前逐token
+  委托给已验证的`moe_forward`，语义完全一致；`Session::forward_tokens`
+  改为调用该入口，CPU与完整SYCL Session构建均通过。
+- 这一步仅为接口/层主序接线，尚无跨token专家bucket调度或批量专家kernel，
+  不声称性能收益。MoE仍主导128K prefill；下一步必须批量gate/latent/shared
+  投影，并按(layer,expert)把多token路由合并到GPU批量专家计算。
+- 证据：[moe-batch-first.txt](moe-batch-first.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

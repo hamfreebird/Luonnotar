@@ -20,4 +20,11 @@ struct MoeTrace {
 bool moe_forward(const Model& m, int il, const float* x, const float* routed,
                  float* out, std::string& err, MoeTrace* trace = nullptr);
 
+// Multi-token MoE prefill entry. x and routed are [n_tokens][n_embd], out is
+// [n_tokens][n_embd]. Each token is routed independently; the current
+// implementation delegates to moe_forward in token order (exact semantics),
+// leaving expert-bucket cross-token batching as the next performance step.
+bool moe_forward_batch(const Model& m, int il, const float* x, const float* routed,
+                       int n_tokens, float* out, std::string& err);
+
 } // namespace luonnotar::mistral

@@ -173,11 +173,7 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
                              ffn_in.data() + static_cast<size_t>(t) * n, err)) return false;
         }
         if (has_shortcut) {
-            for (int t = 0; t < N; ++t) {
-                if (!moe_forward(*m_, il, ffn_in.data() + static_cast<size_t>(t) * n,
-                                 shortcut.data() + static_cast<size_t>(t) * n,
-                                 ffn_out.data() + static_cast<size_t>(t) * n, err)) return false;
-            }
+            if (!moe_forward_batch(*m_, il, ffn_in.data(), shortcut.data(), N, ffn_out.data(), err)) return false;
         } else {
             if (!dense_ffn_forward_batch(*m_, il, ffn_in.data(), N, ffn_out.data(), err)) return false;
         }

@@ -150,4 +150,18 @@ bool moe_forward(const Model& m, int il, const float* x, const float* routed,
     return true;
 }
 
+bool moe_forward_batch(const Model& m, int il, const float* x, const float* routed,
+                       int n_tokens, float* out, std::string& err) {
+    if (il < 0 || il >= static_cast<int>(m.layers.size()) || n_tokens <= 0) {
+        err = "moe_forward_batch: bad arguments"; return false;
+    }
+    const int n = m.hp.n_embd;
+    for (int t = 0; t < n_tokens; ++t) {
+        if (!moe_forward(m, il, x + static_cast<size_t>(t) * n,
+                         routed + static_cast<size_t>(t) * n,
+                         out + static_cast<size_t>(t) * n, err)) return false;
+    }
+    return true;
+}
+
 } // namespace luonnotar::mistral
