@@ -363,6 +363,20 @@ indexer top2048 等）一致。
   descriptor-heavy kernels、每调用同步等待、H2D，以及设备端融合。
 - 证据：[sycl-scratch-reuse.txt](sycl-scratch-reuse.txt)。
 
+### 19. Tokenizer元数据探查与CPU并行负实验（第19轮）
+
+- 新增`runtime/tools/tokenizer_probe.cpp`，由自研GGUF Reader直接读出：
+  262144 tokens、532391 merges、262144 token types；`<unk>/<s></s>/<pad>`
+  为类型3特殊token，普通文本为GPT2 byte-encoded串（如" capital"为
+  `U+0120`+"capital"，" is"为`U+0120`+"is"），merges同样是byte-encoded串
+  （首条`Ġ Ġ`）。这确定了自研tokenizer的byte_encode + merges + tekken-num3
+  regex路径。证据：[tokenizer-foundation.txt](tokenizer-foundation.txt)。
+- 尝试对GDP的24 heads和DSA的16 heads加OpenMP并行（6线程）：三token总耗时
+  5.12s（默认4.06s）、gemv从2246.5ms涨到2862.5ms，线程竞争劣化。
+  已回退，默认保持不变。
+- 下一步应完成自研tokenizer的BPE/预分词并接HTTP SSE；性能上必须做设备端
+  融合/更高效通用kernel，不再做零散线程并行。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
