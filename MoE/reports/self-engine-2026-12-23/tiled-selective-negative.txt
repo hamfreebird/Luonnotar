@@ -1,0 +1,14 @@
+Round 41: tried enabling tiled GEMM only on less-sensitive non-GDP paths.
+First attempt: disable tiled only inside GDP (keep DSA, dense, MoE projections tiled):
+  N128 total10248.29ms (baseline11948.13); GDP4796.72,DSA211.25,
+  dense198.52,moe4756.08.
+  vs baseline max_abs0.34941, corr0.99942, top1 equal, top10 NOT equal.
+Second attempt: also disable tiled in DSA and MoE, only dense FFN tiled:
+  N128 total11411.63ms; dense197.42ms (baseline502.09ms).
+  vs baseline max_abs0.18152, corr0.999799, top1 equal, top10 NOT equal.
+Conclusion: even changing reduction order only in the 4 dense FFN layers
+changes later GDP inputs enough to fail top10 after 128 tokens. The model's
+long trajectory is too sensitive to any projection rounding change for tiled
+GEMM under the current quality gate. Reverted all selective guards; tiled
+GEMM remains experimental OFF by default. Need reference-matched accumulation
+order or higher-precision/alternative arithmetic before enabling.

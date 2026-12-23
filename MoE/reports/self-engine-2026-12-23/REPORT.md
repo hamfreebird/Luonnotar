@@ -699,6 +699,18 @@ indexer top2048 等）一致。
   或其它保持精度的计算路径。128K仍不可运行。
 - 证据：[tiled-kahan-fp64-negative.txt](tiled-kahan-fp64-negative.txt)。
 
+### 41. 选择性tiled GEMM仍破坏长轨迹top10（第41轮）
+
+- 尝试只在非GDP路径开tiled（DSA/dense/MoE）：N128 total10248ms，但
+  max_abs0.34941、corr0.99942、top1同、top10不同。
+- 再把DSA/MoE也强制回原GEMM，只保留dense FFN tiled：
+  N128 total11411.63ms、dense197.42ms（基线502.09ms）；
+  仍max_abs0.18152、corr0.999799、top1同、top10不同。
+- 结论：即仅4个dense FFN层改变投影归约顺序，也会经后续GDP输入影响长轨迹
+  质量。当前质量门禁下tiled GEMM不能启用；已回退选择性guard，tiled保持
+  默认关闭实验状态。需要参考匹配的累加顺序或更高精度方案。
+- 证据：[tiled-selective-negative.txt](tiled-selective-negative.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
