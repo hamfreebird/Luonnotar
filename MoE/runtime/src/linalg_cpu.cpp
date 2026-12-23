@@ -128,7 +128,7 @@ bool linear_raw_f32(quant::Type type, const uint8_t* src, int64_t rows, int64_t 
     }
 #endif
 #ifdef LUONNOTAR_USE_SYCL
-    if (n_tokens == 1) {
+    if (n_tokens >= 1) {
         uint32_t ggml_type = 0xffffffffu;
         switch (type) {
             case quant::Type::F32: ggml_type = 0; break;
@@ -140,7 +140,11 @@ bool linear_raw_f32(quant::Type type, const uint8_t* src, int64_t rows, int64_t 
         }
         if (ggml_type != 0xffffffffu) {
             std::string sycl_err;
-            if (sycl_backend::gemv_raw(ggml_type, src, rows, cols, x, y, sycl_err)) return true;
+            if (n_tokens == 1) {
+                if (sycl_backend::gemv_raw(ggml_type, src, rows, cols, x, y, sycl_err)) return true;
+            } else {
+                if (sycl_backend::gemm_raw(ggml_type, src, rows, cols, x, y, n_tokens, sycl_err)) return true;
+            }
             if (!sycl_err.empty()) { err = sycl_err; return false; }
         }
     }

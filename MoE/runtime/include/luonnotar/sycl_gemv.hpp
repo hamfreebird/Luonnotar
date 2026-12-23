@@ -12,6 +12,11 @@ namespace luonnotar::sycl_backend {
 bool gemv_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
               const float* x, float* y, std::string& err);
 
+// Batched quantized GEMM for prefill: x is [tokens][cols], y is
+// [tokens][rows]. Weights are decoded once per tile of 8 tokens.
+bool gemm_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
+              const float* x, float* y, int64_t n_tokens, std::string& err);
+
 // Batched independent slices sharing the same input x. Each slice has
 // rows_each output rows; result layout is [slice][rows_each].
 bool gemv_multi(uint32_t type_id, int count, const uint8_t* const* weights,

@@ -435,6 +435,24 @@ indexer top2048 等）一致。
   15 tok/s目标相差数量级。下一步必须实现批量prefill与128K状态。
 - 证据：[self-http-sse-smoke.txt](self-http-sse-smoke.txt)。
 
+### 23. 首批多token SYCL GEMM入口（第23轮）
+
+- 新增`sycl_backend::gemm_raw(type,w,rows,cols,x,y,n_tokens)`：x按
+  `[tokens][cols]`、y按`[tokens][rows]`；WG128每(token,row)一个工作组；
+  支持F32/F16/Q4_K/Q6_K/MXFP4；`linear_raw_f32`在SYCL下对`n_tokens>1`
+  自动分派到gemm_raw（n_tokens=1保持原gemv_raw）。完整SYCL Session仍可编译。
+- 剔除首次JIT、VRAM缓存命中、20次稳态：
+  - MXFP4 up10 40960×768：N=1 0.900ms、2 1.490ms、4 2.648ms、8 4.028ms、
+    16 7.745ms → 每token从0.900降至0.484ms（约1.86×）。
+  - Q4_K 3072×3072：N=1 0.596ms、4 0.948ms、8 1.999ms →
+    每token约2.4×提速。
+- 数值：8 token重复输入下token0与单token基准max_abs 2.7e-7~9.5e-7，
+  8个重复token输出完全相同。
+- 局限：仍是GEMV形内核按token展开，无XMX矩阵块权重复用；GDP/DSA/MoE
+  的批量递推/attention还完全未实现，128K prefill远未可跑。下一步必须实现
+  真正的tile级权重复用和高层prefill批量状态。
+- 证据：[sycl-gemm-batch.txt](sycl-gemm-batch.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
