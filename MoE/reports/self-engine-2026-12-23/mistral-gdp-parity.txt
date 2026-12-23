@@ -1,0 +1,8 @@
+self-written NemoChonk GDP one-token recurrence, real layer 0, state starts zero
+two consecutive tokens with deterministic random 3072-d inputs
+Common 3 Householder sub-steps per token, causal conv depth 4, L2-norm q/k,
+beta/g decay, delta-net state [24][128][128], output scale 1/sqrt(128).
+step 0: gdn_out max_abs=6.80e-10, final [3072] max_abs=1.83e-7 allclose=True
+step 1: gdn_out max_abs=1.28e-09, final [3072] max_abs=1.94e-7 allclose=True
+Deepest state is carried between both steps. Reference is independent Python;
+no ggml code in the self kernel.

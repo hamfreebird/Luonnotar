@@ -114,6 +114,28 @@ indexer top2048 等）一致。
 - 参考对照目前是独立Python公式；后续还需与llama.cpp离线中间张量/logits做最终
   top1核验。至此自研已覆盖embedding/宽残差/MoE，但GDP和DSA尚未实现。
 
+### 7. 自研GDP单token递推（第6轮）
+
+- `include/luonnotar/mistral_gdp.hpp`、`src/mistral_gdp.cpp`、`tools/gdp_probe.cpp`：
+  自研NemoChonk GDP一个token的数学路径（保留跨token的conv与delta-net状态）：
+  - wq/wk/wv投影（3072→3072/9216/4608；Q4_K/Q6_K）；
+  - qkv前向深度4因果卷积（`ssm_conv1d`，保留最近3个原始qkv状态）；
+  - SiLU后切分q(d128)、k(r3×d128)、v(r3×v64)；
+  - q/k逐head L2归一（eps=1e-6；等价于RMSNorm(eps/d)*1/sqrt(d)）；
+  - ssm_alpha→softplus→乘ssm_a得到衰减g，ssm_beta→sigmoid得到beta；
+  - 每token 3个Householder子步：q仅在最后一步，g仅第一步衰减，v右补零到
+    128；state[head][128][128]按M=exp(g)M、delta=(v−M k)·beta、M+=delta kᵀ
+    更新；最后输出 qᵀM取前64维再乘1/sqrt(128)；
+  - 乘SiLU(wg x)，1536维RMSNorm+ssm_norm，再wo投影回3072。
+- `gdp_probe` 用真实层0权重、零初始状态、连续两个确定性随机输入对拍：
+  - step0 gdn_out max_abs=6.80e-10，最终3072维输出 max_abs=1.83e-7；
+  - step1 gdn_out max_abs=1.28e-9，最终3072维输出 max_abs=1.94e-7；
+  - 两步的conv与delta-net最深层状态均连续携带，allclose=True。
+  证据：[mistral-gdp-parity.txt](mistral-gdp-parity.txt)。
+- 调试中确认了两个必须点：v必须取**卷积后mixed**而非原始线性输出；gdn输出
+  必须先乘1/sqrt(d)再进入门控/RMSNorm（RMSNorm不能精确抵消因为eps）。
+  当前参考仍是独立Python实现；尚未与llama.cpp真实logits/中间张量对拍。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

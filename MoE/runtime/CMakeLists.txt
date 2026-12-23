@@ -61,3 +61,11 @@ target_compile_options(luonnotar_mistral_moe PRIVATE /O2 /W4)
 
 add_executable(luonnotar_moe_probe tools/moe_probe.cpp)
 target_link_libraries(luonnotar_moe_probe PRIVATE luonnotar_mistral_moe)
+
+add_library(luonnotar_mistral_gdp STATIC src/mistral_gdp.cpp)
+target_include_directories(luonnotar_mistral_gdp PUBLIC include)
+target_link_libraries(luonnotar_mistral_gdp PUBLIC luonnotar_mistral_model luonnotar_mistral_frontend luonnotar_linalg)
+target_compile_options(luonnotar_mistral_gdp PRIVATE /O2 /W4)
+
+add_executable(luonnotar_gdp_probe tools/gdp_probe.cpp)
+target_link_libraries(luonnotar_gdp_probe PRIVATE luonnotar_mistral_gdp)
