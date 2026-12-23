@@ -966,6 +966,22 @@ indexer top2048 等）一致。
   或找到数量级优化。
 - 证据：[wg32-expert-bucket-negative.txt](wg32-expert-bucket-negative.txt)。
 
+### 71. 用户提供XeStrata参考；评估可复用Intel XMX/DP4a算法（第71轮）
+
+- 用户提示已放置`XeStrata-xe0.2.23-4.zip`；已解压到ignored vendor路径并
+  检查Intel Xe相关源码：`iq_mmq_kernels.hpp`（XMX/DP4a int8 grouped MoE）、
+  `prefill/moe_mmq.cpp`（激活int8量化、专家run-map、grouped GEMM、SwiGLU
+  tail）、`gdn_chunk_esimd`（XMX FP16 chunked DeltaNet，GDP类似）、
+  `flash_attn_i4r`/`qsa_prompt_attn_esimd`（GPU attention/QSA top-k）。
+- 关键限制：XeStrata iq_mmq不支持MXFP4（type39）；我们的专家权重是MXFP4，
+  不能直接调用。可借鉴其grouped专家调度/tile/量化算法，但需自研MXFP4的
+  XMX/DP4a tile或精确W4A8路径，并在本模型质量门禁对拍。XeStrata不作为
+  运行时依赖。
+- 另测随机N1024单chunk（不layer-major）：103418.72ms，较layer-major chunk
+  256的100961.55ms略慢；增大单chunk无收益，未改默认。
+- 证据：[xestrata-reference-notes.md](xestrata-reference-notes.md)；
+  [random-token-n256-reality-check.txt](random-token-n256-reality-check.txt)。
+
 ### 69. N16384真实fixture分段完成（第69轮）
 
 - N16384后台运行约22.79min后正常完成：
