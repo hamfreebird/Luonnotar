@@ -997,6 +997,15 @@ indexer top2048 等）一致。
   分块GDN算法，不能停留在DP4a GEMV。
 - 证据：[xestrata-inspired-w4a8-expert.txt](xestrata-inspired-w4a8-expert.txt)。
 
+### 73. layer-major chunk1024负实验（第73轮）
+
+- 在真实fixture N4096段尝试chunk256→1024，希望摊薄MoE专家桶开销。
+  基线chunk256 391039.56ms/10.47tok/s prefill-only；chunk1024运行超过基线
+  时长（>391s，超过7min仍未结束，已终止），无收益；默认保持chunk256。
+- 再次说明16K>=200tok/s需XeStrata式XMX矩阵tile/GPU attention，不是CPU
+  chunk调参。
+- 证据：[layer-major-chunk1024-negative.txt](layer-major-chunk1024-negative.txt)。
+
 ### 69. N16384真实fixture分段完成（第69轮）
 
 - N16384后台运行约22.79min后正常完成：

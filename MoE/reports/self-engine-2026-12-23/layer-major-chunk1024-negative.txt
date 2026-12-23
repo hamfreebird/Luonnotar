@@ -1,0 +1,8 @@
+Round 73: tried increasing layer-major chunk256 ->1024 on the real fixture
+N4096 segment to amortize MoE expert-bucket overhead.
+ - Baseline chunk256: 391039.56ms (10.47tok/s prefill-only).
+ - chunk1024 experiment ran past the baseline duration (>391s; terminated
+   after >7min, already slower than baseline), so no benefit; chunk1024
+   not completed. Default stays chunk256.
+ - This is another indication that the needed16K>=200tok/s must come from
+   XeStrata-style XMX matrix tiles/GPU attention, not CPU chunk-size tuning.
