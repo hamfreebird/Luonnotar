@@ -1,0 +1,119 @@
+#include "luonnotar/mistral_session.hpp"
+
+#include "luonnotar/linalg.hpp"
+#include "luonnotar/mistral_frontend.hpp"
+#include "luonnotar/mistral_moe.hpp"
+
+#include <algorithm>
+#include <fstream>
+
+namespace luonnotar::mistral {
+
+bool dense_ffn_forward(const Model& m, int il, const float* x, float* out, std::string& err) {
+    if (il < 0 || il >= static_cast<int>(m.layers.size())) { err = "dense_ffn: bad layer"; return false; }
+    const auto& l = m.layers[il];
+    if (!l.ffn_up || !l.ffn_down) { err = "dense_ffn: layer is not dense FFN"; return false; }
+    const int rows = static_cast<int>(l.ffn_up->dims[1]);
+    std::vector<float> up(static_cast<size_t>(rows));
+    std::vector<float> act(static_cast<size_t>(rows));
+    if (!linear_mapped(m, *l.ffn_up, x, up.data(), 1, err)) return false;
+    linalg::relu_square_clamped_f32(up.data(), act.data(), rows, 16.0f);
+    if (!linear_mapped(m, *l.ffn_down, act.data(), out, 1, err)) return false;
+    return true;
+}
+
+bool Session::init(const Model& model, std::string& err) {
+    m_ = &model;
+    if (m_->hp.n_layer_trunk != 40) { err = "Session: expected 40 trunk layers"; return false; }
+    gdp_.assign(static_cast<size_t>(m_->hp.n_layer_all), {});
+    dsa_.assign(static_cast<size_t>(m_->hp.n_layer_all), {});
+    for (int il = 0; il < m_->hp.n_layer_all; ++il) {
+        if (m_->hp.is_recurrent[il]) gdp_[static_cast<size_t>(il)].reset(16896, 24, 128);
+        else dsa_[static_cast<size_t>(il)].reset();
+    }
+    streams_.assign(static_cast<size_t>(m_->hp.n_stream * m_->hp.n_embd), 0.0f);
+    steps_ = 0;
+    return true;
+}
+
+void Session::reset() {
+    if (!m_) return;
+    for (int il = 0; il < m_->hp.n_layer_all; ++il) {
+        if (m_->hp.is_recurrent[il]) gdp_[static_cast<size_t>(il)].reset(16896, 24, 128);
+        else dsa_[static_cast<size_t>(il)].reset();
+    }
+    std::fill(streams_.begin(), streams_.end(), 0.0f);
+    steps_ = 0;
+}
+
+bool Session::forward_token(int token, std::string& err) {
+    if (!m_) { err = "Session: not initialized"; return false; }
+    const int n = m_->hp.n_embd;
+    std::vector<float> emb(static_cast<size_t>(n));
+    if (!embedding_row(*m_, token, emb.data(), err)) return false;
+    for (int s = 0; s < m_->hp.n_stream; ++s) {
+        for (int i = 0; i < n; ++i) streams_[static_cast<size_t>(i * m_->hp.n_stream + s)] = emb[static_cast<size_t>(i)];
+    }
+    std::vector<float> attn_in(static_cast<size_t>(n));
+    std::vector<float> shortcut(static_cast<size_t>(n));
+    std::vector<float> attn_out(static_cast<size_t>(n));
+    std::vector<float> next_streams(static_cast<size_t>(m_->hp.n_stream * n));
+    std::vector<float> ffn_in(static_cast<size_t>(n));
+    std::vector<float> ffn_out(static_cast<size_t>(n));
+    auto dump_vec = [&](const std::string& name, const std::vector<float>& v) {
+        if (dump_dir_.empty()) return;
+        std::ofstream f(dump_dir_ + "/" + name, std::ios::binary);
+        f.write(reinterpret_cast<const char*>(v.data()), static_cast<std::streamsize>(v.size() * sizeof(float)));
+    };
+    for (int il = 0; il < m_->hp.n_layer_trunk; ++il) {
+        const auto& l = m_->layers[static_cast<size_t>(il)];
+        if (!stream_read(*m_, *l.hc_attn_read, *l.attn_norm, streams_.data(), attn_in.data(), err)) return false;
+        dump_vec("attn_norm-" + std::to_string(il), attn_in);
+        const bool has_shortcut = l.hc_moe_read != nullptr;
+        if (has_shortcut) {
+            if (!stream_read(*m_, *l.hc_moe_read, *l.ffn_pre_exp_norm, streams_.data(), shortcut.data(), err)) return false;
+        }
+        if (m_->hp.is_recurrent[il]) {
+            if (!gdp_forward(*m_, il, attn_in.data(), gdp_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
+        } else {
+            if (!dsa_forward(*m_, il, attn_in.data(), dsa_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
+        }
+        if (!stream_write(*m_, *l.hc_attn_mix, *l.hc_attn_write, streams_.data(), attn_out.data(), next_streams.data(), err)) return false;
+        dump_vec("self_attn_vec-" + std::to_string(il), attn_out);
+        streams_.swap(next_streams);
+        if (!l.has_ffn) {
+            if (!dump_dir_.empty()) {
+                std::ofstream f(dump_dir_ + "/l_out-" + std::to_string(il), std::ios::binary);
+                f.write(reinterpret_cast<const char*>(streams_.data()), static_cast<std::streamsize>(streams_.size() * sizeof(float)));
+            }
+            continue;
+        }
+        if (!stream_read(*m_, *l.hc_ffn_read, *l.ffn_norm, streams_.data(), ffn_in.data(), err)) return false;
+        dump_vec("ffn_in-" + std::to_string(il), ffn_in);
+        if (has_shortcut) {
+            if (!moe_forward(*m_, il, ffn_in.data(), shortcut.data(), ffn_out.data(), err)) return false;
+        } else {
+            if (!dense_ffn_forward(*m_, il, ffn_in.data(), ffn_out.data(), err)) return false;
+        }
+        if (!stream_write(*m_, *l.hc_ffn_mix, *l.hc_ffn_write, streams_.data(), ffn_out.data(), next_streams.data(), err)) return false;
+        dump_vec("self_ffn_vec-" + std::to_string(il), ffn_out);
+        streams_.swap(next_streams);
+        if (!dump_dir_.empty()) {
+            std::ofstream f(dump_dir_ + "/l_out-" + std::to_string(il), std::ios::binary);
+            f.write(reinterpret_cast<const char*>(streams_.data()), static_cast<std::streamsize>(streams_.size() * sizeof(float)));
+        }
+    }
+    ++steps_;
+    return true;
+}
+
+bool Session::compute_logits(std::vector<float>& logits, std::string& err) {
+    if (!m_) { err = "Session: not initialized"; return false; }
+    std::vector<float> hidden(static_cast<size_t>(m_->hp.n_embd));
+    if (!stream_read(*m_, *m_->hc_head_read, *m_->output_norm, streams_.data(), hidden.data(), err)) return false;
+    logits.resize(static_cast<size_t>(m_->hp.n_vocab));
+    if (!linear_mapped(*m_, *m_->output, hidden.data(), logits.data(), 1, err)) return false;
+    return true;
+}
+
+} // namespace luonnotar::mistral

@@ -1,8 +1,8 @@
-self-written NemoChonk GDP one-token recurrence, real layer 0, state starts zero
-two consecutive tokens with deterministic random 3072-d inputs
-Common 3 Householder sub-steps per token, causal conv depth 4, L2-norm q/k,
-beta/g decay, delta-net state [24][128][128], output scale 1/sqrt(128).
-step 0: gdn_out max_abs=6.80e-10, final [3072] max_abs=1.83e-7 allclose=True
-step 1: gdn_out max_abs=1.28e-09, final [3072] max_abs=1.94e-7 allclose=True
-Deepest state is carried between both steps. Reference is independent Python;
-no ggml code in the self kernel.
+NemoChonk GDP layer 0, corrected per-head RMSNorm, compared with llama.cpp Vulkan
+reference debug capture for the single BOS token (token id 1).
+  gdn_out vs reference attn_output-0 (view) (cont): max_abs=3.7252903e-09
+  final GDP vector (after wo) vs reference node_86: max_abs=1.4305115e-06
+  initial attn_norm-0 vs reference: max_abs=2.3841858e-07
+The earlier two-random-token Python probe used a wrong global 1536-d RMSNorm;
+after correcting to per-head 64-d RMSNorm those old numbers are superseded.
+This file records the corrected, reference-grounded result.

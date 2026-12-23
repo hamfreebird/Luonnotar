@@ -77,3 +77,11 @@ target_compile_options(luonnotar_mistral_dsa PRIVATE /O2 /W4)
 
 add_executable(luonnotar_dsa_probe tools/dsa_probe.cpp)
 target_link_libraries(luonnotar_dsa_probe PRIVATE luonnotar_mistral_dsa)
+
+add_library(luonnotar_mistral_session STATIC src/mistral_session.cpp)
+target_include_directories(luonnotar_mistral_session PUBLIC include)
+target_link_libraries(luonnotar_mistral_session PUBLIC luonnotar_mistral_gdp luonnotar_mistral_dsa luonnotar_mistral_moe luonnotar_mistral_frontend luonnotar_linalg)
+target_compile_options(luonnotar_mistral_session PRIVATE /O2 /W4)
+
+add_executable(luonnotar_session_probe tools/session_probe.cpp)
+target_link_libraries(luonnotar_session_probe PRIVATE luonnotar_mistral_session)

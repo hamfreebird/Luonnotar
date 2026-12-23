@@ -126,15 +126,18 @@ indexer top2048 等）一致。
   - 每token 3个Householder子步：q仅在最后一步，g仅第一步衰减，v右补零到
     128；state[head][128][128]按M=exp(g)M、delta=(v−M k)·beta、M+=delta kᵀ
     更新；最后输出 qᵀM取前64维再乘1/sqrt(128)；
-  - 乘SiLU(wg x)，1536维RMSNorm+ssm_norm，再wo投影回3072。
-- `gdp_probe` 用真实层0权重、零初始状态、连续两个确定性随机输入对拍：
-  - step0 gdn_out max_abs=6.80e-10，最终3072维输出 max_abs=1.83e-7；
-  - step1 gdn_out max_abs=1.28e-9，最终3072维输出 max_abs=1.94e-7；
-  - 两步的conv与delta-net最深层状态均连续携带，allclose=True。
-  证据：[mistral-gdp-parity.txt](mistral-gdp-parity.txt)。
-- 调试中确认了两个必须点：v必须取**卷积后mixed**而非原始线性输出；gdn输出
-  必须先乘1/sqrt(d)再进入门控/RMSNorm（RMSNorm不能精确抵消因为eps）。
-  当前参考仍是独立Python实现；尚未与llama.cpp真实logits/中间张量对拍。
+  - 乘SiLU(wg x)，对reshape后的[v=64,h=24]张量**逐head做64维RMSNorm**，
+    再乘ssm_norm并由wo投影回3072。
+- 调试中依次修正了三个必须点：
+  1. v必须取**卷积后mixed**而非原始线性输出；
+  2. gdn输出必须先乘1/sqrt(d)再进入门控/RMSNorm（eps使缩放不能精确抵消）；
+  3. RMSNorm是逐head 64维（ggml对ne0归一），不是整段1536维全局RMSNorm。
+- 修正后，以llama.cpp Vulkan真实参考层0中间张量为准：
+  - 自研gdn_out与参考`attn_output-0 (view) (cont)` max_abs=3.73e-9；
+  - 自研GDP最终3072维输出与原图`node_86` max_abs=1.43e-6；
+  - 证据：[mistral-gdp-parity.txt](mistral-gdp-parity.txt)。
+- 此前随机输入对拍脚本使用过错误的全局RMSNorm，其旧数值已由本节结果作废，
+  不能再引用；当前判定以修正后的代码与真实参考为准。
 
 ### 8. 自研DSA attention与indexer（第7轮）
 
@@ -158,6 +161,34 @@ indexer top2048 等）一致。
   证据：[mistral-dsa-parity.txt](mistral-dsa-parity.txt)。
 - 这是本轮新增的自研覆盖；尚未在实际长上下文2048阈值以上测试，也尚未与
   llama.cpp的真实logits对拍。
+
+### 9. 完整40层自研Session与真实参考logits首次对拍（第8轮）
+
+- `include/luonnotar/mistral_session.hpp`、`src/mistral_session.cpp`、
+  `tools/session_probe.cpp`：
+  - 自研实现剩余dense FFN：ffn_up（3072→12288）→clamp(0,16)²→ffn_down
+    （12288→3072）；
+  - 实现40个trunk层的完整循环：每层3-stream read→GDP或DSA→wide-residual
+    write→dense/shared+routed MoE→FFN wide-residual write；无FFN的GDP-only
+    层只做attention write；所有GDP层的conv/delta状态和DSA层KV/indexer缓存
+    独立持久化；
+  - 支持NextN之外的完整文本主干，最后head read→output_norm→262144维输出头；
+  - 实测一次完整40层前向约8.3s（纯naive CPU参考内核，不是目标性能）。
+- 用`llama-debug`（只离线，Vulkan，-cmoe）导出同一token的中间张量与最终logits
+  对拍。修正了3-stream在ggml中实际为[embd][n_stream]交错布局（读/写逻辑保持
+  一致，二进制对比必须用该布局）、GDP逐head RMSNorm等细节。
+- 当前结果（尚未达到验收）：
+  - 层0 attn_norm max_abs=2.38e-7；GDP gdn内部 max_abs=3.73e-9；GDP最终
+    输出`node_86` max_abs=1.43e-6；
+  - 层0 post-attention streams与参考`node_89` max_abs=6.35e-5；参考F16 mix-only
+    中间量相对精确F32为6.35e-5，属于当前已知的数值精度差异；
+  - token1（BOS）最终logits max_abs=6.32，相关0.9685，top1一致（1035）；
+  - 两token [1,1035] 后logits max_abs=1.67，相关0.9751，top1一致（1032）；
+    仅检查了2个位置，**不能**声称99%通过。
+  记录：[mistral-full-session-first-run.txt](mistral-full-session-first-run.txt)。
+- 结论：自研执行路径已从“单层算子”走到“能独立输出完整vocab logits”的第一版；
+  主要剩余正确性是减小/解释参考Vulkan F16与自研F32的数值偏差并扩大top1测试，
+  然后做tokenizer、HTTP、SYCL和性能优化。
 
 ## 已冻结的旧路线资料
 

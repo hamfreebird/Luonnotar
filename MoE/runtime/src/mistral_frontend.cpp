@@ -59,9 +59,8 @@ bool stream_read(const Model& m, const gguf::TensorInfo& read_w, const gguf::Ten
     if (!vector_f32(m, norm_w, norm.data(), n, err)) return false;
     std::vector<float> sum(static_cast<size_t>(n), 0.0f);
     for (int s = 0; s < ns; ++s) {
-        const float* src = streams + static_cast<size_t>(s) * n;
         const float w = weight[static_cast<size_t>(s)];
-        for (int i = 0; i < n; ++i) sum[static_cast<size_t>(i)] += w * src[i];
+        for (int i = 0; i < n; ++i) sum[static_cast<size_t>(i)] += w * streams[static_cast<size_t>(i * ns + s)];
     }
     linalg::rmsnorm_f32(sum.data(), norm.data(), n, m.hp.f_norm_rms_eps, out);
     return true;
@@ -75,13 +74,12 @@ bool stream_write(const Model& m, const gguf::TensorInfo& mix_w, const gguf::Ten
     std::vector<float> write(static_cast<size_t>(ns));
     if (!vector_f32(m, write_w, write.data(), ns, err)) return false;
     for (int o = 0; o < ns; ++o) {
-        float* dst = out + static_cast<size_t>(o) * n;
         for (int i = 0; i < n; ++i) {
             float v = write[static_cast<size_t>(o)] * update[i];
             for (int in = 0; in < ns; ++in) {
-                v += mix[static_cast<size_t>(o * ns + in)] * streams[static_cast<size_t>(in) * n + i];
+                v += mix[static_cast<size_t>(o * ns + in)] * streams[static_cast<size_t>(i * ns + in)];
             }
-            dst[i] = v;
+            out[static_cast<size_t>(i * ns + o)] = v;
         }
     }
     return true;

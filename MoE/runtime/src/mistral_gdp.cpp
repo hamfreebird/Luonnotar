@@ -149,7 +149,13 @@ bool gdp_forward(const Model& m, int il, const float* x, GdpState& state,
     }
     if (trace) trace->gdn_out = gdn_out;
     std::vector<float> normed(static_cast<size_t>(h * v));
-    linalg::rmsnorm_f32(gated.data(), normw.data(), h * v, m.hp.f_norm_rms_eps, normed.data());
+    // ggml_rms_norm operates on ne0, so after reshape [v, h, tokens] it
+    // normalizes each of the h groups over v=64 elements independently.
+    for (int hd = 0; hd < h; ++hd) {
+        linalg::rmsnorm_f32(gated.data() + static_cast<size_t>(hd * v),
+                            normw.data() + static_cast<size_t>(hd * v), v,
+                            m.hp.f_norm_rms_eps, normed.data() + static_cast<size_t>(hd * v));
+    }
     if (!linear_mapped(m, *l.wo, normed.data(), out, 1, err)) return false;
     return true;
 }
