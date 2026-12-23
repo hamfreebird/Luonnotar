@@ -1,10 +1,6 @@
-self-written Mistral latent-MoE layer probe (layer 3, real weights)
-inputs: deterministic random x and routed (3072-d each)
-selected experts C++ = [121, 510, 294, 203, 183, 45, 89, 444, 462, 345]
-selected experts Py  = [121, 510, 294, 203, 183, 45, 89, 444, 462, 345]
-max routing-weight abs = 4.5181465e-07
-output [3072] max_abs = 4.0531158e-06, allclose = True
-Computed: sigmoid router + score-space bias top10, normalized/scaled weights,
-latent_down(Q4_K), routed experts (MXFP4 up -> clamp(0,16)^2 -> down),
-ffn_routed_norm RMSNorm, latent_up(Q4_K), shared up(Q4_K)->ReLU^2->down(Q6_K),
-additive combine. No ggml execution.
+NOTE: this initial layer-3 MoE probe predates two corrections:
+  - NemoChonk RELU_SQR uses the tanh soft clamp limit*tanh(x/limit), not hard clip.
+  - reference-Vulkan wide-residual mixes round F16 operands/result.
+The old allclose values from hard-clipped Python must not be used as current
+acceptance evidence. Current end-to-end evidence is in
+mistral-full-session-first-run.txt (all 40 layers, real llama.cpp reference logits).

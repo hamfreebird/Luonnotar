@@ -93,8 +93,9 @@ void silu_f32(const float* x, float* y, int64_t n) {
 
 void relu_square_clamped_f32(const float* x, float* y, int64_t n, float clamp) {
     for (int64_t i = 0; i < n; ++i) {
-        float v = x[i];
-        if (v > clamp) v = clamp;
+        // NemoChonk "clamp" is the reference ggml tanh soft clamp:
+        // limit * tanh(x / limit), then ReLU, then square.
+        float v = clamp * std::tanh(x[i] / clamp);
         if (v < 0.0f) v = 0.0f;
         y[i] = v * v;
     }

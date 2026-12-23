@@ -111,6 +111,10 @@ indexer top2048 等）一致。
   - 路由权重 max_abs=4.52e-7；
   - 输出3072维 max_abs=4.05e-6，allclose=True。
   证据：[mistral-moe-parity.txt](mistral-moe-parity.txt)。
+- 更正（第9轮）：NemoChonk的“clamp”是ggml的tanh软clamp
+  `limit*tanh(x/limit)`再ReLU²，不是硬clip(0,16)。旧MoE单层对拍脚本用的是
+  硬clip，其allclose结论已过时；当前代码已改为tanh软clamp，完整Session与
+  llama.cpp Vulkan的logits对拍见第9节。
 - 参考对照目前是独立Python公式；后续还需与llama.cpp离线中间张量/logits做最终
   top1核验。至此自研已覆盖embedding/宽残差/MoE，但GDP和DSA尚未实现。
 
@@ -177,15 +181,24 @@ indexer top2048 等）一致。
 - 用`llama-debug`（只离线，Vulkan，-cmoe）导出同一token的中间张量与最终logits
   对拍。修正了3-stream在ggml中实际为[embd][n_stream]交错布局（读/写逻辑保持
   一致，二进制对比必须用该布局）、GDP逐head RMSNorm等细节。
-- 当前结果（尚未达到验收）：
+- 第9轮修正激活（tanh软clamp）、F16宽残差mix精度后，当前结果：
   - 层0 attn_norm max_abs=2.38e-7；GDP gdn内部 max_abs=3.73e-9；GDP最终
     输出`node_86` max_abs=1.43e-6；
-  - 层0 post-attention streams与参考`node_89` max_abs=6.35e-5；参考F16 mix-only
-    中间量相对精确F32为6.35e-5，属于当前已知的数值精度差异；
-  - token1（BOS）最终logits max_abs=6.32，相关0.9685，top1一致（1035）；
-  - 两token [1,1035] 后logits max_abs=1.67，相关0.9751，top1一致（1032）；
+  - 层0 l_out max_abs=0.00108、mean_abs=1.32e-7，allclose(1e-3)；
+  - token1（BOS）最终logits max_abs=0.00620、mean_abs=0.000893、相关
+    0.99999963；top10与参考完全相同（1035,1468,1377,8058,1832,15647,1091,
+    1045,68287,78332）；
+  - 两token [1,1035] 后logits max_abs=0.0785、mean_abs=0.0109、相关
+    0.9999413；top5与参考完全相同（1032,1388,1666,1511,1390）；
     仅检查了2个位置，**不能**声称99%通过。
   记录：[mistral-full-session-first-run.txt](mistral-full-session-first-run.txt)。
+- 两个关键修正：
+  1. `build_relu_clamp`实际为 `relu(limit*tanh(x/limit))`，dense/shared/routed
+     所有RELU_SQR路径都需使用tanh软clamp，不能硬clip；修后层0误差从1.4级降到
+     1e-3级、logits从6.3降到0.006。
+  2. 参考Vulkan对F16/F32微小宽残差矩阵乘使用F16输入/输出舍入；自研在
+     stream_write中对mix权重/stream输入/输出和write权重的输入做binary16舍入，
+     使宽残差write与参考node_89对齐到舍入级别。
 - 结论：自研执行路径已从“单层算子”走到“能独立输出完整vocab logits”的第一版；
   主要剩余正确性是减小/解释参考Vulkan F16与自研F32的数值偏差并扩大top1测试，
   然后做tokenizer、HTTP、SYCL和性能优化。

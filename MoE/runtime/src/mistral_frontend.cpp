@@ -3,9 +3,68 @@
 #include "luonnotar/linalg.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
 #include <vector>
 
 namespace luonnotar::mistral {
+namespace {
+
+// Match the reference Vulkan matmul precision for the tiny F16/F32 wide
+// residual weights: operands are rounded to IEEE binary16 and the F16-weight
+// product result is rounded back to binary16.
+uint16_t f32_to_f16_bits(float f) {
+    uint32_t x = 0;
+    std::memcpy(&x, &f, sizeof(x));
+    const uint16_t sign = static_cast<uint16_t>((x >> 16) & 0x8000u);
+    const uint32_t abs = x & 0x7fffffffu;
+    if (abs >= 0x7f800000u) return static_cast<uint16_t>(sign | 0x7c00u | (abs > 0x7f800000u ? 0x200u : 0u));
+    if (abs >= 0x47800000u) return static_cast<uint16_t>(sign | 0x7c00u);
+    const uint32_t exp = abs >> 23;
+    const uint32_t mant = abs & 0x7fffffu;
+    if (exp < 113u) {
+        if (exp < 103u) return sign;
+        const uint32_t m = mant | 0x800000u;
+        const int shift = 126 - static_cast<int>(exp);
+        uint32_t half = m >> shift;
+        const uint32_t rem = m & ((1u << shift) - 1u);
+        const uint32_t halfway = 1u << (shift - 1);
+        if (rem > halfway || (rem == halfway && (half & 1u))) ++half;
+        return static_cast<uint16_t>(sign | half);
+    }
+    uint32_t half_exp = exp - 112u;
+    uint32_t half_mant = mant >> 13;
+    const uint32_t rem = mant & 0x1fffu;
+    if (rem > 0x1000u || (rem == 0x1000u && (half_mant & 1u))) {
+        ++half_mant;
+        if (half_mant == 0x400u) { half_mant = 0; ++half_exp; }
+    }
+    if (half_exp >= 31u) return static_cast<uint16_t>(sign | 0x7c00u);
+    return static_cast<uint16_t>(sign | (half_exp << 10) | half_mant);
+}
+
+float f16_round(float f) {
+    const uint16_t h = f32_to_f16_bits(f);
+    const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1fu;
+    const uint32_t mant = h & 0x3ffu;
+    float out = 0.0f;
+    if (exp == 0) {
+        if (mant != 0) out = std::ldexp(static_cast<float>(mant), -24);
+    } else if (exp == 31) {
+        out = mant ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
+    } else {
+        out = std::ldexp(static_cast<float>(0x400u | mant), static_cast<int>(exp) - 25);
+    }
+    uint32_t bits = 0;
+    std::memcpy(&bits, &out, sizeof(bits));
+    bits |= sign;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+} // namespace
 
 bool vector_f32(const Model& m, const gguf::TensorInfo& t, float* out, int64_t n, std::string& err) {
     if (n < 0 || static_cast<uint64_t>(n) > t.n_elements) { err = "vector_f32: bad length"; return false; }
@@ -73,13 +132,17 @@ bool stream_write(const Model& m, const gguf::TensorInfo& mix_w, const gguf::Ten
     if (!vector_f32(m, mix_w, mix.data(), ns * ns, err)) return false;
     std::vector<float> write(static_cast<size_t>(ns));
     if (!vector_f32(m, write_w, write.data(), ns, err)) return false;
+    for (float& z : write) z = f16_round(z);
+    for (float& z : mix) z = f16_round(z);
     for (int o = 0; o < ns; ++o) {
         for (int i = 0; i < n; ++i) {
-            float v = write[static_cast<size_t>(o)] * update[i];
+            float v = 0.0f;
             for (int in = 0; in < ns; ++in) {
-                v += mix[static_cast<size_t>(o * ns + in)] * streams[static_cast<size_t>(i * ns + in)];
+                v += mix[static_cast<size_t>(o * ns + in)] * f16_round(streams[static_cast<size_t>(i * ns + in)]);
             }
-            out[static_cast<size_t>(i * ns + o)] = v;
+            const float mixv = f16_round(v);
+            const float wt = write[static_cast<size_t>(o)] * f16_round(update[i]);
+            out[static_cast<size_t>(i * ns + o)] = mixv + wt;
         }
     }
     return true;

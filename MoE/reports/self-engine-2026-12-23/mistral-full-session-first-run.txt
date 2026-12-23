@@ -1,22 +1,21 @@
 Self-written Mistral Session (all 40 trunk layers, self-written weights/mmaps,
-self-written GDP/DSA/dense/MoE/wide residual/output head) first run:
-token 1 (BOS), logits [262144]:
-  self top10 1035,1045,1377,1091,78332,68287,1468,1832,1049,1040
-  ref  top10 1035,1468,1377,8058,1832,15647,1091,1045,68287,78332
-  max_abs logits 6.318; correlation 0.96854; top1 equal (1035)
-second prompt token 1035 (text "#"):
-  self top5 1032,1388,1511,1666,1390
-  ref  top5 1032,1388,1666,1511,1390
-  max_abs 1.6667; correlation 0.97508; top1 equal (1032)
+self-written GDP/DSA/dense/MoE/wide residual/output head), after the tanh soft
+clamp and reference-Vulkan F16 stream-mix precision fixes.
+token 1 (BOS), logits [262144] compared with llama.cpp Vulkan reference:
+  top10 exactly equal: 1035,1468,1377,8058,1832,15647,1091,1045,68287,78332
+  top1=1035, max_abs logits 0.0061954, mean_abs 0.0008931, corr 0.99999963
+second prompt token 1035 (text "#"), logits [262144]:
+  top5 exactly equal: 1032,1388,1666,1511,1390
+  top1=1032, max_abs logits 0.0785143, mean_abs 0.0109175, corr 0.99994129
 
-Layer 0 reference-vs-self diagnostics:
+Layer 0 reference-vs-self diagnostics after fixes:
   attn_norm-0 max_abs 2.38e-07
   GDP gdn_out max_abs 3.73e-09
   GDP post-wo node_86 max_abs 1.43e-06
-  post-attention streams candidate vs reference node_89 max_abs 6.35e-05
-  (reference mix-only F16 F32-accumulation node_74 vs exact F32 is 6.35e-05;
-   this is a small precision-level divergence, but it grows through the stack)
+  l_out-0 max_abs 0.00108147, mean_abs 1.32e-07, allclose(1e-3)=True
+  l_out-1 max_abs 0.00097656, mean_abs 4.60e-07, allclose(1e-3)=True
+  deeper layers: max_abs slowly grows; l_out-39 max_abs 0.1875
 
-NOT YET PASS: top1 rate has only been checked on 2 positions here; the observed
-logit differences are far above floating point roundoff and must be reduced.
-No performance or 99% acceptance claim is made from this run.
+NOT YET PASS: only 2 token positions have been compared here. Top1 is equal at
+both positions and top-k rankings align closely, but the 99% fixed-suite
+acceptance has not been run. No performance claim is made from this run.
