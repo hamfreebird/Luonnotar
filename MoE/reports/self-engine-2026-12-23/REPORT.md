@@ -928,6 +928,16 @@ indexer top2048 等）一致。
   激活行复用收益。保留为opt-in实验，不声称提速；128K仍不可跑。
 - 证据：[expert-bucket-tiled-negative.txt](expert-bucket-tiled-negative.txt)。
 
+### 60. MoE gate按token OpenMP负实验（第60轮）
+
+- 尝试对MoE CPU gate logits循环按token加OpenMP（nt>=64，6线程；各token写
+  独立输出，数值不变）。
+- 随机N1024 layer-major chunk256 OMP6：带gate并行110827.54ms vs基线
+  100961.55ms（约9.8%慢）。推测6线程并发读6MB gate_w造成cache/内存争用，
+  外加每次并行区域开销；无质量改变。已回退，默认恢复串行gate。
+- 无提速声称；MoE计算/上传与CPU attention仍是128K阻碍。
+- 证据：[moe-gate-openmp-negative.txt](moe-gate-openmp-negative.txt)。
+
 ### 54. nth_element top-K分支强制对拍（第54轮）
 
 - 增加`LUONNOTAR_DSA_NTH`阈值覆盖（默认4096）；将阈值强制设为1，使
