@@ -484,6 +484,24 @@ indexer top2048 等）一致。
   GDP递推移到GPU kernel。
 - 证据：[dsa-batch-first.txt](dsa-batch-first.txt)。
 
+### 26. 层主序批量Session与首批小批量端到端预填充（第26轮）
+
+- 新增`Session::forward_tokens(vector<int>, err)`：N个token的残差流按层主序
+  推进；stream_read/write逐token（小CPU操作）；GDP调gdp_forward_batch、
+  DSA调dsa_forward_batch；dense FFN用批量linear；MoE暂逐token调用moe_forward。
+- CPU对拍tokens [1,1035]：与逐token forward_token最终logits完全一致
+  (`max_abs=0`, allclose, top10 equal)；2 token batch 3676.7ms。
+- SYCL对拍/计时（默认GPU专家路径）：
+  - [1,1035]：batch_forward 2037.1ms；整进程wall seq2.85s / batch3.00s
+    （含初始化冷缓存）；最终logits max_abs0.004856、corr0.99999978、
+    top10完全一致。
+  - 8 tokens：[1,1035,1032,1035,1032,1035,1032,1035] batch_forward4471.7ms；
+    整进程wall seq6.24s / batch5.93s；max_abs0.006501、corr0.99999972、
+    top10完全一致。
+- 局限：批量MoE尚未实现且仍是主导；GDP/DSA状态/attention/indexer仍是CPU
+  逐token；小批量总体收益仅约5%；128K prefill仍不可运行。
+- 证据：[session-batch-first.txt](session-batch-first.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

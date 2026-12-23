@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -20,6 +21,28 @@ int main(int argc, char** argv) {
     if (!s.init(m, err)) { std::fprintf(stderr, "init failed: %s\n", err.c_str()); return 1; }
     if (const char* dump = std::getenv("LUONNOTAR_DUMP_DIR")) s.set_dump_dir(dump);
     std::string list = argv[2];
+    if (std::getenv("LUONNOTAR_FORWARD_BATCH")) {
+        std::vector<int> batch_tokens;
+        size_t q = 0;
+        while (q <= list.size()) {
+            const size_t c = list.find(',', q);
+            batch_tokens.push_back(std::stoi(list.substr(q, c == std::string::npos ? std::string::npos : c - q)));
+            if (c == std::string::npos) break;
+            q = c + 1;
+        }
+        auto b0 = std::chrono::steady_clock::now();
+        if (!s.forward_tokens(batch_tokens, err)) { std::fprintf(stderr, "batch forward failed: %s\n", err.c_str()); return 1; }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b0).count();
+        std::fprintf(stderr, "batch_forward tokens=%zu step=%d ms=%.2f\n", batch_tokens.size(), s.position(), ms);
+        if (argc == 5) {
+            std::vector<float> logits;
+            if (!s.compute_logits(logits, err)) { std::fprintf(stderr, "logits failed: %s\n", err.c_str()); return 1; }
+            const std::string path = std::string(argv[3]) + "0.bin";
+            std::ofstream f(path, std::ios::binary);
+            f.write(reinterpret_cast<const char*>(logits.data()), static_cast<std::streamsize>(logits.size() * sizeof(float)));
+        }
+        return 0;
+    }
     size_t p = 0;
     int idx = 0;
     while (p <= list.size()) {

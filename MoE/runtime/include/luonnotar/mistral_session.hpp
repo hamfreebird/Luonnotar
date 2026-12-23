@@ -24,6 +24,12 @@ public:
     // embedding of this token; GDP/DSA caches continue across calls.
     bool forward_token(int token, std::string& err);
 
+    // Layer-major multi-token prefill chunk. Residual streams for all tokens
+    // advance together; GDP/DSA persistent state is advanced in token order;
+    // batch linear projections reuse gemm_raw on SYCL. MoE remains per-token
+    // internally for now.
+    bool forward_tokens(const std::vector<int>& tokens, std::string& err);
+
     // hc_head_read(streams) -> output_norm RMSNorm -> output.weight linear.
     bool compute_logits(std::vector<float>& logits, std::string& err);
 
