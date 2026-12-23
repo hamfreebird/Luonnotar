@@ -938,6 +938,21 @@ indexer top2048 等）一致。
 - 无提速声称；MoE计算/上传与CPU attention仍是128K阻碍。
 - 证据：[moe-gate-openmp-negative.txt](moe-gate-openmp-negative.txt)。
 
+### 63. 用户要求先跑通128K基线：固定fixture分段开始（第63轮）
+
+- 用户确认：最终基线范围=完整严格Q1（130048冷prefill+256 greedy生成，
+  HTTP SSE）；推进方式=先跑递增前缀长度分段基线，再跑完整128K。
+- 从fixture-128k生成真实Q1渲染prompt，自研tokenizer得到130048 IDs
+  （与builder一致）：vendor/fixture-128k-q1-tokens.txt。
+- 分段设置：layer-major chunk256、OMP_NUM_THREADS=6、默认原GEMM（无tiled/
+  expert-tiled env）。每段重置模型/状态。
+- 第一个真实fixture前缀段 N=2048：batch_forward**209953.68ms** →
+  prefill-only **9.75tok/s**，final logits保存
+  vendor/fixture128k-prefix2048-0.bin。
+- 已后台启动N=4096段（越过top2048，CPU indexer/attention预计使耗时大幅增加）；
+  尚无完整128K结果。基线先记录，之后再做优化。
+- 证据：[fixture-128k-prefix-baseline.txt](fixture-128k-prefix-baseline.txt)。
+
 ### 62. expert-tiled KS=64调参负结果（第62轮）
 
 - 随机N1024层主序chunk256 OMP6、EXPERT_TILED=1：

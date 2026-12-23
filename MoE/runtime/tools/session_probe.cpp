@@ -23,12 +23,27 @@ int main(int argc, char** argv) {
     std::string list = argv[2];
     if (std::getenv("LUONNOTAR_FORWARD_BATCH")) {
         std::vector<int> batch_tokens;
-        size_t q = 0;
-        while (q <= list.size()) {
-            const size_t c = list.find(',', q);
-            batch_tokens.push_back(std::stoi(list.substr(q, c == std::string::npos ? std::string::npos : c - q)));
-            if (c == std::string::npos) break;
-            q = c + 1;
+        if (!list.empty() && list[0] == '@') {
+            std::ifstream tf(list.substr(1), std::ios::binary);
+            std::string data((std::istreambuf_iterator<char>(tf)), std::istreambuf_iterator<char>());
+            int cur = -1;
+            for (char ch : data) {
+                if (ch >= '0' && ch <= '9') cur = (cur < 0 ? 0 : cur * 10) + (ch - '0');
+                else if (cur >= 0) { batch_tokens.push_back(cur); cur = -1; }
+            }
+            if (cur >= 0) batch_tokens.push_back(cur);
+        } else {
+            size_t q = 0;
+            while (q <= list.size()) {
+                const size_t c = list.find(',', q);
+                batch_tokens.push_back(std::stoi(list.substr(q, c == std::string::npos ? std::string::npos : c - q)));
+                if (c == std::string::npos) break;
+                q = c + 1;
+            }
+        }
+        if (const char* limit = std::getenv("LUONNOTAR_PREFILL_LIMIT")) {
+            const size_t lim = static_cast<size_t>(std::strtoull(limit, nullptr, 10));
+            if (lim > 0 && batch_tokens.size() > lim) batch_tokens.resize(lim);
         }
         auto b0 = std::chrono::steady_clock::now();
         const char* lmc = std::getenv("LUONNOTAR_LAYER_MAJOR");

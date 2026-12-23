@@ -1,0 +1,19 @@
+User-confirmed baseline plan: run real fixture-128k Q1 through increasing
+prefix lengths first, then full 128K; final baseline scope is full strict Q1
+(130048-token cold prefill + greedy max_tokens=256 via self HTTP SSE).
+
+Generated exact self-tokenizer IDs for the full Q1 rendered prompt:
+  fixture-128k-q1-tokens.txt, 130048 IDs (matches builder count).
+Segment baseline settings: layer-major chunk256, OMP_NUM_THREADS=6,
+default original GEMM (no tiled env), no expert-tiled env, prefix limit env;
+model/weights/state reset per segment.
+
+First measured segment N=2048 (cold):
+  batch_forward = 209953.68ms => 2048/209.954 = 9.75 tok/s prefill-only.
+  final logits dumped to fixture128k-prefix2048-0.bin.
+  This is only the first 2048 tokens of the actual fixed fixture prompt
+  (natural text/history/doc, not the repeated synthetic token pattern).
+
+Next: N=4096 segment started in background; expected much slower because
+n_kv>2048 activates CPU indexer/top-K/attention for later tokens. No full 128K
+result yet. Baseline must be recorded before further optimization.
