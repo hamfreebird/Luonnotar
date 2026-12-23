@@ -1,0 +1,11 @@
+Round 52: batch indexer q/proj computations across the token chunk when any
+token in the chunk will exceed top-K.
+ - qn_all layer_norm + indexer_q_proj + indexer_proj + iw scale are computed
+   for the whole n_tokens chunk once via linear_mapped(n_tokens) instead of two
+   singleton linear_mapped calls per token inside the state loop.
+ - Skipped entirely when state.n_kv+n_tokens <= topk.
+ - CPU dsa_batch_probe layer3 n6 topk4 still bit-exact:
+   out/k/v/indexer maxdiff=0.
+ - N2304 layer-major chunk256 OMP6: 117686.92ms vs previous118065.68ms
+   (~0.3% faster; small because attention/key-score still dominates).
+   Remaining indexer key scoring is O(N^2) and CPU; 128K still infeasible.

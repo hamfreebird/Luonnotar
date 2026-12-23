@@ -182,12 +182,24 @@ bool dsa_forward_batch(const Model& m, int il, const float* x, int n_tokens,
     std::vector<float> ikn(static_cast<size_t>(idx_dim));
     const float scale = 1.0f / std::sqrt(static_cast<float>(dim));
     const int topk = topk_override > 0 ? topk_override : m.hp.indexer_top_k;
-    std::vector<float> qnw(static_cast<size_t>(n_embd)), qnb(static_cast<size_t>(n_embd));
-    if (!vector_f32(m, *l.indexer_q_norm, qnw.data(), n_embd, err) ||
-        !vector_f32(m, *l.indexer_q_norm_b, qnb.data(), n_embd, err)) return false;
-    std::vector<float> qn(static_cast<size_t>(n_embd));
-    std::vector<float> iq(static_cast<size_t>(idx_dim * idx_heads));
-    std::vector<float> iw(static_cast<size_t>(idx_heads));
+    std::vector<float> qn_all, iq_all, iw_all;
+    const bool need_indexer = state.n_kv + n_tokens > topk;
+    if (need_indexer) {
+        std::vector<float> qnw(static_cast<size_t>(n_embd)), qnb(static_cast<size_t>(n_embd));
+        if (!vector_f32(m, *l.indexer_q_norm, qnw.data(), n_embd, err) ||
+            !vector_f32(m, *l.indexer_q_norm_b, qnb.data(), n_embd, err)) return false;
+        qn_all.resize(nt * static_cast<size_t>(n_embd));
+        for (size_t t = 0; t < nt; ++t) {
+            layer_norm(x + t * static_cast<size_t>(n_embd), qnw.data(), qnb.data(), n_embd,
+                       m.hp.f_norm_eps, qn_all.data() + t * static_cast<size_t>(n_embd));
+        }
+        iq_all.resize(nt * static_cast<size_t>(idx_dim * idx_heads));
+        if (!linear_mapped(m, *l.indexer_q_proj, qn_all.data(), iq_all.data(), n_tokens, err)) return false;
+        iw_all.resize(nt * static_cast<size_t>(idx_heads));
+        if (!linear_mapped(m, *l.indexer_proj, x, iw_all.data(), n_tokens, err)) return false;
+        const float wscale = 1.0f / std::sqrt(static_cast<float>(idx_dim * idx_heads));
+        for (float& z : iw_all) z *= wscale;
+    }
     std::vector<int> allowed;
     std::vector<float> probs;
     std::vector<std::pair<float, int>> scores;
@@ -208,11 +220,8 @@ bool dsa_forward_batch(const Model& m, int il, const float* x, int n_tokens,
         allowed.resize(static_cast<size_t>(state.n_kv));
         std::iota(allowed.begin(), allowed.end(), 0);
         if (state.n_kv > topk) {
-            layer_norm(xt, qnw.data(), qnb.data(), n_embd, m.hp.f_norm_eps, qn.data());
-            if (!linear_mapped(m, *l.indexer_q_proj, qn.data(), iq.data(), 1, err)) return false;
-            if (!linear_mapped(m, *l.indexer_proj, xt, iw.data(), 1, err)) return false;
-            const float wscale = 1.0f / std::sqrt(static_cast<float>(idx_dim * idx_heads));
-            for (float& z : iw) z *= wscale;
+            const float* iqt = iq_all.data() + t * static_cast<size_t>(idx_dim * idx_heads);
+            const float* iwt = iw_all.data() + t * static_cast<size_t>(idx_heads);
             scores.resize(static_cast<size_t>(state.n_kv));
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(state.n_kv >= 4096)
@@ -222,8 +231,8 @@ bool dsa_forward_batch(const Model& m, int il, const float* x, int n_tokens,
                 double s = 0.0;
                 for (int hd = 0; hd < idx_heads; ++hd) {
                     double dot = 0.0;
-                    for (int d = 0; d < idx_dim; ++d) dot += static_cast<double>(iq[static_cast<size_t>(hd * idx_dim + d)]) * kj[d];
-                    s += static_cast<double>(std::max(0.0f, static_cast<float>(dot))) * iw[static_cast<size_t>(hd)];
+                    for (int d = 0; d < idx_dim; ++d) dot += static_cast<double>(iqt[static_cast<size_t>(hd * idx_dim + d)]) * kj[d];
+                    s += static_cast<double>(std::max(0.0f, static_cast<float>(dot))) * iwt[static_cast<size_t>(hd)];
                 }
                 scores[static_cast<size_t>(j)] = {static_cast<float>(s), j};
             }

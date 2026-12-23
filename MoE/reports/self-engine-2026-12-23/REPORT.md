@@ -844,6 +844,17 @@ indexer top2048 等）一致。
 - 128K fixture仍未实际运行；15tok/s总口径仍远未达到。
 - 证据：[harness-smoke.txt](harness-smoke.txt)。
 
+### 52. 批量预计算DSA indexer q/proj（第52轮）
+
+- 当`state.n_kv+n_tokens>topk`时，对整个token chunk一次算qn_all LayerNorm、
+  indexer_q_proj、indexer_proj与iw缩放（linear_mapped n_tokens）；
+  替代状态循环里每token两次单token GEMV；不需要indexer的chunk整体跳过。
+- CPU dsa_batch_probe层3 n6 topk4仍bit-exact（out/k/v/indexer maxdiff0）。
+- N2304层主序chunk256 OMP6：117686.92ms vs上一轮118065.68ms（约0.3%），
+  收益小因为attention/key-score仍主导；但消除了每token索引器投影调用开销，
+  有利于更长上下文。CPU indexer key打分仍O(N²)；128K仍不可行。
+- 证据：[dsa-indexer-batched-projections.txt](dsa-indexer-batched-projections.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
