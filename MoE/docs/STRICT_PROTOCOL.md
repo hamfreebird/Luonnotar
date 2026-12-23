@@ -59,3 +59,9 @@
   15 tok/s口径为 `(prefill tokens + 生成 tokens) / 总墙钟 ≥ 15`，并同时报告
   可见生成tok/s。Q2/Q3正常prompt caching，从各自请求到SSE结束，按相同口径
   报告总tokens/墙钟与可见tok/s。
+- 128K固定fixture已冻结：`MoE/bench/fixtures/fixture-128k.json`，构造脚本
+  `MoE/bench/build_fixture_128k.py`；总窗口131072，Q1 prompt=130048 tokens，
+  预留headroom1024（覆盖三题各256输出与Q2/Q3问题）；文档250215字符，
+  sha256 `a9ca5b6ff434a26b0e36483d25f7100c8309ea24c7441f52d6c4362c74b3db37`。
+  旧16K fixture的290条历史与三道问题原样保留；128K长文档以user消息前附，
+  不设warm轮；Q1为冷请求，Q2/Q3追加真实生成答案后正常缓存。

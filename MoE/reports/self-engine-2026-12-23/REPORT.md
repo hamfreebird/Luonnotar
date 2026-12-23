@@ -395,6 +395,25 @@ indexer top2048 等）一致。
 - 尚未验证整个旧fixture/128K长文档的tokenization，也未完成HTTP SSE；
   新128K目标下的fixture与批量prefill引擎尚未实现。
 
+### 21. 冻结128K固定fixture（第21轮）
+
+- 新增`MoE/bench/build_fixture_128k.py`并生成
+  `MoE/bench/fixtures/fixture-128k.json`（约445KB）：
+  - 总上下文窗口=131072 tokens；Q1完整prompt（长文档+旧290条真实历史+
+    三道旧题中的Q1）=**130048 tokens**；预留headroom=1024 tokens；
+    长文档250215字符，sha256
+    `a9ca5b6ff434a26b0e36483d25f7100c8309ea24c7441f52d6c4362c74b3db37`。
+  - 长文档按确定顺序汇编自仓库36个已存在md/txt文件（27个中文文档/报告
+    全部纳入，再补英文技术附录直到预算），无人工重复填充；记录每个来源
+    path/sha256/纳入字符数。
+  - 旧fixture的290条历史与三道问题原样保留；长文档作为user消息前附，
+    后接固定assistant确认；不设warm轮。Q1为冷请求，Q2/Q3追加真实生成
+    答案后正常prompt caching。headroom1024覆盖三题各256输出及两个后续
+    问题token，不使用context shift。
+- 这是新128K目标的固定负载；下一步需把旧严格harness泛化到无warm轮、
+  自适应Q1/Q2/Q3追加，并验证完整prompt/模板与参考tokenizer/模板一致。
+- 证据：[fixture-128k.txt](fixture-128k.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
