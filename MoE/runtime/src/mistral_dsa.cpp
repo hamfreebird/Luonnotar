@@ -123,8 +123,12 @@ bool dsa_forward(const Model& m, int il, const float* x, DsaState& state,
 
     const float scale = 1.0f / std::sqrt(static_cast<float>(dim));
     std::vector<float> attn(static_cast<size_t>(n_head * dim));
-    std::vector<float> probs(allowed.size());
+    std::vector<float> probs(static_cast<size_t>(n_head) * allowed.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(static_cast<int>(allowed.size()) >= 256)
+#endif
     for (int hd = 0; hd < n_head; ++hd) {
+        float* ph = probs.data() + static_cast<size_t>(hd) * allowed.size();
         const float* qh = q.data() + static_cast<size_t>(hd * dim);
         float maxs = -1e30f;
         for (size_t ai = 0; ai < allowed.size(); ++ai) {
@@ -133,15 +137,15 @@ bool dsa_forward(const Model& m, int il, const float* x, DsaState& state,
             double dot = 0.0;
             for (int d = 0; d < dim; ++d) dot += static_cast<double>(qh[d]) * kj[d];
             const float s = static_cast<float>(dot) * scale;
-            probs[ai] = s;
+            ph[ai] = s;
             if (s > maxs) maxs = s;
         }
         double sum = 0.0;
-        for (float& z : probs) { z = std::exp(z - maxs); sum += z; }
+        for (size_t ai = 0; ai < allowed.size(); ++ai) { ph[ai] = std::exp(ph[ai] - maxs); sum += ph[ai]; }
         float* ah = attn.data() + static_cast<size_t>(hd * dim);
         for (size_t ai = 0; ai < allowed.size(); ++ai) {
             const int j = allowed[ai];
-            const float w = static_cast<float>(probs[ai] / sum);
+            const float w = static_cast<float>(ph[ai] / sum);
             const float* vj = state.v_cache.data() + static_cast<size_t>(j) * kv_dim;
             for (int d = 0; d < dim; ++d) ah[d] += w * vj[d];
         }
@@ -227,8 +231,12 @@ bool dsa_forward_batch(const Model& m, int il, const float* x, int n_tokens,
             for (int j = 0; j < topk; ++j) allowed[static_cast<size_t>(j)] = scores[static_cast<size_t>(j)].second;
         }
         float* ahall = attn_all.data() + t * static_cast<size_t>(n_head * dim);
-        probs.resize(allowed.size());
+        probs.resize(static_cast<size_t>(n_head) * allowed.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(static_cast<int>(allowed.size()) >= 256)
+#endif
         for (int hd = 0; hd < n_head; ++hd) {
+            float* ph = probs.data() + static_cast<size_t>(hd) * allowed.size();
             const float* qh = q + static_cast<size_t>(hd * dim);
             float maxs = -1e30f;
             for (size_t ai = 0; ai < allowed.size(); ++ai) {
@@ -237,14 +245,14 @@ bool dsa_forward_batch(const Model& m, int il, const float* x, int n_tokens,
                 double dot = 0.0;
                 for (int d = 0; d < dim; ++d) dot += static_cast<double>(qh[d]) * kj[d];
                 const float s = static_cast<float>(dot) * scale;
-                probs[ai] = s; if (s > maxs) maxs = s;
+                ph[ai] = s; if (s > maxs) maxs = s;
             }
             double sum = 0.0;
-            for (float& z : probs) { z = std::exp(z - maxs); sum += z; }
+            for (size_t ai = 0; ai < allowed.size(); ++ai) { ph[ai] = std::exp(ph[ai] - maxs); sum += ph[ai]; }
             float* ah = ahall + static_cast<size_t>(hd * dim);
             for (size_t ai = 0; ai < allowed.size(); ++ai) {
                 const int j = allowed[ai];
-                const float w = static_cast<float>(probs[ai] / sum);
+                const float w = static_cast<float>(ph[ai] / sum);
                 const float* vj = state.v_cache.data() + static_cast<size_t>(j) * kv_dim;
                 for (int d = 0; d < dim; ++d) ah[d] += w * vj[d];
             }

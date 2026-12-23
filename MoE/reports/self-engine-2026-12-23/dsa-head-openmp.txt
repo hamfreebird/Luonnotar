@@ -1,0 +1,14 @@
+Round 49: OpenMP parallel over DSA attention heads at long allowed-key counts.
+ - probs is now n_head x allowed contiguous (each head writes its own slice);
+   #pragma omp parallel for schedule(static) if(allowed.size()>=256).
+   Applies to both single dsa_forward and batch dsa_forward_batch; small
+   contexts stay serial.
+ - Correctness: CPU dsa_batch_probe layer3 ntok6 topk4: out/k/v/indexer
+   maxdiff=0 vs sequential (bit exact). Head math is independent, no change.
+ - N2304 layer-major chunk256 with OMP_NUM_THREADS=6:
+   batch_forward 118065.68ms => 2304/118.07=19.51 tok/s prefill-only.
+   Previous N2304 (serial) 125639.95ms =>18.34; ~1.064x (6.4% faster).
+   (Relative to round48's 129.3s buffer-reuse run: ~8.7% faster.)
+ - Only helps when allowed>=256; at short contexts serial unchanged.
+   CPU indexer score computation is still serial and quadratic; GPU indexer/
+   attention still required for 128K.

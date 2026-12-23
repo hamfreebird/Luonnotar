@@ -806,6 +806,18 @@ indexer top2048 等）一致。
 - CPU attention/indexer仍是>2048主要瓶颈；128K未跑。
 - 证据：[dsa-indexer-buffer-reuse.txt](dsa-indexer-buffer-reuse.txt)。
 
+### 49. DSA attention按head OpenMP并行（第49轮）
+
+- probs改为n_head×allowed连续分片，各head写自己切片；增加
+  `#pragma omp parallel for schedule(static) if(allowed.size()>=256)`，
+  同时用于单token与批量DSA attention；小上下文仍串行。
+- CPU dsa_batch_probe layer3 ntok6 topk4：out/k/v/indexer maxdiff=0（位级一致）。
+- N2304层主序chunk256、OMP_NUM_THREADS=6：batch_forward118065.68ms→
+  prefill-only19.51tok/s；串行N2304 125639.95ms/18.34tok/s，约1.064×
+  （相对第48轮129.3s约8.7%）。仅在allowed>=256有效。
+- CPU indexer打分仍是串行O(N²)，128K仍需GPU indexer/attention。
+- 证据：[dsa-head-openmp.txt](dsa-head-openmp.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
