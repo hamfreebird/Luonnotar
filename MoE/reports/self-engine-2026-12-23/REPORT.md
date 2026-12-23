@@ -644,6 +644,20 @@ indexer top2048 等）一致。
 - 剩余主导为attn5.35s与MoE5.82s；128K仍不可运行。
 - 证据：[streamwrite-f16c.txt](streamwrite-f16c.txt)。
 
+### 37. GDP sigmoid的AVX2近似负实验；N256正确基线（第37轮）
+
+- 尝试用多项式exp2/位指数近似替换GDP卷积每token 16896个std::exp sigmoid。
+  速度变快（N128 total~11948→11067ms），但N8最终logits相对原基线
+  max_abs=13.04、corr=0.0056、top10不一致，质量灾难；已立即回退，不复用。
+  （问题在实验辅助函数；不能由此推断所有AVX2 sigmoid近似都不可用。）
+- 回退后正确基线（F16C stream_write已生效）N256重复token batch：
+  embed1.28/read129.53/attn9866.10/ffn10730.07(moe9793.01,dense937.05)/
+  write428.73/total**21163.25ms** → 256/21.16s=**12.10 tok/s** prefill-only；
+  per-token0.08267s vs N128 0.09335s（1.13×）。仍未达15，且未含Q1 decode。
+- 需要正确的快速sigmoid/GPU conv、GPU DSA attention/indexer、专家上传削减；
+  128K仍不可运行。
+- 证据：[sigmoid-exp-approx-negative.txt](sigmoid-exp-approx-negative.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
