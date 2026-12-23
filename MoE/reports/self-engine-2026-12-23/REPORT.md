@@ -686,6 +686,19 @@ indexer top2048 等）一致。
   expert优化；128K仍不可运行。
 - 证据：[sycl-tiled-gemm.txt](sycl-tiled-gemm.txt)。
 
+### 40. tiled GEMM精度恢复尝试：Kahan与fp64均失败（第40轮）
+
+- 在16×16 tiled GEMM内改用Kahan补偿float求和：N128 total8297.50ms，
+  但与普通tiled输出完全相同（max_abs=0.0），相对基线仍max_abs0.17294、
+  corr0.9997905、top1同/top10不同。Kahan没有改变结果/被折叠，未修复偏差。
+- 尝试double累加：SYCL运行时报
+  `Required aspect fp64 is not supported on the device`（Arc A750无fp64）；
+  不可用。
+- 结论：tiled GEMM保留实验状态，默认关闭（仅LUONNOTAR_TILED_GEMM=1）。
+  约1.37×速度提升真实，但GDP投影舍入改变导致偏差；需参考匹配的归约顺序
+  或其它保持精度的计算路径。128K仍不可运行。
+- 证据：[tiled-kahan-fp64-negative.txt](tiled-kahan-fp64-negative.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
