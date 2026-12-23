@@ -1,0 +1,19 @@
+Round 38: isolated why the AVX2 exp/sigmoid approximation broke logits.
+ - Re-tried the approximation ONLY in gdp_forward_batch, leaving gdp_forward
+   (single token) scalar.
+ - Instrumented all 16896 channels per token: vector sigmoid vs scalar
+   sigmoid max absolute difference was only ~8.94e-8 to 1.19e-7 for all
+   sampled layers (all values matched within 1 ulp).
+ - Despite that, the N=8 final logits changed massively:
+   max_abs=13.042, corr=0.0056, top10 not equal, mean logit ~0.003 vs -2.54
+   for the reference baseline.
+ - The GDP latent recurrence is extremely sensitive: 1e-7 per-element
+   perturbations in the conv sigmoid are amplified through 27 layers of
+   Householder delta-net state updates and subsequent routing into completely
+   different logits. Therefore approximate sigmoid is NOT acceptable; only
+   bit-exact IEEE exp rounding (or a correctness-preserving scheme) can be used.
+ - Reverted again; default scalar std::exp remains. This explains why previous
+   float AVX2 attention also failed quality while preserving top10 after 8
+   tokens was luck-dependent; any approximation must be tested with full
+   trajectory, not just single-call error.
+Default code remains at 8153ace implementation level (plus F16C rounding).

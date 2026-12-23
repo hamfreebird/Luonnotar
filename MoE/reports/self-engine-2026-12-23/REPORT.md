@@ -658,6 +658,19 @@ indexer top2048 等）一致。
   128K仍不可运行。
 - 证据：[sigmoid-exp-approx-negative.txt](sigmoid-exp-approx-negative.txt)。
 
+### 38. 快速sigmoid失败原因：GDP对1e-7扰动的放大（第38轮）
+
+- 仅把近似限制在`gdp_forward_batch`并加逐通道调试：全部16896通道的
+  AVX2 sigmoid与标量std::exp sigmoid最大绝对误差只有约8.94e-8~1.19e-7
+  （约1 ulp），逐值基本一致。
+- 即便如此，N8最终logits仍max_abs=13.042、corr0.0056、top10不一致，
+  平均logit0.003 vs基线-2.54。GDP Householder delta-net递推对扰动极端敏感：
+  conv sigmoid的1e-7误差经27层状态更新与后续路由放大为完全不同logits。
+- 结论：近似sigmoid不能用；需要bit-exact IEEE exp/正确性保持方案。此前
+  任何float近似即使短序列偶然top10一致也不可接受。已再次回退，默认保留
+  标量std::exp（F16C stream_write优化不变）。
+- 证据：[sigmoid-approx-sensitivity.txt](sigmoid-approx-sensitivity.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
