@@ -628,6 +628,22 @@ indexer top2048 等）一致。
   CPU DSA attention的O(N²)和indexer将成灾难。128K仍不可运行，15 tok/s未达。
 - 证据：[prefill-large-batch.txt](prefill-large-batch.txt)。
 
+### 36. F16C/AVX2向量化stream_write舍入（第36轮）
+
+- `mistral_frontend.cpp`的`f16_round`在`__F16C__`下改用
+  `_cvtss_sh/_cvtsh_ss`（与手写位算法同为IEEE RN-even）；新增
+  `f16_round_array`用`_mm256_cvtps_ph/cvtph_ps`一次转换8个float；stream_write
+  对stream/update/3流mix值做连续数组向量舍入，替代逐元素std::ldexp。
+- 数值：N8最终logits与旧版 max_abs=0.0（bit exact），top10一致。
+- 时间：
+  - N8 write127.57→14.72ms，total2795.36→2712.60ms；
+  - N128 write2017.21→**214.32ms**（9.4×），total13538.83→**11948.13ms**；
+    prefill吞吐128/11.948=**10.71 tok/s**（原9.45），总时间约1.133×改善。
+  - 优化后N128拆分：attn5346.65、ffn6323.85(moe5821.76,dense502.09)、
+    write214.32、read60.00、embed0.45ms。
+- 剩余主导为attn5.35s与MoE5.82s；128K仍不可运行。
+- 证据：[streamwrite-f16c.txt](streamwrite-f16c.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

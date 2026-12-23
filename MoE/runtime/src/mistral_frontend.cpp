@@ -7,6 +7,9 @@
 #include <cstring>
 #include <limits>
 #include <vector>
+#if defined(__F16C__)
+#include <immintrin.h>
+#endif
 
 namespace luonnotar::mistral {
 namespace {
@@ -45,6 +48,9 @@ uint16_t f32_to_f16_bits(float f) {
 }
 
 float f16_round(float f) {
+#if defined(__F16C__)
+    return _cvtsh_ss(_cvtss_sh(f, _MM_FROUND_TO_NEAREST_INT));
+#else
     const uint16_t h = f32_to_f16_bits(f);
     const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16;
     const uint32_t exp = (h >> 10) & 0x1fu;
@@ -62,6 +68,19 @@ float f16_round(float f) {
     bits |= sign;
     std::memcpy(&out, &bits, sizeof(out));
     return out;
+#endif
+}
+
+void f16_round_array(const float* in, float* out, size_t n) {
+    size_t i = 0;
+#if defined(__AVX2__) && defined(__F16C__)
+    for (; i + 8 <= n; i += 8) {
+        const __m256 v = _mm256_loadu_ps(in + i);
+        const __m128i h = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
+        _mm256_storeu_ps(out + i, _mm256_cvtph_ps(h));
+    }
+#endif
+    for (; i < n; ++i) out[i] = f16_round(in[i]);
 }
 
 } // namespace
@@ -139,21 +158,23 @@ bool stream_write(const Model& m, const gguf::TensorInfo& mix_w, const gguf::Ten
     // it for every output stream (9x less bit-fiddling per element).
     std::vector<float> stream_r(static_cast<size_t>(n) * ns);
     std::vector<float> update_r(static_cast<size_t>(n));
-    for (int i = 0; i < n; ++i) {
-        for (int in = 0; in < ns; ++in) {
-            stream_r[static_cast<size_t>(i * ns + in)] = f16_round(streams[static_cast<size_t>(i * ns + in)]);
-        }
-        update_r[static_cast<size_t>(i)] = f16_round(update[i]);
-    }
+    f16_round_array(streams, stream_r.data(), static_cast<size_t>(n) * ns);
+    f16_round_array(update, update_r.data(), static_cast<size_t>(n));
+    std::vector<float> mix_v(static_cast<size_t>(n) * ns);
     for (int o = 0; o < ns; ++o) {
         for (int i = 0; i < n; ++i) {
             float v = 0.0f;
             for (int in = 0; in < ns; ++in) {
                 v += mix[static_cast<size_t>(o * ns + in)] * stream_r[static_cast<size_t>(i * ns + in)];
             }
-            const float mixv = f16_round(v);
+            mix_v[static_cast<size_t>(i * ns + o)] = v;
+        }
+    }
+    f16_round_array(mix_v.data(), mix_v.data(), static_cast<size_t>(n) * ns);
+    for (int o = 0; o < ns; ++o) {
+        for (int i = 0; i < n; ++i) {
             const float wt = write[static_cast<size_t>(o)] * update_r[static_cast<size_t>(i)];
-            out[static_cast<size_t>(i * ns + o)] = mixv + wt;
+            out[static_cast<size_t>(i * ns + o)] = mix_v[static_cast<size_t>(i * ns + o)] + wt;
         }
     }
     return true;
