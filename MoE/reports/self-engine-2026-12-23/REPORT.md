@@ -818,6 +818,17 @@ indexer top2048 等）一致。
 - CPU indexer打分仍是串行O(N²)，128K仍需GPU indexer/attention。
 - 证据：[dsa-head-openmp.txt](dsa-head-openmp.txt)。
 
+### 50. DSA indexer打分OpenMP并行及阈值调整（第50轮）
+
+- indexer scores改为按j独立填充并加OpenMP并行。
+- 先试阈值n_kv>=512：CPU dsa_batch_probe N6 topk4对拍仍位级一致；
+  N2304层主序chunk256 OMP6耗时122150.40ms，比上轮串行indexer的
+  118065.68ms慢约3.5%——~2K keys时每token并行区域开销大于收益。
+- 将阈值提高到**4096**，N2304保持串行较快路径；128K级keys时应为更合适，
+  但本轮未做N>4096实测，不声称已验证提速。CPU indexer仍为O(N²)，不能单独
+  解决128K。
+- 证据：[dsa-indexer-openmp.txt](dsa-indexer-openmp.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

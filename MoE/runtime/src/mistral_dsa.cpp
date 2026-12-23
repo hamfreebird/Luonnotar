@@ -213,8 +213,10 @@ bool dsa_forward_batch(const Model& m, int il, const float* x, int n_tokens,
             if (!linear_mapped(m, *l.indexer_proj, xt, iw.data(), 1, err)) return false;
             const float wscale = 1.0f / std::sqrt(static_cast<float>(idx_dim * idx_heads));
             for (float& z : iw) z *= wscale;
-            scores.clear();
-            if (scores.capacity() < static_cast<size_t>(state.n_kv)) scores.reserve(static_cast<size_t>(state.n_kv) * 2);
+            scores.resize(static_cast<size_t>(state.n_kv));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(state.n_kv >= 4096)
+#endif
             for (int j = 0; j < state.n_kv; ++j) {
                 const float* kj = state.indexer_keys.data() + static_cast<size_t>(j) * idx_dim;
                 double s = 0.0;
@@ -223,7 +225,7 @@ bool dsa_forward_batch(const Model& m, int il, const float* x, int n_tokens,
                     for (int d = 0; d < idx_dim; ++d) dot += static_cast<double>(iq[static_cast<size_t>(hd * idx_dim + d)]) * kj[d];
                     s += static_cast<double>(std::max(0.0f, static_cast<float>(dot))) * iw[static_cast<size_t>(hd)];
                 }
-                scores.emplace_back(static_cast<float>(s), j);
+                scores[static_cast<size_t>(j)] = {static_cast<float>(s), j};
             }
             std::partial_sort(scores.begin(), scores.begin() + topk, scores.end(),
                               [](const auto& a, const auto& b) { return a.first > b.first; });
