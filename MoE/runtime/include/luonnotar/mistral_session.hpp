@@ -30,6 +30,11 @@ public:
     // internally for now.
     bool forward_tokens(const std::vector<int>& tokens, std::string& err);
 
+    // Layer-major prefill over the whole token list: all chunks of a layer are
+    // processed before moving to the next layer, so each layer's weights stay
+    // hot in the VRAM cache across chunks (essential for long prompts).
+    bool forward_tokens_layer_major(const std::vector<int>& tokens, int chunk, std::string& err);
+
     // hc_head_read(streams) -> output_norm RMSNorm -> output.weight linear.
     bool compute_logits(std::vector<float>& logits, std::string& err);
 

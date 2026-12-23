@@ -767,6 +767,21 @@ indexer top2048 等）一致。
   exp近似/替代都不可用；保留标量std::exp。已回退，默认不变。
 - 证据：[sigmoid-double-exp-negative.txt](sigmoid-double-exp-negative.txt)。
 
+### 46. 层主序长上下文prefill与自动选择（第46轮）
+
+- 新增`Session::forward_tokens_layer_major(tokens, chunk, err)`：保存整段
+  token的残差流（128K约4.8GB主机内存）；外层layer、内层token chunks；同一层
+  全部chunk处理完才进入下一层，使该层活跃专家权重跨chunk保持VRAM缓存，
+  避免长prompt每chunk重传整层专家。各chunk仍按token顺序推进GDP/DSA状态。
+  复用批量linear/GDP/DSA/dense/MoE与逐token stream读写。
+- `http_server.cpp`：新prompt后缀长度>chunk时自动走layer-major；短后缀仍
+  普通chunked路径。默认chunk256。
+- N512 chunk256对拍：layer-major26918.18ms→19.02tok/s；普通N512 tiled
+  单chunk26076.14ms→19.63tok/s；最终logits layer-major vs普通 max_abs=0.0
+  （bit exact）、top10一致。仅2个chunk时layer-major约慢3%（小桶开销），
+  但128K多chunk场景是避免逐chunk重传专家所必需。尚未运行128K。
+- 证据：[layer-major-prefill.txt](layer-major-prefill.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

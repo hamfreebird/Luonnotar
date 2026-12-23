@@ -1,0 +1,19 @@
+Round 46: added Session::forward_tokens_layer_major(tokens, chunk, err).
+ - Stores residual streams for the whole token list (host memory; e.g. ~4.8GB
+   for 131K tokens x 3 streams x 3072 floats).
+ - Layer loop outside, token-chunk loop inside: for each layer, all chunks are
+   processed before advancing. This keeps that layer's weights hot in VRAM
+   across all chunks (needed for long prompts where a single chunk cannot hold
+   all tokens / MoE activations).
+ - Reuses gdp_forward_batch/dsa_forward_batch state in token order, batched
+   dense/MoE per chunk; per-token stream_read/write.
+ - HTTP run_completion now uses layer-major automatically whenever the new
+   prompt suffix is longer than chunk (default chunk256); short suffix keeps
+   ordinary chunked path.
+Validation (N=512 repeated tokens, chunk256, auto-tiled on):
+  layer-major batch_forward = 26918.18ms =>19.02 tok/s prefill-only.
+  normal N512 (single tiled chunk) =26076.14ms =>19.63 tok/s.
+  final logits layer-major vs normal: max_abs=0.0 (bit exact), top10 equal.
+For 2 chunks layer-major is ~3% slower (small-bucket overhead), but for 128K
+chunks it prevents re-uploading each layer's active experts per chunk; this is
+the architecture needed for long-context prefill. Not yet run at 128K.

@@ -31,7 +31,14 @@ int main(int argc, char** argv) {
             q = c + 1;
         }
         auto b0 = std::chrono::steady_clock::now();
-        if (!s.forward_tokens(batch_tokens, err)) { std::fprintf(stderr, "batch forward failed: %s\n", err.c_str()); return 1; }
+        const char* lmc = std::getenv("LUONNOTAR_LAYER_MAJOR");
+        if (lmc) {
+            if (!s.forward_tokens_layer_major(batch_tokens, std::atoi(lmc), err)) {
+                std::fprintf(stderr, "layer-major forward failed: %s\n", err.c_str()); return 1;
+            }
+        } else if (!s.forward_tokens(batch_tokens, err)) {
+            std::fprintf(stderr, "batch forward failed: %s\n", err.c_str()); return 1;
+        }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b0).count();
         std::fprintf(stderr, "batch_forward tokens=%zu step=%d ms=%.2f\n", batch_tokens.size(), s.position(), ms);
         if (argc == 5) {

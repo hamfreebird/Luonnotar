@@ -229,6 +229,81 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
 }
 
 
+bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chunk, std::string& err) {
+    if (!m_) { err = "Session: not initialized"; return false; }
+    if (tokens.empty()) return true;
+    if (chunk <= 0) chunk = 256;
+    const int total = static_cast<int>(tokens.size());
+    const int n = m_->hp.n_embd, ns = m_->hp.n_stream;
+    const size_t sstride = static_cast<size_t>(ns) * static_cast<size_t>(n);
+    std::vector<float> streams_all(static_cast<size_t>(total) * sstride);
+    std::vector<float> emb(static_cast<size_t>(n));
+    for (int t = 0; t < total; ++t) {
+        if (!embedding_row(*m_, tokens[static_cast<size_t>(t)], emb.data(), err)) return false;
+        float* dst = streams_all.data() + static_cast<size_t>(t) * sstride;
+        for (int s = 0; s < ns; ++s)
+            for (int i = 0; i < n; ++i)
+                dst[static_cast<size_t>(i * ns + s)] = emb[static_cast<size_t>(i)];
+    }
+    const size_t cn = static_cast<size_t>(chunk) * n;
+    const size_t cs = static_cast<size_t>(chunk) * sstride;
+    std::vector<float> attn_in(cn), shortcut(cn), attn_out(cn), ffn_in(cn), ffn_out(cn), next_streams(cs);
+    for (int il = 0; il < m_->hp.n_layer_trunk; ++il) {
+        const auto& l = m_->layers[static_cast<size_t>(il)];
+        const bool has_shortcut = l.hc_moe_read != nullptr;
+        for (int start = 0; start < total; start += chunk) {
+            const int N = std::min(chunk, total - start);
+            float* chunk_streams = streams_all.data() + static_cast<size_t>(start) * sstride;
+            for (int t = 0; t < N; ++t) {
+                if (!stream_read(*m_, *l.hc_attn_read, *l.attn_norm,
+                                 chunk_streams + static_cast<size_t>(t) * sstride,
+                                 attn_in.data() + static_cast<size_t>(t) * n, err)) return false;
+            }
+            if (has_shortcut) {
+                for (int t = 0; t < N; ++t) {
+                    if (!stream_read(*m_, *l.hc_moe_read, *l.ffn_pre_exp_norm,
+                                     chunk_streams + static_cast<size_t>(t) * sstride,
+                                     shortcut.data() + static_cast<size_t>(t) * n, err)) return false;
+                }
+            }
+            if (m_->hp.is_recurrent[il]) {
+                if (!gdp_forward_batch(*m_, il, attn_in.data(), N, gdp_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
+            } else {
+                if (!dsa_forward_batch(*m_, il, attn_in.data(), N, dsa_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
+            }
+            for (int t = 0; t < N; ++t) {
+                if (!stream_write(*m_, *l.hc_attn_mix, *l.hc_attn_write,
+                                  chunk_streams + static_cast<size_t>(t) * sstride,
+                                  attn_out.data() + static_cast<size_t>(t) * n,
+                                  next_streams.data() + static_cast<size_t>(t) * sstride, err)) return false;
+            }
+            std::copy(next_streams.begin(), next_streams.begin() + static_cast<size_t>(N) * sstride, chunk_streams);
+            if (!l.has_ffn) continue;
+            for (int t = 0; t < N; ++t) {
+                if (!stream_read(*m_, *l.hc_ffn_read, *l.ffn_norm,
+                                 chunk_streams + static_cast<size_t>(t) * sstride,
+                                 ffn_in.data() + static_cast<size_t>(t) * n, err)) return false;
+            }
+            if (has_shortcut) {
+                if (!moe_forward_batch(*m_, il, ffn_in.data(), shortcut.data(), N, ffn_out.data(), err)) return false;
+            } else {
+                if (!dense_ffn_forward_batch(*m_, il, ffn_in.data(), N, ffn_out.data(), err)) return false;
+            }
+            for (int t = 0; t < N; ++t) {
+                if (!stream_write(*m_, *l.hc_ffn_mix, *l.hc_ffn_write,
+                                  chunk_streams + static_cast<size_t>(t) * sstride,
+                                  ffn_out.data() + static_cast<size_t>(t) * n,
+                                  next_streams.data() + static_cast<size_t>(t) * sstride, err)) return false;
+            }
+            std::copy(next_streams.begin(), next_streams.begin() + static_cast<size_t>(N) * sstride, chunk_streams);
+        }
+    }
+    std::copy(streams_all.begin() + static_cast<size_t>(total - 1) * sstride,
+              streams_all.begin() + static_cast<size_t>(total) * sstride, streams_.begin());
+    steps_ += total;
+    return true;
+}
+
 bool Session::compute_logits(std::vector<float>& logits, std::string& err) {
     if (!m_) { err = "Session: not initialized"; return false; }
     std::vector<float> hidden(static_cast<size_t>(m_->hp.n_embd));

@@ -310,13 +310,20 @@ bool run_completion(Engine& e, const std::vector<ChatMessage>& msgs, const std::
         const int v = std::atoi(env);
         if (v > 0) chunk = v;
     }
-    for (size_t i = common; i < ids.size();) {
-        const size_t end = std::min<size_t>(ids.size(), i + static_cast<size_t>(chunk));
-        std::vector<int> part(ids.begin() + static_cast<std::ptrdiff_t>(i),
-                              ids.begin() + static_cast<std::ptrdiff_t>(end));
-        if (!e.session.forward_tokens(part, err)) return false;
+    const size_t remaining = ids.size() - common;
+    if (remaining > static_cast<size_t>(chunk)) {
+        std::vector<int> part(ids.begin() + static_cast<std::ptrdiff_t>(common), ids.end());
+        if (!e.session.forward_tokens_layer_major(part, chunk, err)) return false;
         e.cache_ids.insert(e.cache_ids.end(), part.begin(), part.end());
-        i = end;
+    } else {
+        for (size_t i = common; i < ids.size();) {
+            const size_t end = std::min<size_t>(ids.size(), i + static_cast<size_t>(chunk));
+            std::vector<int> part(ids.begin() + static_cast<std::ptrdiff_t>(i),
+                                  ids.begin() + static_cast<std::ptrdiff_t>(end));
+            if (!e.session.forward_tokens(part, err)) return false;
+            e.cache_ids.insert(e.cache_ids.end(), part.begin(), part.end());
+            i = end;
+        }
     }
     auto t1 = std::chrono::steady_clock::now();
     result.prefill_s = std::chrono::duration<double>(t1 - t0).count();
