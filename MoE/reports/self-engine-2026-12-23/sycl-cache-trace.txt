@@ -1,0 +1,27 @@
+SYCL steady-state diagnosis (round 15) on the self-written full Mistral session.
+No ggml/oneMKL/oneDNN in the target.
+
+LUONNOTAR_SYCL_TRACE=all per-token call analysis (2 token, 5000MB cache):
+  token1 gemv sum=1454.7ms (first uploads/JIT)
+  token2 gemv sum=576.3ms
+  token2 hottest groups (28 calls each = one per MoE layer):
+    batched 10-expert up   (40960x768)  sum=202.6ms avg=7.24ms  -> upload-dominated
+    batched 10-expert down (7680x4096)  sum=197.8ms avg=7.06ms  -> upload-dominated
+    all GDP 6-projection batches (32 calls) sum=64.3ms avg=2.01ms
+  standalone VRAM-resident expert kernels were only 0.33/0.32ms, so the
+  session expert kernel time is dominated by cache misses + H2D copy.
+
+Cache size test on 8 repeated tokens [1,1035,1032,1035,1032,1035,1032,1035]:
+  5000MB cache: total 6.66s, gemv_ms=4094.4, hits=5093 misses=2467 upload=5864.3MB
+  6500MB cache: total 6.30s, gemv_ms=3610.5, hits=5113 misses=2447 upload=5832.4MB
+  -> larger cache gives only a small improvement; remaining warm misses dominate.
+
+Tried and reverted:
+  - sycl::malloc_host per-slice staging: 3-token gemv_ms 3751.1 (worse than 2195.1).
+  - one malloc_host staging batch: 3-token gemv_ms 3270.9 (worse than 2195.1).
+  These copies are slower than direct q.memcpy from the mapped file on this system.
+
+Conclusion: next level requires either a CPU AVX-VNNI expert fallback for cold
+experts (avoiding PCIe uploads), or a real GPU/RAM/SSD hierarchical cache and
+prefetch scheduler, plus faster static-projection kernels. Current default cache
+raised to 6500MB (still far from 15 tok/s; measured steady ~0.44-0.49 s/token).

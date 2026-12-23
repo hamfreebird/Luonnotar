@@ -98,7 +98,7 @@ Runtime& runtime(std::string& err) {
 struct WeightCache {
     std::unordered_map<uint64_t, CacheEntry> entries;
     size_t used_bytes = 0;
-    size_t capacity_bytes = 5000ull * 1024ull * 1024ull;
+    size_t capacity_bytes = 6500ull * 1024ull * 1024ull;
     uint64_t clock = 0;
     bool initialized = false;
 };

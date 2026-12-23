@@ -294,6 +294,25 @@ indexer top2048 等）一致。
   kernel计算。5GB LRU缓存/VRAAM与RAM/SSD分层调度仍是下一关键。
 - 证据：[sycl-fusion-async.txt](sycl-fusion-async.txt)。
 
+### 15. 稳态热点定位与缓存容量测试（第15轮）
+
+- 增加`LUONNOTAR_SYCL_TRACE=all`逐调用计时（seq/kind/rows/cols/ms）和统计；
+  两token trace显示稳态最大耗时是每层MoE的两次10专家批量投影：
+  up合计202.6ms/28层（avg7.24ms），down合计197.8ms/28层（avg7.06ms）。
+  同一个专家批量kernel在VRAM常驻时单独只有0.33/0.32ms；会话内慢20多倍，
+  根因是大量专家切片缓存未命中，上传(H2D)主导，而不是kernel计算。
+  GDP的6投影融合batch在稳态平均约2.01ms/层（32次合计64.3ms）。
+- 8个重复token测试缓存5000→6500MB：
+  - 5000MB：6.66s，gemv4094.4ms，hits5093，misses2467，upload5864.3MB；
+  - 6500MB：6.30s，gemv3610.5ms，hits5113，misses2447，upload5832.4MB。
+  只有小幅改善；默认缓存已调整为6500MB。
+- 尝试并回退两种`sycl::malloc_host` staging拷贝：单切片和每批打包均比直接
+  `q.memcpy(mmap)`慢（3token gemv 3751/3271ms vs 2195ms）。在当前系统上
+  该pinned staging路径不可用。
+- 结论：下一级优化必须做 **CPU AVX-VNNI冷专家计算回退**（避免PCIe上传），
+  或真正的GPU/RAM/SSD专家缓存/预取；同时需优化静态投影内核。
+- 证据：[sycl-cache-trace.txt](sycl-cache-trace.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
