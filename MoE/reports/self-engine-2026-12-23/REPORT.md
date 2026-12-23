@@ -333,6 +333,24 @@ indexer top2048 等）一致。
   3.9–4.13s。故CPU AVX2目前是可选数值/混合路径，尚未带来端到端加速。
 - 证据：[cpu-avx2-mxfp4.txt](cpu-avx2-mxfp4.txt)。
 
+### 17. SYCL RAM缓存/H2D/micro-fusion负实验（第17轮）
+
+- 尝试8GB显式主机RAM专家缓存（GPU miss时先memcpy到malloc缓存再H2D）：
+  8token总耗时8.70s、gemv5910.4ms，明显慢于无额外host cache的6.30s/3610.5ms。
+  多余的memcpy成本高于收益；已回退。
+- 微基准`sycl_h2d_probe`（常驻源20次）：
+  - 16MB正常malloc→GPU：1.9808ms /8.47GB/s；host USM pinned：0.8082ms/20.76GB/s；
+  - 64MB：8.3533ms/8.03GB/s vs 3.3637ms/19.95GB/s。
+  Pinned源带宽约2.5×，但需源本身已pin住；此前每调用malloc_host staging太慢。
+- 尝试MoE pre/post投影micro-fusion（gate+latent+shared_up、latent_up+shared_down）：
+  每token calls从257降到201，但3token总耗时4.25s vs 默认3.89–4.13s，
+  gemv2478.4ms vs 2191.3ms；通用gemv_slices的per-thread描述符开销更大，
+  已回退到较快的默认路径。
+- 结论：默认仍为ff0497f；当前不是简单调用次数或RAM拷贝问题，下一步需更快
+  的通用SYCL kernel（减少per-thread描述符间接访问）、非对称专家缓存准入/
+  预取及设备端融合以消除host同步点。距目标仍约6倍。
+- 证据：[sycl-ram-staging-negative.txt](sycl-ram-staging-negative.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
