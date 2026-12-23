@@ -953,6 +953,14 @@ indexer top2048 等）一致。
   尚无完整128K结果。基线先记录，之后再做优化。
 - 证据：[fixture-128k-prefix-baseline.txt](fixture-128k-prefix-baseline.txt)。
 
+### 69. N16384真实fixture分段完成（第69轮）
+
+- N16384后台运行约22.79min后正常完成：
+  batch_forward**1367535.38ms**→prefill-only16384/1367.53538=**11.98tok/s**，
+  约83.5ms/token。运行期间内存低水位但未OOM，结束后free约24.7GiB。
+- 已启动N32768段。仍远低Prefill>=221.1；完整128K Q1/Decode未跑。
+- 证据：[fixture-128k-prefix-baseline.txt](fixture-128k-prefix-baseline.txt)。
+
 ### 67-68. N8192真实fixture分段完成（第67-68轮）
 
 - N8192后台运行约11.76min后正常完成：

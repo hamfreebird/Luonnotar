@@ -29,7 +29,11 @@ Fourth segment N=8192 (cold, round68):
   batch_forward = 705514.75ms => 8192/705.51475 = 11.61 tok/s prefill-only.
   ~86.1ms/token, better than N4096's95.5ms; more model pages are warm and
   larger chunk workload amortizes fixed per-layer costs. Took ~11.76min.
-Next: N=16384 segment started in background (job pwsh-0c5b9e702f7240fa).
+Fifth segment N=16384 (cold, round69):
+  batch_forward = 1367535.38ms => 16384/1367.53538 = 11.98 tok/s prefill-only.
+  ~83.5ms/token; completed in ~22.79min with a low free-memory period but no
+  OOM; after exit free~24.7GiB.
+Next: N=32768 segment started in background (job pwsh-52402ecc29344ea7).
 No full 128K result yet. Baseline must be recorded before further optimization.
 
 2026-12-24 target update (confirmed by user):
