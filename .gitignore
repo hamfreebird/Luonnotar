@@ -27,6 +27,7 @@ obj/
 *.exp
 *.log
 !MoE/reports/baseline-smoke-2026-12-23/raw/*.log
+!MoE/reports/strict-baseline-2026-12-23/raw/*.log
 
 # Python
 __pycache__/

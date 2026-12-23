@@ -1,0 +1,33 @@
+# MoE 严格端到端验收协议
+
+本文件固定 2026-12-23 用户确认的目标和口径，后续不得用更容易的指标替代。
+
+- 两模型：Mistral 5 Nano 95B-A7B Q4_K_M、Qwen4 35B-A3B Q4_K_M。
+- 目标：Mistral **15 tok/s**，Qwen4 **18 tok/s**，在 **4096 与 16384**
+  两种上下文下都必须达到。
+- 指标：可见正文 token / 墙钟。墙钟从发出流式 HTTP SSE 请求开始到收到完整
+  assistant content 与 finish 结束；包含 prefill、排队、chat template、传输；
+  不含模型加载。非流式只报告，不作硬门槛。
+- 不能使用 WARM_STATE、预埋答案、压缩提示或基准专用捷径。允许正常服务端
+  prompt 缓存，但必须先由一个**真实生成的 prior assistant turn**建立；不使用
+  `max_tokens=0` 伪造预热。
+- fixture：旧研究固定三题中文真实多轮历史和问题。16K 文件与旧研究一致
+  （`MoE/bench/fixtures/fixture-16k.json` 是
+  `benchmarks/real_chat/fixture-16k.json` 的逐字节副本）。4K 用旧生成器
+  （`scripts/bench_real_chat.py build`）与同一固定历史库/种子生成；不手写针对
+  答案的内容。初始历史必须真实进入模型上下文，不跳过，不完全丢弃历史而不报告。
+- 质量：不剪枝、不降权重位宽、不丢专家。允许 W4A8/INT8 激活与 FP16/BF16
+  累加等数值优化；固定测试集需人工 rubric 通过，且贪心相对同模型 Q4_K_M
+  参考的 top-1 一致率 ≥99%。任何会改变 greedy 输出的 CPU/GPU 路径都必须
+  记录并重新做对拍。
+- 硬件固定：Arc A750 8GB、i5-12490F、31.82GiB RAM、SSD/pagefile；
+  不换硬件、不超频、不用云。
+- 最终验收脚本/入口：`MoE/bench/strict_real_chat.py`（持续扩展）；
+  输出必须保留原始逐题 JSON、SSE/服务 stderr、命令与模型哈希。
+
+## 当前未决的实现问题
+
+4K fixture 初始 prompt 约 2990 旧 tokenizer tokens；真实回答会把后续历史推到
+4096 边界之外。必须在**不更换固定三题**的前提下，选定一个真实服务策略：
+固定每题输出预算，或启用正常上下文滑动窗口；并显式记录哪种策略用于严格验收。
+不能用更短/更容易的问题替代。
