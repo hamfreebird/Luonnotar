@@ -1,0 +1,17 @@
+Round 55: critical benchmark validity check with a pseudo-random 256-token
+sequence (seed20261224, tokens [1]+random id1000..99999), instead of repeated
+[1,1035,1032,...]. Repeated tokens select only a small expert subset and hide
+most expert H2D.
+ N256, default auto-tiled (before this round's revert):
+   batch_forward34767.68ms =>7.36 tok/s prefill-only;
+   logits vs non-tiled: top1 equal, top10 NOT equal, max_abs0.29516,
+   corr0.999834.
+ N256 with LUONNOTAR_NO_TILED_GEMM=1 (original GEMM):
+   batch_forward29367.58ms =>8.72 tok/s prefill-only.
+ => Random tokens are much slower than the prior repeated-pattern N256
+ baseline (21.16s/12.10tok/s), because experts spread over ~all512 and each
+ layer uploads most/all experts. Tiled auto mode was also slower here and
+ failed top10. Therefore auto tiled at N>=256 is REVERTED; tiled is again
+ strictly opt-in via LUONNOTAR_TILED_GEMM=1 (LUONNOTAR_NO_TILED_GEMM can force
+ off). Prior repeated-token speeds must be labeled synthetic; realistic random
+ prefill baseline is ~8.7tok/s and far from15.

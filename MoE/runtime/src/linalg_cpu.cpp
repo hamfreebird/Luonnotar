@@ -141,9 +141,10 @@ bool linear_raw_f32(quant::Type type, const uint8_t* src, int64_t rows, int64_t 
         }
         if (ggml_type != 0xffffffffu) {
             std::string sycl_err;
-            // N>=256: tiled path preserved final top1/top10 vs baseline on the
-            // measured trajectory; smaller batches require explicit opt-in.
-            if (n_tokens >= 32 && (std::getenv("LUONNOTAR_TILED_GEMM") || n_tokens >= 256)) {
+            // Tiled GEMM remains experimental/opt-in: random-token N256 showed
+            // worse speed and top10 divergence vs the original GEMM.
+            if (n_tokens >= 32 && std::getenv("LUONNOTAR_NO_TILED_GEMM") == nullptr &&
+                std::getenv("LUONNOTAR_TILED_GEMM")) {
                 if (sycl_backend::gemm_tiled(ggml_type, src, rows, cols, x, y, n_tokens, sycl_err)) return true;
                 if (!sycl_err.empty()) { err = sycl_err; return false; }
                 sycl_err.clear();

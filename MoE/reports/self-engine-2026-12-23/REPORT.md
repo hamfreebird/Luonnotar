@@ -864,6 +864,21 @@ indexer top2048 等）一致。
   已测提速。128K下可显著减少选择比较量，但key score仍O(N²) CPU主导。
 - 证据：[dsa-topk-nth-element.txt](dsa-topk-nth-element.txt)。
 
+### 55. 随机token基准真实性检查：撤销N>=256自动tiled（第55轮）
+
+- 用seed20261224的伪随机256-token序列（非重复pattern）测试：
+  - N256自动tiled：batch34767.68ms→7.36tok/s prefill-only；
+    最终logits相对非tiled max_abs0.29516、corr0.999834、top1同/top10不同；
+  - N256强制非tiled（原GEMM）：batch29367.58ms→8.72tok/s prefill-only。
+- 重复token只选择少量专家，掩盖了大量expert H2D；随机token分散到约全部
+  512专家，每层几乎全部专家都要上传，因此此前21.16s/12.10tok/s的N256结果
+  严重偏乐观，真实随机输入基线约8.7tok/s。
+- 因随机输入下tiled既更慢又top10失配，撤销N>=256自动tiled；tiled重新
+  严格opt-in（LUONNOTAR_TILED_GEMM=1；LUONNOTAR_NO_TILED_GEMM可强制关闭）。
+- 结论：此前所有重复pattern速度必须标为合成；当前真实随机prefill基线约
+  8.7tok/s，离15tok/s总口径更远。128K未跑。
+- 证据：[random-token-n256-reality-check.txt](random-token-n256-reality-check.txt)。
+
 ### 54. nth_element top-K分支强制对拍（第54轮）
 
 - 增加`LUONNOTAR_DSA_NTH`阈值覆盖（默认4096）；将阈值强制设为1，使
