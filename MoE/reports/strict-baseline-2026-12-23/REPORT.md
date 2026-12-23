@@ -154,3 +154,32 @@ prompt tokens 的首轮 prefill；不属于最终三题统计）。与 18 tok/s 
    以及4K三题在 context 满后的正常服务端行为。
 3. 用 CPU/SYCL W4A8、专家缓存/直读调度、MTP精确验证来缩小 Qwen4 3.5x、
    Mistral 1.6x+ 的差距；先复用 ggml 通过性能验证，再逐模块替换。
+
+## 更新：PR #33890 修复后 Qwen4 4K 达到 18 tok/s（2026-12-23 22:17）
+
+补丁 `upstream-33890-strided-expert-ids.patch` 编译进 `llama-server` 后，
+Qwen4 4K 的专家缓存路径性能出现质变（之前缓存并未真正高效工作）。固定 4K
+fixture、warm 真实 prior turn、三题、`max_tokens=256`、`temperature=0`、
+`reasoning_effort=off`，服务：
+
+```
+llama-server -m Qwen4 -c 4096 -t 8 --parallel 1 --no-webui \
+  -cmoe --moe-cache-mib 4096 --moe-cache-cpu-share 0.95
+```
+
+| 题目 | 可见 token | 墙钟 s | 可见 tok/s | prompt_n / cache_n | decode tok/s | finish |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Q1 | 234 | 12.708 | 18.414 | 43 / 2753 | 19.95 | stop |
+| Q2 | 241 | 12.419 | 19.406 | 35 / 3030 | 20.58 | stop |
+| Q3 | 256 | 13.126 | 19.503 | 35 / 3306 | 20.60 | length (max256) |
+| **均值** | | | **19.107** | | | |
+
+warm wall 20.514 s，warm 输出4 tokens，三题均无 reasoning 内容泄漏。原始逐题/
+SSE 结果：`raw/qwen4-4k-prfix-share95-max256.json`；同配置无 `cpu-share` 的
+对照（平均13.87 tok/s）在 `raw/qwen4-4k-prfix-cache4096-max256.json`。
+
+**这是4K单项达标证据，不是全目标完成**：仍需验证16K同配置；质量 rubric 与
+top-1≥99%对拍尚待补做；自研内核替换也尚未完成。并且该次结果之后启动16K实验
+时系统发生一次内核崩溃/重启，详见
+[incident-2026-12-23-2221.md](incident-2026-12-23-2221.md)。之后已加内存安全门
+并暂停盲目重启同配置，优先查清稳定性。
