@@ -1,0 +1,15 @@
+Round 47: first layer-major long-context runs across the DSA top-2048 boundary.
+All runs use repeated-token pattern [1,1035,1032,1035,...], default auto-tiled
+GEMM for N=256 chunks, LUONNOTAR_LAYER_MAJOR=256, no env TILED override.
+  N=2048: batch_forward 109358.43ms => 2048/109.36=18.73 tok/s prefill-only.
+          n_kv reaches exactly 2048 (no indexer top-k path yet; all-key attention
+          from 1..2048).
+  N=2304: batch_forward 125639.95ms => 18.34 tok/s prefill-only.
+          Last chunk crosses n_kv>2048 and executes the DSA indexer/top-2048
+          selection path for tokens >2048; no crash, state/indexer caches
+          consistent. Extra ~16.3s for the 256-token last chunk vs linear scale
+          => CPU indexer/top-k already visible at only 2304 context.
+State memories grew to N*chunk buffers as expected; layer-major host residual
+streams for N=2304 is ~86MB. Not tested at 128K; if +16s per 256-token chunk
+after 2048, 128K CPU indexer would be utterly infeasible. Need GPU indexer /
+top-k and attention; 15 tok/s total still not achieved.

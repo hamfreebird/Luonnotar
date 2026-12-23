@@ -782,6 +782,19 @@ indexer top2048 等）一致。
   但128K多chunk场景是避免逐chunk重传专家所必需。尚未运行128K。
 - 证据：[layer-major-prefill.txt](layer-major-prefill.txt)。
 
+### 47. 首次越过DSA top-2048边界的长上下文测试（第47轮）
+
+- 层主序chunk256自动tiled，重复token模式：
+  - N2048：batch_forward109358.43ms→prefill-only18.73 tok/s；n_kv正好2048，
+    尚未进indexer，全key attention；
+  - N2304：batch_forward125639.95ms→18.34 tok/s；最后chunk越过n_kv>2048，
+    实际执行DSA indexer/top-2048选择路径，无崩溃、缓存一致。
+  - 2048→2304仅多256token却增加约16.3s（远非线性），CPU indexer/top-k在
+    2304上下文已明显成为瓶颈；128K下将完全不可行，必须GPU化indexer/top-k
+    attention。
+- 层主序N2304残差流约86MB；状态仍正常。128K未测试；15 tok/s总口径未达。
+- 证据：[long-context-2304.txt](long-context-2304.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
