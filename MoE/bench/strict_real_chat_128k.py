@@ -27,6 +27,7 @@ def post_stream(url: str, body: dict, timeout: float) -> tuple[dict, float]:
     finish = None
     timings = None
     first = None
+    last_content = None
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         for raw in resp:
             line = raw.decode("utf-8", "replace").strip()
@@ -49,6 +50,7 @@ def post_stream(url: str, body: dict, timeout: float) -> tuple[dict, float]:
                 if txt:
                     if first is None:
                         first = time.perf_counter() - t0
+                    last_content = time.perf_counter() - t0
                     content.append(txt)
                 rt = delta.get("reasoning_content") or delta.get("reasoning")
                 if rt:
@@ -63,6 +65,7 @@ def post_stream(url: str, body: dict, timeout: float) -> tuple[dict, float]:
         "timings": timings,
         "finish_reason": finish,
         "first_content_s": first,
+        "last_content_s": last_content,
     }, wall
 
 
@@ -124,12 +127,22 @@ def main() -> int:
         pt = int(usage.get("prompt_tokens", 0) or 0)
         ct = int(usage.get("completion_tokens", 0) or 0)
         visible = count_text_tokens(base, content, 120)
+        prefill_s = resp["first_content_s"]
+        decode_span = None
+        if resp.get("last_content_s") is not None and prefill_s is not None:
+            decode_span = resp["last_content_s"] - prefill_s
+        decode_n = max(ct - 1, 0)
         row = {
             "phase": "final_turn",
             "question_index": qi,
             "cold_start": qi == 0,
             "wall_s": wall,
             "first_content_s": resp["first_content_s"],
+            "last_content_s": resp.get("last_content_s"),
+            "prefill_s_request_to_first_token": prefill_s,
+            "prefill_tok_s": (pt / prefill_s) if prefill_s and prefill_s > 0 else None,
+            "decode_span_s": decode_span,
+            "decode_tok_s": (decode_n / decode_span) if decode_span and decode_span > 0 else None,
             "usage": usage,
             "finish_reason": resp["finish_reason"],
             "timings": resp["timings"],
@@ -157,6 +170,8 @@ def main() -> int:
         "turns": rows,
         "q1_total_tok_s": rows[0]["total_tok_s"] if rows else None,
         "q1_visible_tok_s": rows[0]["visible_tok_s"] if rows else None,
+        "q1_prefill_tok_s": rows[0]["prefill_tok_s"] if rows else None,
+        "q1_decode_tok_s": rows[0]["decode_tok_s"] if rows else None,
     }
     if args.out:
         Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")

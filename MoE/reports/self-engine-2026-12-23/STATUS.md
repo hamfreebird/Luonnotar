@@ -3,6 +3,10 @@
 ## 目标状态
 
 - 目标仍为 active，未完成，不得标记 complete。
+- **最新目标已更新（2026-12-24）**：Mistral 128K下 Prefill>=221.1 tok/s、
+  Decode>=15.4 tok/s 两个独立门槛替代旧综合15tok/s；只硬性验收Q1冷请求。
+  预填/解码计时定义见 STRICT_PROTOCOL.md。Q2/Q3仅报告缓存/完整SSE。
+  Qwen4继续冻结，以后新形式门槛具体数值待定。
 - 最新代码提交以 git log 为准（本文件写入时为 `f9bfe31`）。
 - Qwen4 按要求冻结。
 

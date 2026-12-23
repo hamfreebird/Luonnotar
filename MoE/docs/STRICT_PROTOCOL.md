@@ -65,3 +65,22 @@
   sha256 `a9ca5b6ff434a26b0e36483d25f7100c8309ea24c7441f52d6c4362c74b3db37`。
   旧16K fixture的290条历史与三道问题原样保留；128K长文档以user消息前附，
   不设warm轮；Q1为冷请求，Q2/Q3追加真实生成答案后正常缓存。
+
+## 2026-12-24 最新更新（用户确认，Prefill/Decode 独立门槛）
+
+- 用两个独立门槛替代旧综合 `(prefill+生成 tokens)/总墙钟 >=15 tok/s`：
+  **128K MISTRAL PREFILL >= 221.1 tok/s 且 DECODE >= 15.4 tok/s**。
+- 固定负载/SSE/质量口径全部不变：fixture-128k（131072窗口，Q1 prompt
+  130048），Q1冷、Q2/Q3正常prompt caching、每题max_tokens=256、不用context
+  shift、严格SSE/可见正文+墙钟、逐位置top1>=99%+人工rubric。
+- 新门槛**只硬性验收Q1冷请求**。Q2/Q3继续报告缓存命中、增量prefill、
+  decode与完整SSE墙钟，不作为新P/D硬门禁。
+- Prefill计时：严格HTTP冷Q1，从服务器收到请求开始（含模板/tokenizer/传输
+  开销）到prompt前向完成且**首个可见token就绪**；`Prefill=prompt_tokens/该
+  prefill阶段时间 >=221.1`。Q1 prompt_tokens=130048。
+- Decode计时：同一请求首token就绪之后到最终可见token完成/SSE结束的间隔；
+  `Decode=(completion_tokens-1)/该间隔 >=15.4`。max_tokens256时分子为255。
+- 当前用户要求：先做递增前缀长度分段基线，再跑完整128K严格Q1基线，之后再
+  优化；不得先把目标标complete。
+- Qwen4继续冻结；以后恢复也采用新Prefill/Decode形式门槛，具体数值待用户
+  另行定义。
