@@ -727,6 +727,23 @@ indexer top2048 等）一致。
   曾top10失配（默认仍关闭）。128K indexer/attention、decode仍远未解决。
 - 证据：[tiled-n256-default.txt](tiled-n256-default.txt)。
 
+### 43. 128K严格SSE验收harness（第43轮）
+
+- 新增`MoE/bench/strict_real_chat_128k.py`：
+  - 读fixture-128k.json；transcript=固定长文档user消息+固定assistant确认+
+    旧290条真实history；不设warm轮；
+  - Q1为冷请求；Q2/Q3追加真实SSE生成答案并走正常prompt缓存；不发context
+    shift请求，不做隐藏prefill；
+  - 每题reasoning_effort=low、temperature=0、stream=true、
+    include_usage=true、max_tokens=256；
+  - 记录wall_s/first_content_s/usage prompt/completion/finish/timings/
+    visible_tokens（/tokenize）以及
+    total_tok_s=(prompt+completion)/wall、visible_tok_s、生成正文；
+  - 汇总q1_total_tok_s/q1_visible_tok_s。
+- 仅通过py_compile语法检查；由于当前引擎尚不能在实用时间内处理128K上下文，
+  还未对128K fixture实际执行。
+- 证据：[strict-128k-harness.txt](strict-128k-harness.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

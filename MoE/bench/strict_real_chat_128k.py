@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Strict 128K SSE protocol runner for the fixed fixture-128k.json.
+
+Q1 is the cold request: the full fixture prompt (long document + 290-message
+real history + Q1) is sent as the first request of a fresh server. Q2/Q3 append
+the actually generated assistant content and use normal prompt caching.
+Every question uses the fixture max_tokens (256), reasoning_effort=low,
+temperature=0, stream=true, include_usage=true. No context shift is requested.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+import urllib.request
+from pathlib import Path
+
+
+def post_stream(url: str, body: dict, timeout: float) -> tuple[dict, float]:
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    t0 = time.perf_counter()
+    content: list[str] = []
+    reasoning: list[str] = []
+    usage = None
+    finish = None
+    timings = None
+    first = None
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        for raw in resp:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data: "):
+                continue
+            payload = line[6:].strip()
+            if payload == "[DONE]":
+                break
+            try:
+                obj = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            if obj.get("usage") is not None:
+                usage = obj["usage"]
+            if obj.get("timings") is not None:
+                timings = obj["timings"]
+            for ch in obj.get("choices", []):
+                delta = ch.get("delta") or {}
+                txt = delta.get("content")
+                if txt:
+                    if first is None:
+                        first = time.perf_counter() - t0
+                    content.append(txt)
+                rt = delta.get("reasoning_content") or delta.get("reasoning")
+                if rt:
+                    reasoning.append(rt)
+                if ch.get("finish_reason"):
+                    finish = ch["finish_reason"]
+    wall = time.perf_counter() - t0
+    return {
+        "content": "".join(content),
+        "reasoning_content": "".join(reasoning),
+        "usage": usage,
+        "timings": timings,
+        "finish_reason": finish,
+        "first_content_s": first,
+    }, wall
+
+
+def post_json(url: str, body: dict, timeout: float) -> dict:
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def count_text_tokens(base: str, text: str, timeout: float) -> int:
+    if not text:
+        return 0
+    r = post_json(base + "/tokenize", {"content": text, "add_special": False}, timeout)
+    return len(r.get("tokens", []))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--fixture", default=str(Path(__file__).parent / "fixtures" / "fixture-128k.json"))
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--model", default="")
+    ap.add_argument("--questions", type=int, default=3)
+    ap.add_argument("--timeout", type=float, default=200000.0)
+    ap.add_argument("--out", default="")
+    ap.add_argument("--reasoning-effort", default="low")
+    args = ap.parse_args()
+    fixture = json.loads(Path(args.fixture).read_text(encoding="utf-8"))
+    base = f"http://{args.host}:{args.port}"
+    with urllib.request.urlopen(base + "/v1/models", timeout=30) as resp:
+        models = json.loads(resp.read().decode("utf-8"))
+    model_id = args.model
+    if not model_id:
+        data = models.get("data") or []
+        if not data:
+            raise RuntimeError("server has no listed model")
+        model_id = data[0]["id"]
+    transcript = [
+        {"role": "user", "content": fixture["document_prefix"] + fixture["context_document"]},
+        {"role": "assistant", "content": "已了解参考资料。"},
+    ] + list(fixture["history"])
+    chat_url = base + "/v1/chat/completions"
+    common = {
+        "model": model_id,
+        "temperature": 0,
+        "reasoning_effort": args.reasoning_effort,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    rows = []
+    for qi, question in enumerate(fixture["questions"][: args.questions]):
+        body = dict(common)
+        body["messages"] = transcript + [{"role": "user", "content": question}]
+        body["max_tokens"] = int(fixture.get("max_tokens", 256))
+        resp, wall = post_stream(chat_url, body, args.timeout)
+        content = resp["content"]
+        usage = resp.get("usage") or {}
+        pt = int(usage.get("prompt_tokens", 0) or 0)
+        ct = int(usage.get("completion_tokens", 0) or 0)
+        visible = count_text_tokens(base, content, 120)
+        row = {
+            "phase": "final_turn",
+            "question_index": qi,
+            "cold_start": qi == 0,
+            "wall_s": wall,
+            "first_content_s": resp["first_content_s"],
+            "usage": usage,
+            "finish_reason": resp["finish_reason"],
+            "timings": resp["timings"],
+            "content_chars": len(content),
+            "visible_tokens": visible,
+            "total_tokens": pt + ct,
+            "total_tok_s": (pt + ct) / wall if wall > 0 else None,
+            "visible_tok_s": visible / wall if wall > 0 else None,
+            "content": content,
+        }
+        rows.append(row)
+        print(json.dumps({k: v for k, v in row.items() if k != "content"}, ensure_ascii=False), flush=True)
+        if not content.strip():
+            raise RuntimeError(f"Q{qi + 1} produced no visible content")
+        transcript.append({"role": "assistant", "content": content})
+    result = {
+        "fixture": args.fixture,
+        "context": fixture.get("context"),
+        "model": model_id,
+        "protocol": fixture.get("protocol"),
+        "turns": rows,
+        "q1_total_tok_s": rows[0]["total_tok_s"] if rows else None,
+        "q1_visible_tok_s": rows[0]["visible_tok_s"] if rows else None,
+    }
+    if args.out:
+        Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
