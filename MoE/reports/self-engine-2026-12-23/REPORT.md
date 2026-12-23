@@ -879,6 +879,19 @@ indexer top2048 等）一致。
   8.7tok/s，离15tok/s总口径更远。128K未跑。
 - 证据：[random-token-n256-reality-check.txt](random-token-n256-reality-check.txt)。
 
+### 56. 随机token N1024层主序实测（第56轮）
+
+- 随机序列seed20261224（[1]+1023个id1000..99999），FORWARD_BATCH+
+  LAYER_MAJOR=256、OMP_NUM_THREADS=6、默认原GEMM（无tiled env）：
+  N1024 layer-major chunk256 =100961.55ms → prefill-only **10.14tok/s**，
+  整进程wall105s。
+- 对比随机N256原基线8.72tok/s：per-token从0.1147s降到0.0986s（约1.16×）。
+  原因：layer-major让一层约512个活跃专家在4个chunk间留在VRAM，避免每chunk
+  重传。仍远低15tok/s；粗估一次49GB上传(~5-6s)之外仍有约93ms/token的
+  计算/attention/indexer开销。
+- 本轮无代码改动，是随机输入真实扩展测量；128K未跑。
+- 证据：[random-1024-layer-major.txt](random-1024-layer-major.txt)。
+
 ### 54. nth_element top-K分支强制对拍（第54轮）
 
 - 增加`LUONNOTAR_DSA_NTH`阈值覆盖（默认4096）；将阈值强制设为1，使
