@@ -36,4 +36,13 @@ struct SliceDesc {
 // differ between slices.
 bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err);
 
+// Expert-bucket prefill GEMM (MXFP4 type 39): each bucket owns one expert
+// weight matrix and count_c consecutive activation rows in x/y. One workgroup
+// per (bucket, row) loads the quantized weight row once into local memory and
+// reuses it for all rows (tokens) of that bucket. starts/counts are indexed by
+// bucket, weights[b] points to the expert matrix.
+bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
+                         const int* counts, int n_buckets, int64_t rows,
+                         int64_t cols, const float* x, float* y, std::string& err);
+
 } // namespace luonnotar::sycl_backend

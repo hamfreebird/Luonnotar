@@ -544,6 +544,21 @@ indexer top2048 等）一致。
   M×K×N GEMM及GPU DSA/GDP状态内核。
 - 证据：[moe-batch-experts.txt](moe-batch-experts.txt)。
 
+### 30. 真正expert桶GEMM与local权重行复用（第30轮）
+
+- 新增`sycl_backend::gemm_expert_buckets`：host把M=N×10个(token,expert)
+  assignment按expert桶排序；每(bucket,row)一个WG128，把整行MXFP4权重
+  (up408B、down2176B)一次装入SYCL local memory，再对桶内count个token复用；
+  up/down均走bucket GEMM，之后按稳定packed assignment映射加权归并回token。
+- 8token对拍：max_abs=0.005845、corr=0.99999972、top10一致（比assignment
+  版0.014381更准）。但N=8平均桶长仅0.16，batch_forward3084.42ms，比上一轮
+  assignment版2761.83ms慢约12%。
+- 64token重复模式：9938.16ms vs上一轮10609.42ms，约6.3%提速
+  (0.155s/token vs0.166s)；平均每expert约1.25次选择，桶复用收益有限。
+- 结论：桶GEMM实现正确且对较大batch有小幅收益，但CPU GDP/DSA状态/attention
+  主导其余时间；128K必须配合大token chunk+GPU状态内核，同时显著增大平均桶长。
+- 证据：[moe-expert-buckets.txt](moe-expert-buckets.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

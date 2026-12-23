@@ -349,52 +349,74 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
     const uint8_t* pu = m.ptr(*ex.up);
     const uint8_t* pd = m.ptr(*ex.down);
     if (!pu || !pd) { err = "moe_forward_batch: expert not mapped"; return false; }
-    std::vector<const uint8_t*> up_ptrs(M), down_ptrs(M);
-    std::vector<float> x_up(M * static_cast<size_t>(latent_dim));
+    struct BucketAssign { int token; int expert; float weight; };
+    std::vector<BucketAssign> packed(M);
     for (size_t t = 0; t < nt; ++t) {
         for (int j = 0; j < TOPK; ++j) {
             const size_t i = t * TOPK + j;
-            const size_t e = static_cast<size_t>(sel_all[i]);
-            up_ptrs[i] = pu + e * ex.up_bytes_per_expert;
-            down_ptrs[i] = pd + e * ex.down_bytes_per_expert;
-            std::copy(latent_all.begin() + t * static_cast<size_t>(latent_dim),
-                      latent_all.begin() + (t + 1) * static_cast<size_t>(latent_dim),
-                      x_up.begin() + i * static_cast<size_t>(latent_dim));
+            packed[i] = {static_cast<int>(t), sel_all[i], weights_all[i]};
         }
+    }
+    std::stable_sort(packed.begin(), packed.end(), [](const BucketAssign& a, const BucketAssign& b) { return a.expert < b.expert; });
+    std::vector<const uint8_t*> up_buckets, down_buckets;
+    std::vector<int> starts, counts;
+    std::vector<float> x_packed(M * static_cast<size_t>(latent_dim));
+    for (size_t i = 0; i < M; ++i) {
+        const auto& a = packed[i];
+        if (i == 0 || a.expert != packed[i - 1].expert) {
+            starts.push_back(static_cast<int>(i));
+            counts.push_back(0);
+            up_buckets.push_back(pu + static_cast<size_t>(a.expert) * ex.up_bytes_per_expert);
+            down_buckets.push_back(pd + static_cast<size_t>(a.expert) * ex.down_bytes_per_expert);
+        }
+        counts.back() += 1;
+        std::copy(latent_all.begin() + static_cast<size_t>(a.token) * latent_dim,
+                  latent_all.begin() + (static_cast<size_t>(a.token) + 1) * latent_dim,
+                  x_packed.begin() + i * static_cast<size_t>(latent_dim));
     }
     std::vector<float> up_all(M * static_cast<size_t>(ff_exp));
     std::vector<float> act_all(M * static_cast<size_t>(ff_exp));
     std::vector<float> down_all(M * static_cast<size_t>(latent_dim));
     const bool cpu_experts = std::getenv("LUONNOTAR_EXPERT_CPU") != nullptr;
     if (cpu_experts) {
-        for (size_t i = 0; i < M; ++i) {
-            if (!linalg::mxfp4_gemv_avx2(up_ptrs[i], ff_exp, latent_dim,
-                                           x_up.data() + i * static_cast<size_t>(latent_dim),
+        for (size_t b = 0; b < starts.size(); ++b) {
+            for (int z = 0; z < counts[b]; ++z) {
+                const size_t i = static_cast<size_t>(starts[b] + z);
+                if (!linalg::mxfp4_gemv_avx2(up_buckets[b], ff_exp, latent_dim,
+                                           x_packed.data() + i * static_cast<size_t>(latent_dim),
                                            up_all.data() + i * static_cast<size_t>(ff_exp))) return false;
+            }
         }
         linalg::relu_square_clamped_f32(up_all.data(), act_all.data(), M * static_cast<size_t>(ff_exp), 16.0f);
-        for (size_t i = 0; i < M; ++i) {
-            if (!linalg::mxfp4_gemv_avx2(down_ptrs[i], latent_dim, ff_exp,
+        for (size_t b = 0; b < starts.size(); ++b) {
+            for (int z = 0; z < counts[b]; ++z) {
+                const size_t i = static_cast<size_t>(starts[b] + z);
+                if (!linalg::mxfp4_gemv_avx2(down_buckets[b], latent_dim, ff_exp,
                                            act_all.data() + i * static_cast<size_t>(ff_exp),
                                            down_all.data() + i * static_cast<size_t>(latent_dim))) return false;
+            }
         }
     } else {
-        if (!sycl_backend::gemv_multi(39, static_cast<int>(M), up_ptrs.data(), ff_exp, latent_dim,
-                                      x_up.data(), up_all.data(), err, true)) return false;
+        if (!sycl_backend::gemm_expert_buckets(up_buckets.data(), starts.data(), counts.data(),
+                                               static_cast<int>(starts.size()), ff_exp, latent_dim,
+                                               x_packed.data(), up_all.data(), err)) return false;
         linalg::relu_square_clamped_f32(up_all.data(), act_all.data(), M * static_cast<size_t>(ff_exp), 16.0f);
-        if (!sycl_backend::gemv_multi(39, static_cast<int>(M), down_ptrs.data(), latent_dim, ff_exp,
-                                      act_all.data(), down_all.data(), err, true)) return false;
+        if (!sycl_backend::gemm_expert_buckets(down_buckets.data(), starts.data(), counts.data(),
+                                               static_cast<int>(starts.size()), latent_dim, ff_exp,
+                                               act_all.data(), down_all.data(), err)) return false;
     }
     std::vector<float> normalized_all(nt * static_cast<size_t>(latent_dim));
+    std::vector<float> agg_all(nt * static_cast<size_t>(latent_dim), 0.0f);
+    for (size_t i = 0; i < M; ++i) {
+        const auto& a = packed[i];
+        const float w = a.weight;
+        const float* dn = down_all.data() + i * static_cast<size_t>(latent_dim);
+        float* agg = agg_all.data() + static_cast<size_t>(a.token) * latent_dim;
+        for (int d = 0; d < latent_dim; ++d) agg[d] += w * dn[d];
+    }
     for (size_t t = 0; t < nt; ++t) {
-        std::vector<float> agg(static_cast<size_t>(latent_dim), 0.0f);
-        for (int j = 0; j < TOPK; ++j) {
-            const size_t i = t * TOPK + j;
-            const float w = weights_all[i];
-            const float* dn = down_all.data() + i * static_cast<size_t>(latent_dim);
-            for (int d = 0; d < latent_dim; ++d) agg[static_cast<size_t>(d)] += w * dn[d];
-        }
-        linalg::rmsnorm_f32(agg.data(), rnorm.data(), latent_dim, m.hp.f_norm_rms_eps,
+        float* agg = agg_all.data() + t * static_cast<size_t>(latent_dim);
+        linalg::rmsnorm_f32(agg, rnorm.data(), latent_dim, m.hp.f_norm_rms_eps,
                             normalized_all.data() + t * static_cast<size_t>(latent_dim));
     }
     std::vector<float> routed_out(nt * static_cast<size_t>(n_embd));

@@ -1,0 +1,21 @@
+Round 30: true expert-bucket GEMM with local weight-row reuse.
+API: sycl_backend::gemm_expert_buckets(weights, starts, counts, n_buckets,
+                                       rows, cols, x, y, err)
+ - host packs the M=n_tokens*10 (token,expert) assignments by expert;
+ - one WG128 per (bucket,row) loads the whole MXFP4 weight row into SYCL
+   local memory once and reuses it for all count[b] tokens in the bucket;
+ - up and down both use bucket GEMM; outputs packed by bucket are aggregated
+   back to per-token weighted sums with the stable packed assignment map.
+ - routing stays CPU double-dot; latent/shared projections remain batched.
+Validation 8 tokens [1,1035,1032,1035,1032,1035,1032,1035] vs sequential:
+  max_abs=0.005845, corr=0.99999972, top10 equal.
+  (assignment-only round-29 version max_abs=0.014381; accuracy improved)
+Performance:
+  8 tokens batch_forward = 3084.42ms (round-29 assignment-only 2761.83ms,
+    ~12% slower because average per-expert bucket count is only 0.16);
+  64-token batch (repeated pattern) = 9938.16ms vs round-29 10609.42ms
+    (~6.3% faster; per-token 0.155s vs0.166s); avg selection/expert ~1.25.
+Conclusion: bucket reuse works but has limited payoff at modest batch sizes
+because most buckets have count 1-2 and CPU GDP/DSA state/attention dominates
+the rest. For 128K need both much larger token batches (e.g. chunking whole
+layers through expert buckets) and GPU state/attention kernels.
