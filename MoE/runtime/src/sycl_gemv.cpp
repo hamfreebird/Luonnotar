@@ -612,6 +612,118 @@ bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
     }
 }
 
+bool gemm_tiled(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
+                const float* x, float* y, int64_t n_tokens, std::string& err) {
+    int be = 0, bb = 0;
+    switch (type_id) {
+        case 0: be = 1; bb = 4; break;
+        case 1: be = 1; bb = 2; break;
+        case 12: be = 256; bb = 144; break;
+        case 14: be = 256; bb = 210; break;
+        case 39: be = 32; bb = 17; break;
+        default: return false;
+    }
+    if (!w || rows <= 0 || cols <= 0 || !x || !y || n_tokens <= 0 || cols % be != 0) return false;
+    Runtime& rt = runtime(err);
+    if (!rt.ready) return false;
+    try {
+        sycl::queue& q = *rt.q;
+        Stats& st = stats();
+        const auto t0 = std::chrono::steady_clock::now();
+        ++st.calls;
+        const size_t row_bytes = static_cast<size_t>(cols) / be * bb;
+        const size_t wbytes = static_cast<size_t>(rows) * row_bytes;
+        WeightCache& cache = weight_cache();
+        uint8_t* dw = nullptr;
+        const bool may_cache = cache.capacity_bytes > 0 && wbytes <= cache.capacity_bytes;
+        const uint64_t key = key_for(w, wbytes);
+        bool hit = false;
+        if (may_cache) {
+            auto it = cache.entries.find(key);
+            if (it != cache.entries.end() && it->second.bytes == wbytes) {
+                dw = it->second.ptr; it->second.last_use = ++cache.clock; hit = true;
+            }
+        }
+        if (hit) ++st.hits; else ++st.misses;
+        if (!dw) {
+            if (may_cache) { evict_to_fit(q, cache, wbytes); dw = sycl::malloc_device<uint8_t>(wbytes, q); }
+            else dw = sycl::malloc_device<uint8_t>(wbytes, q);
+        }
+        const size_t nx = static_cast<size_t>(n_tokens) * cols;
+        const size_t ny = static_cast<size_t>(n_tokens) * rows;
+        if (!dw || !ensure_float(q, rt.scratch_x, rt.scratch_x_cap, nx) ||
+            !ensure_float(q, rt.scratch_y, rt.scratch_y_cap, ny)) {
+            if (dw) sycl::free(dw, q);
+            err = "SYCL tiled GEMM allocation failed"; return false;
+        }
+        float* dx = rt.scratch_x;
+        float* dy = rt.scratch_y;
+        if (!hit) {
+            q.memcpy(dw, w, wbytes);
+            st.upload_bytes += wbytes;
+            if (may_cache) {
+                CacheEntry e; e.bytes = wbytes; e.ptr = dw; e.last_use = ++cache.clock;
+                cache.entries.emplace(key, e); cache.used_bytes += wbytes;
+            }
+        }
+        q.memcpy(dx, x, nx * sizeof(float));
+        constexpr int TM = 16, TN = 16, KS = 32, WG = TM * TN;
+        const int row_tiles = static_cast<int>((rows + TM - 1) / TM);
+        const int tok_tiles = static_cast<int>((n_tokens + TN - 1) / TN);
+        q.submit([&](sycl::handler& h) {
+            sycl::local_accessor<float, 1> lw(TM * KS, h);
+            sycl::local_accessor<float, 1> lx(TN * KS, h);
+            h.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(row_tiles) * tok_tiles * WG), sycl::range<1>(WG)),
+                           [=](sycl::nd_item<1> it) {
+                const int g = static_cast<int>(it.get_group(0));
+                const int rt = g / tok_tiles;
+                const int tt = g % tok_tiles;
+                const int r0 = rt * TM, t0 = tt * TN;
+                const int tid = static_cast<int>(it.get_local_linear_id());
+                float acc = 0.0f;
+                for (int k0 = 0; k0 < cols; k0 += KS) {
+                    for (int e = tid; e < TM * KS; e += WG) {
+                        const int rr = e / KS, kk = e % KS;
+                        const int r = r0 + rr, k = k0 + kk;
+                        float wv = 0.0f;
+                        if (r < rows && k < cols) {
+                            const uint8_t* wr = dw + static_cast<size_t>(r) * row_bytes;
+                            if (type_id == 39) wv = mxfp4_elem(wr + static_cast<size_t>(k / 32) * bb, k & 31);
+                            else if (type_id == 0) wv = reinterpret_cast<const float*>(wr)[k];
+                            else if (type_id == 1) wv = f16val(wr + static_cast<size_t>(k) * 2);
+                            else {
+                                const uint8_t* blk = wr + static_cast<size_t>(k / 256) * bb;
+                                wv = type_id == 12 ? q4k_elem(blk, k & 255) : q6k_elem(blk, k & 255);
+                            }
+                        }
+                        lw[e] = wv;
+                    }
+                    for (int e = tid; e < TN * KS; e += WG) {
+                        const int tn = e / KS, kk = e % KS;
+                        const int tok = t0 + tn, k = k0 + kk;
+                        lx[e] = (tok < n_tokens && k < cols) ? dx[static_cast<size_t>(tok) * cols + k] : 0.0f;
+                    }
+                    it.barrier(sycl::access::fence_space::local_space);
+                    const int tm = tid / TN, tn = tid % TN;
+                    for (int kk = 0; kk < KS; ++kk) acc += lw[tm * KS + kk] * lx[tn * KS + kk];
+                    it.barrier(sycl::access::fence_space::local_space);
+                }
+                const int r = r0 + tid / TN, t = t0 + tid % TN;
+                if (r < rows && t < n_tokens) dy[static_cast<size_t>(t) * rows + r] = acc;
+            });
+        }).wait();
+        q.memcpy(y, dy, ny * sizeof(float)).wait();
+        if (!may_cache) sycl::free(dw, q);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        st.total_ms += ms;
+        if (std::getenv("LUONNOTAR_SYCL_TRACE")) st.recs.push_back({ms, 6, static_cast<int>(rows), static_cast<int>(cols), st.calls});
+        return true;
+    } catch (const std::exception& e) {
+        err = std::string("SYCL tiled GEMM failed: ") + e.what();
+        return false;
+    }
+}
+
 bool gdp_state_batch(const float* state_in, float* state_out, int heads, int d,
                      int v, int r, const float* qn, const float* kn,
                      const float* mixed, const float* beta, const float* g,

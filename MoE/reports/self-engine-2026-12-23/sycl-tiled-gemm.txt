@@ -1,0 +1,19 @@
+Round 39: split GDP/DSA timings and first tiled weight-reuse GEMM.
+ - N256 breakdown: attn9884.75ms = GDP9010.00 + DSA874.74; ffn10660.49;
+   GDP per layer (27 layers) proj~183ms, conv/state/post~74ms, wo~17ms.
+   Projection is mostly GEMM weight reread per token -> tiled GEMM needed.
+ - Added sycl_backend::gemm_tiled(type,w,rows,cols,x,y,n_tokens):
+   WG256 = 16 rows x16 tokens; K tiles of32; each tile decodes weights once
+   into local memory (16x32 floats) and activations once (16x32); 16x16 outputs
+   accumulate K=32 locally; all 5 quant types supported.
+   Enabled only with LUONNOTAR_TILED_GEMM=1 for now (quality gate).
+N128 with tiled GEMM (LUONNOTAR_TILED_GEMM=1):
+  total11948.13 -> 8683.95ms; prefill throughput 10.71 -> 14.74 tok/s.
+  gdp5346.65/5285 -> 3132.30ms; dense502.09 ->198.63ms.
+  BUT final N128 logits vs baseline: top1 equal (1032), top10 NOT equal,
+  max_abs=0.17294, corr=0.9997905. This is the same GDP sensitivity mode seen
+  with sigmoid perturbation: changing reduction order in projections gets
+  amplified through 27 GDP layers. Therefore default remains OFF; tiled GEMM
+  is kept experimental until accuracy is validated/reduced.
+Need bitwise/less-perturbing accumulation or reference-matched reduction order,
+plus GPU attention/expert improvements; 128K not runnable.

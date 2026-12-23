@@ -130,7 +130,7 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
     const int n = m_->hp.n_embd;
     const int ns = m_->hp.n_stream;
     const auto trace_t0 = std::chrono::steady_clock::now();
-    double st_embed = 0, st_read = 0, st_attn = 0, st_write = 0, st_ffn = 0, st_moe = 0, st_dense = 0;
+    double st_embed = 0, st_read = 0, st_attn = 0, st_write = 0, st_ffn = 0, st_moe = 0, st_dense = 0, st_gdp = 0, st_dsa = 0;
     auto tick = []() { return std::chrono::steady_clock::now(); };
     auto secs = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
         return std::chrono::duration<double>(b - a).count();
@@ -169,9 +169,13 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
         st_read += secs(p0, tick());
         auto p1 = tick();
         if (m_->hp.is_recurrent[il]) {
+            auto pg = tick();
             if (!gdp_forward_batch(*m_, il, attn_in.data(), N, gdp_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
+            st_gdp += secs(pg, tick());
         } else {
+            auto ps = tick();
             if (!dsa_forward_batch(*m_, il, attn_in.data(), N, dsa_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
+            st_dsa += secs(ps, tick());
         }
         st_attn += secs(p1, tick());
         auto p2 = tick();
@@ -216,8 +220,8 @@ bool Session::forward_tokens(const std::vector<int>& tokens, std::string& err) {
               streams_all.begin() + static_cast<size_t>(N) * sstride, streams_.begin());
     steps_ += N;
     if (std::getenv("LUONNOTAR_SESSION_TRACE")) {
-        std::fprintf(stderr, "session_batch N=%d embed=%.2f read=%.2f attn=%.2f ffn=%.2f moe=%.2f dense=%.2f write=%.2f total=%.2f ms\n",
-                     N, st_embed * 1000.0, st_read * 1000.0, st_attn * 1000.0, st_ffn * 1000.0,
+        std::fprintf(stderr, "session_batch N=%d embed=%.2f read=%.2f attn=%.2f gdp=%.2f dsa=%.2f ffn=%.2f moe=%.2f dense=%.2f write=%.2f total=%.2f ms\n",
+                     N, st_embed * 1000.0, st_read * 1000.0, st_attn * 1000.0, st_gdp * 1000.0, st_dsa * 1000.0, st_ffn * 1000.0,
                      st_moe * 1000.0, st_dense * 1000.0, st_write * 1000.0,
                      secs(trace_t0, tick()) * 1000.0);
     }

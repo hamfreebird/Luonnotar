@@ -4,7 +4,10 @@
 #include "luonnotar/mistral_frontend.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 #ifdef LUONNOTAR_USE_SYCL
@@ -204,6 +207,8 @@ bool gdp_forward_batch(const Model& m, int il, const float* x, int n_tokens,
         err = "gdp_forward_batch: wrong state size"; return false;
     }
     const size_t nt = static_cast<size_t>(n_tokens);
+    auto gt0 = std::chrono::steady_clock::now();
+    auto gmsec = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     std::vector<float> qpart(nt * static_cast<size_t>(h * d));
     std::vector<float> kpart(nt * static_cast<size_t>(h * r * d));
     std::vector<float> vpart(nt * static_cast<size_t>(h * r * v));
@@ -225,6 +230,8 @@ bool gdp_forward_batch(const Model& m, int il, const float* x, int n_tokens,
     if (!vector_f32(m, *l.ssm_a, sa.data(), h, err)) return false;
     std::vector<float> normw(static_cast<size_t>(h * v));
     if (!vector_f32(m, *l.ssm_norm, normw.data(), h * v, err)) return false;
+    const double t_proj = gmsec(gt0, std::chrono::steady_clock::now());
+    auto gt1 = std::chrono::steady_clock::now();
     std::vector<float> normed_all(nt * static_cast<size_t>(h * v));
     auto l2norm = [&](const float* src, float* dst, int n) {
         double ss = 0.0;
@@ -326,7 +333,13 @@ bool gdp_forward_batch(const Model& m, int il, const float* x, int n_tokens,
         }
         std::copy(normed.begin(), normed.end(), normed_all.begin() + t * static_cast<size_t>(h * v));
     }
+    const double t_conv = gmsec(gt1, std::chrono::steady_clock::now());
+    auto gt2 = std::chrono::steady_clock::now();
     if (!linear_mapped(m, *l.wo, normed_all.data(), out, n_tokens, err)) return false;
+    if (std::getenv("LUONNOTAR_GDP_TRACE")) {
+        std::fprintf(stderr, "gdp_batch layer=%d N=%d proj=%.2f conv=%.2f wo=%.2f ms\n",
+                     il, n_tokens, t_proj, t_conv, gmsec(gt2, std::chrono::steady_clock::now()));
+    }
     return true;
 }
 

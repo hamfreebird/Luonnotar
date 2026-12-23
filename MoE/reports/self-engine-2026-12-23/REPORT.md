@@ -671,6 +671,21 @@ indexer top2048 等）一致。
   标量std::exp（F16C stream_write优化不变）。
 - 证据：[sigmoid-approx-sensitivity.txt](sigmoid-approx-sensitivity.txt)。
 
+### 39. GDP/DSA拆分与16×16 tiled GEMM（第39轮）
+
+- N256正确基线：attn9884.75=GDP9010.00+DSA874.74；GDP每层proj~183ms、
+  conv/state/post~74ms、wo~17ms，proj占大头（逐token重读权重）。
+- 新增`sycl_backend::gemm_tiled`：WG256=16 rows×16 tokens，K tile=32；
+  权重tile解码一次到local memory供16 token复用，激活tile供16 rows复用；
+  支持5种类型。当前仅`LUONNOTAR_TILED_GEMM=1`启用。
+- N128 tiled：total11948→8683.95ms（prefill10.71→14.74tok/s），
+  GDP5346→3132ms、dense502→199ms；但最终logits top1相同(1032)、
+  top10不一致，max_abs0.17294、corr0.99979。与sigmoid扰动类似：GDP对
+  projection求和顺序变化极敏感，27层放大。故默认关闭，保留实验。
+- 需要配对更接近参考的累加/归约顺序或降低扰动，同时继续GPU attention与
+  expert优化；128K仍不可运行。
+- 证据：[sycl-tiled-gemm.txt](sycl-tiled-gemm.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
