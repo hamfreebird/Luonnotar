@@ -711,6 +711,22 @@ indexer top2048 等）一致。
   默认关闭实验状态。需要参考匹配的累加顺序或更高精度方案。
 - 证据：[tiled-selective-negative.txt](tiled-selective-negative.txt)。
 
+### 42. N256默认启用tiled与HTTP chunk256（第42轮）
+
+- 正确基线N512重复模式：total45365.78ms→prefill-only11.29tok/s
+  （per-token0.0886s，差于N256的0.0827s）。attn21216(gdp19049,dsa2167)、
+  ffn22879(moe20290,dense2589)、write966；DSA从N256到N512涨2.5×，GDP2.1×，
+  O(N²) attention使更大chunk不再免费；N256仍最佳。
+- tiled GEMM在N256与基线最终logits对拍：top1一致(1032)、**top10一致**、
+  max_abs0.07161、corr0.9999566；batch_forward14185.13ms→18.05tok/s
+  prefill-only。
+- 因此分派规则改为n_tokens>=256自动用tiled（N32-255仍需
+  LUONNOTAR_TILED_GEMM=1）；HTTP默认prefill chunk 32→256使长prompt真正受益。
+  默认无env N256复测14313.96ms→17.88tok/s，top1/top10均与基线一致。
+- 注意：这只是N256最终位置对拍，并非完整固定128K top1≥99%验证；N128 tiled
+  曾top10失配（默认仍关闭）。128K indexer/attention、decode仍远未解决。
+- 证据：[tiled-n256-default.txt](tiled-n256-default.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

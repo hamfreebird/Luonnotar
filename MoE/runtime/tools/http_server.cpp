@@ -304,7 +304,7 @@ bool run_completion(Engine& e, const std::vector<ChatMessage>& msgs, const std::
     }
     result.cached_tokens = static_cast<int>(common);
     auto t0 = std::chrono::steady_clock::now();
-    const int chunk_default = 32;
+    const int chunk_default = 256;
     int chunk = chunk_default;
     if (const char* env = std::getenv("LUONNOTAR_PREFILL_CHUNK")) {
         const int v = std::atoi(env);
