@@ -14,6 +14,19 @@ First measured segment N=2048 (cold):
   This is only the first 2048 tokens of the actual fixed fixture prompt
   (natural text/history/doc, not the repeated synthetic token pattern).
 
-Next: N=4096 segment started in background; expected much slower because
-n_kv>2048 activates CPU indexer/top-K/attention for later tokens. No full 128K
-result yet. Baseline must be recorded before further optimization.
+Second segment N=2304 (cold, round64):
+  batch_forward = 242230.64ms => 2304/242.2306 = 9.51 tok/s prefill-only.
+  First segment to cross n_kv>2048 and execute CPU indexer/top-K path.
+  Per-token only slightly worse than N2048 (0.1025s vs0.1037s/token) at this
+  short crossing, but indexer cost will grow linearly with history.
+Next: N=4096 segment started in background (job pwsh-e64f57d3fec34f3f).
+No full 128K result yet. Baseline must be recorded before further optimization.
+
+2026-12-24 target update (confirmed by user):
+  Prefill>=221.1 tok/s and Decode>=15.4 tok/s replace old combined15.
+  New thresholds hard only for strict HTTP cold Q1:
+   Prefill=prompt_tokens / (request-received -> first visible token ready);
+   Decode=(completion_tokens-1)/(first token ready -> final visible token/SSE).
+  Q2/Q3 only report cache/SSE. Existing segment numbers are engine prefill-only
+  (session probe, no HTTP/template timing), so 9.75/9.51 are prefill-only
+  baselines, not strict Q1 P. Need order-of-magnitude improvement to221.1.

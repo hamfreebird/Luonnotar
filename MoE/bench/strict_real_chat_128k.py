@@ -172,6 +172,10 @@ def main() -> int:
         "q1_visible_tok_s": rows[0]["visible_tok_s"] if rows else None,
         "q1_prefill_tok_s": rows[0]["prefill_tok_s"] if rows else None,
         "q1_decode_tok_s": rows[0]["decode_tok_s"] if rows else None,
+        "q1_prefill_pass_221_1": bool(rows and rows[0].get("prefill_tok_s") is not None
+                                      and rows[0]["prefill_tok_s"] >= 221.1),
+        "q1_decode_pass_15_4": bool(rows and rows[0].get("decode_tok_s") is not None
+                                    and rows[0]["decode_tok_s"] >= 15.4),
     }
     if args.out:
         Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")

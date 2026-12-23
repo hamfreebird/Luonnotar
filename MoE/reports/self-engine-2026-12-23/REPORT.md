@@ -953,6 +953,21 @@ indexer top2048 等）一致。
   尚无完整128K结果。基线先记录，之后再做优化。
 - 证据：[fixture-128k-prefix-baseline.txt](fixture-128k-prefix-baseline.txt)。
 
+### 64. 新Prefill/Decode目标确认与N2304真实fixture分段（第64轮）
+
+- 用户确认新目标：128K下Prefill>=221.1tok/s、Decode>=15.4tok/s，替代旧
+  综合15；只硬性验收严格HTTP冷Q1；Prefill计时=请求到首个可见token就绪，
+  Decode=(completion_tokens-1)/首token后到最终token；Q2/Q3仅报告缓存/SSE；
+  其余固定负载/SSE/质量口径不变；Qwen4以后同样新形式、数值待定。
+  Goal更新为revision8；协议文档与harness已同步（记录first/last_content及
+  P/D tok/s、Q1通过标记）。
+- 真实fixture前缀N2304段（首次越过top2048）：
+  batch_forward242230.64ms→prefill-only2304/242.2306=**9.51tok/s**。
+  N2048段9.75tok/s；两段都远低于221.1。
+- 已后台启动N4096段；旧N4096中断不是因为异常，而是新目标确认时主动停止。
+  尚无完整128K严格Q1基线、无Decode基线（分段只测了引擎prefill）。
+- 证据：[fixture-128k-prefix-baseline.txt](fixture-128k-prefix-baseline.txt)。
+
 ### 62. expert-tiled KS=64调参负结果（第62轮）
 
 - 随机N1024层主序chunk256 OMP6、EXPERT_TILED=1：
