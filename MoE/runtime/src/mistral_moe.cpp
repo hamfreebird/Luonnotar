@@ -150,7 +150,7 @@ bool moe_forward(const Model& m, int il, const float* x, const float* routed,
     return true;
 }
 
-bool moe_forward_batch(const Model& m, int il, const float* x, const float* routed,
+bool moe_forward_batch_legacy(const Model& m, int il, const float* x, const float* routed,
                        int n_tokens, float* out, std::string& err) {
     if (il < 0 || il >= static_cast<int>(m.layers.size()) || n_tokens <= 0) {
         err = "moe_forward_batch: bad arguments"; return false;
@@ -277,6 +277,131 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
     if (!linear_mapped(m, *l.ffn_latent_up, normalized_all.data(), routed_out.data(), n_tokens, err)) return false;
     for (size_t i = 0; i < routed_out.size(); ++i) out[i] += routed_out[i];
     return true;
+}
+
+bool moe_forward_batch(const Model& m, int il, const float* x, const float* routed,
+                       int n_tokens, float* out, std::string& err) {
+#ifndef LUONNOTAR_USE_SYCL
+    const int n = m.hp.n_embd;
+    for (int t = 0; t < n_tokens; ++t) {
+        if (!moe_forward(m, il, x + static_cast<size_t>(t) * n,
+                         routed + static_cast<size_t>(t) * n,
+                         out + static_cast<size_t>(t) * n, err)) return false;
+    }
+    return true;
+#else
+    if (il < 0 || il >= static_cast<int>(m.layers.size()) || n_tokens <= 0) {
+        err = "moe_forward_batch: bad arguments"; return false;
+    }
+    const LayerTensors& l = m.layers[static_cast<size_t>(il)];
+    if (!l.is_moe) { err = "moe_forward_batch: layer is not MoE"; return false; }
+    const int n_embd = m.hp.n_embd, n_exp = m.hp.n_expert, k = m.hp.n_expert_used;
+    const int latent_dim = m.hp.n_latent;
+    const int ff_exp = static_cast<int>(l.ffn_up_exps->dims[1]);
+    constexpr int TOPK = 10;
+    if (k != TOPK) { err = "moe_forward_batch: expected top-10"; return false; }
+    const size_t nt = static_cast<size_t>(n_tokens);
+    const size_t M = nt * TOPK;
+    std::vector<float> bias(static_cast<size_t>(n_exp));
+    if (!vector_f32(m, *l.ffn_exp_probs_b, bias.data(), n_exp, err)) return false;
+    std::vector<float> gate_w(static_cast<size_t>(n_embd * n_exp));
+    if (!vector_f32(m, *l.ffn_gate_inp, gate_w.data(), n_embd * n_exp, err)) return false;
+
+    std::vector<float> logits_all(nt * static_cast<size_t>(n_exp));
+    for (size_t t = 0; t < nt; ++t) {
+        const float* rt = routed + t * static_cast<size_t>(n_embd);
+        float* lt = logits_all.data() + t * static_cast<size_t>(n_exp);
+        for (int e = 0; e < n_exp; ++e) {
+            const float* row = gate_w.data() + static_cast<size_t>(e) * n_embd;
+            double acc = 0.0;
+            for (int i = 0; i < n_embd; ++i) acc += static_cast<double>(row[i]) * rt[i];
+            lt[e] = 1.0f / (1.0f + std::exp(-static_cast<float>(acc)));
+        }
+    }
+    std::vector<float> latent_all(nt * static_cast<size_t>(latent_dim));
+    if (!linear_mapped(m, *l.ffn_latent_down, routed, latent_all.data(), n_tokens, err)) return false;
+    std::vector<float> sh_up_all(nt * static_cast<size_t>(ff_exp));
+    std::vector<float> sh_act_all(nt * static_cast<size_t>(ff_exp));
+    if (!linear_mapped(m, *l.ffn_up_shexp, x, sh_up_all.data(), n_tokens, err)) return false;
+    linalg::relu_square_clamped_f32(sh_up_all.data(), sh_act_all.data(), nt * static_cast<size_t>(ff_exp), 16.0f);
+    if (!linear_mapped(m, *l.ffn_down_shexp, sh_act_all.data(), out, n_tokens, err)) return false;
+    std::vector<float> rnorm(static_cast<size_t>(latent_dim));
+    if (!vector_f32(m, *l.ffn_routed_norm, rnorm.data(), latent_dim, err)) return false;
+
+    std::vector<int> sel_all(M), ids(static_cast<size_t>(n_exp));
+    std::vector<float> weights_all(M);
+    for (size_t t = 0; t < nt; ++t) {
+        const float* logits = logits_all.data() + t * static_cast<size_t>(n_exp);
+        for (int e = 0; e < n_exp; ++e) ids[static_cast<size_t>(e)] = e;
+        std::stable_sort(ids.begin(), ids.end(), [&](int a, int b) {
+            return logits[a] + bias[static_cast<size_t>(a)] > logits[b] + bias[static_cast<size_t>(b)];
+        });
+        float sum = 0.0f;
+        for (int j = 0; j < TOPK; ++j) {
+            sel_all[t * TOPK + j] = ids[static_cast<size_t>(j)];
+            weights_all[t * TOPK + j] = logits[sel_all[t * TOPK + j]];
+            sum += weights_all[t * TOPK + j];
+        }
+        const float denom = std::max(sum, 6.103515625e-5f);
+        for (int j = 0; j < TOPK; ++j) weights_all[t * TOPK + j] *= m.hp.expert_weights_scale / denom;
+    }
+    const auto& ex = m.experts[static_cast<size_t>(il)];
+    const uint8_t* pu = m.ptr(*ex.up);
+    const uint8_t* pd = m.ptr(*ex.down);
+    if (!pu || !pd) { err = "moe_forward_batch: expert not mapped"; return false; }
+    std::vector<const uint8_t*> up_ptrs(M), down_ptrs(M);
+    std::vector<float> x_up(M * static_cast<size_t>(latent_dim));
+    for (size_t t = 0; t < nt; ++t) {
+        for (int j = 0; j < TOPK; ++j) {
+            const size_t i = t * TOPK + j;
+            const size_t e = static_cast<size_t>(sel_all[i]);
+            up_ptrs[i] = pu + e * ex.up_bytes_per_expert;
+            down_ptrs[i] = pd + e * ex.down_bytes_per_expert;
+            std::copy(latent_all.begin() + t * static_cast<size_t>(latent_dim),
+                      latent_all.begin() + (t + 1) * static_cast<size_t>(latent_dim),
+                      x_up.begin() + i * static_cast<size_t>(latent_dim));
+        }
+    }
+    std::vector<float> up_all(M * static_cast<size_t>(ff_exp));
+    std::vector<float> act_all(M * static_cast<size_t>(ff_exp));
+    std::vector<float> down_all(M * static_cast<size_t>(latent_dim));
+    const bool cpu_experts = std::getenv("LUONNOTAR_EXPERT_CPU") != nullptr;
+    if (cpu_experts) {
+        for (size_t i = 0; i < M; ++i) {
+            if (!linalg::mxfp4_gemv_avx2(up_ptrs[i], ff_exp, latent_dim,
+                                           x_up.data() + i * static_cast<size_t>(latent_dim),
+                                           up_all.data() + i * static_cast<size_t>(ff_exp))) return false;
+        }
+        linalg::relu_square_clamped_f32(up_all.data(), act_all.data(), M * static_cast<size_t>(ff_exp), 16.0f);
+        for (size_t i = 0; i < M; ++i) {
+            if (!linalg::mxfp4_gemv_avx2(down_ptrs[i], latent_dim, ff_exp,
+                                           act_all.data() + i * static_cast<size_t>(ff_exp),
+                                           down_all.data() + i * static_cast<size_t>(latent_dim))) return false;
+        }
+    } else {
+        if (!sycl_backend::gemv_multi(39, static_cast<int>(M), up_ptrs.data(), ff_exp, latent_dim,
+                                      x_up.data(), up_all.data(), err, true)) return false;
+        linalg::relu_square_clamped_f32(up_all.data(), act_all.data(), M * static_cast<size_t>(ff_exp), 16.0f);
+        if (!sycl_backend::gemv_multi(39, static_cast<int>(M), down_ptrs.data(), latent_dim, ff_exp,
+                                      act_all.data(), down_all.data(), err, true)) return false;
+    }
+    std::vector<float> normalized_all(nt * static_cast<size_t>(latent_dim));
+    for (size_t t = 0; t < nt; ++t) {
+        std::vector<float> agg(static_cast<size_t>(latent_dim), 0.0f);
+        for (int j = 0; j < TOPK; ++j) {
+            const size_t i = t * TOPK + j;
+            const float w = weights_all[i];
+            const float* dn = down_all.data() + i * static_cast<size_t>(latent_dim);
+            for (int d = 0; d < latent_dim; ++d) agg[static_cast<size_t>(d)] += w * dn[d];
+        }
+        linalg::rmsnorm_f32(agg.data(), rnorm.data(), latent_dim, m.hp.f_norm_rms_eps,
+                            normalized_all.data() + t * static_cast<size_t>(latent_dim));
+    }
+    std::vector<float> routed_out(nt * static_cast<size_t>(n_embd));
+    if (!linear_mapped(m, *l.ffn_latent_up, normalized_all.data(), routed_out.data(), n_tokens, err)) return false;
+    for (size_t i = 0; i < routed_out.size(); ++i) out[i] += routed_out[i];
+    return true;
+#endif
 }
 
 } // namespace luonnotar::mistral

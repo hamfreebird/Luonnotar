@@ -528,6 +528,22 @@ indexer top2048 等）一致。
   批量、无GPU gate/top-k；GDP/DSA状态/attention仍在CPU；128K prefill不可跑。
 - 证据：[moe-batch-projected.txt](moe-batch-projected.txt)。
 
+### 29. 跨token MoE专家assignment批量（第29轮）
+
+- SYCL批量MoE保留CPU gate路由；把M=n_tokens×10个(token,expert)分配聚合成
+  一个批量：每个assignment一行up输入(latent)，一次`gemv_multi(39,M,...,
+  per_slice_x=true)`做全部expert up，CPU激活后一次`gemv_multi`做全部down；
+  替代原先每token两次launch，显存权重仍由缓存管理。
+- 8token SYCL batch相对顺序：max_abs=0.014381、corr=0.99999904、
+  top10一致；batch_forward **2761.83ms**（上一轮3055.78ms，约1.11×），
+  整进程wall3.98s（上一轮4.30s，顺序6.24s）。
+- 32token重复模式批量5.78s/32=0.181s/token，相对8token的0.345s/token
+  约1.9× per-token改善（仅批量扩展，无顺序参考）。
+- 注意：尚未做专家桶矩阵块复用（同一专家被多token选中仍各算各的GEMV），
+  只是launch/assignment批量；距离128K仍远，下一步需真正按expert分桶的
+  M×K×N GEMM及GPU DSA/GDP状态内核。
+- 证据：[moe-batch-experts.txt](moe-batch-experts.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
