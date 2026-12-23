@@ -755,6 +755,18 @@ indexer top2048 等）一致。
 - 仍由GDP约5.0s、MoE约7.9s主导，128K不可跑。
 - 证据：[streamwrite-threadlocal.txt](streamwrite-threadlocal.txt)。
 
+### 45. double精度AVX2 exp多项式仍不能替代std::exp（第45轮）
+
+- 尝试用AVX2 double计算exp（degree-13 Taylor，r在[-ln2/2,ln2/2]，2^n位构造）
+  再转float sigmoid，希望bit-for-bit匹配标量std::exp(float)。
+- N8 batch_forward2148.52ms，但最终logits相对基线max_abs**12.6518**、
+  corr**-0.00767**、top10不一致。
+- 说明即使double精度exp转换到float，也不能在全部16896通道上与libm的
+  std::exp(float)逐位一致；极少数1ulp差异仍被GDP递推放大成完全发散。
+- 结论：除非能在整个输入范围内证明与std::exp(float) bit-exact，否则任何
+  exp近似/替代都不可用；保留标量std::exp。已回退，默认不变。
+- 证据：[sigmoid-double-exp-negative.txt](sigmoid-double-exp-negative.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
