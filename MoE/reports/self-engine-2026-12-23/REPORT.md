@@ -559,6 +559,21 @@ indexer top2048 等）一致。
   主导其余时间；128K必须配合大token chunk+GPU状态内核，同时显著增大平均桶长。
 - 证据：[moe-expert-buckets.txt](moe-expert-buckets.txt)。
 
+### 31. GPU GDP状态递推内核及其集成评估（第31轮）
+
+- 新增`sycl_backend::gdp_state_batch`：24 heads各一个WG128；每个WG按token
+  顺序在设备上循环全部n_tokens；各线程负责状态行，local memory缓存k/q向量，
+  完成decay、dot、rank-1更新和gdn输出。
+- 独立探针对拍CPU双精度参考：nt=8 gdn_maxdiff3.54e-8、state_maxdiff1.30e-8，
+  5.379ms/层；nt=64 gdn_maxdiff3.54e-8、state_maxdiff6.98e-9，25.159ms/层。
+- 曾接入gdp_forward_batch：N8 batch 3463.46ms（原3084.42ms）、N64
+  10675.26ms（原9938.16ms），且N8 max_abs0.01608，变慢且精度略差，已回退。
+  原因包括每层状态/输入拷贝、临时分配、host前后处理开销；当前批量规模下
+  CPU状态递推不是预想的主导瓶颈。
+- 内核保留为已验证构建块；下一步需持久设备状态/减少拷贝，同时攻DSA
+  attention/indexer和MoE计算；128K仍不可运行。
+- 证据：[gdp-state-gpu-kernel.txt](gdp-state-gpu-kernel.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

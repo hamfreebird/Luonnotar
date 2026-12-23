@@ -612,6 +612,92 @@ bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
     }
 }
 
+bool gdp_state_batch(const float* state_in, float* state_out, int heads, int d,
+                     int v, int r, const float* qn, const float* kn,
+                     const float* mixed, const float* beta, const float* g,
+                     int n_tokens, float* gdn_out, std::string& err) {
+    if (!state_in || !state_out || !qn || !kn || !mixed || !beta || !g || !gdn_out ||
+        heads != 24 || d != 128 || v != 64 || r != 3 || n_tokens <= 0) {
+        err = "gdp_state_batch: invalid geometry"; return false;
+    }
+    Runtime& rt = runtime(err);
+    if (!rt.ready) return false;
+    try {
+        sycl::queue& q = *rt.q;
+        const int channels = heads * (d + r * (d + v));
+        const size_t n_state = static_cast<size_t>(heads) * d * d;
+        const size_t n_qn = static_cast<size_t>(n_tokens) * heads * d;
+        const size_t n_kn = static_cast<size_t>(n_tokens) * r * heads * d;
+        const size_t n_mix = static_cast<size_t>(n_tokens) * channels;
+        const size_t n_beta = static_cast<size_t>(n_tokens) * r * heads;
+        const size_t n_g = static_cast<size_t>(n_tokens) * heads;
+        const size_t n_out = static_cast<size_t>(n_tokens) * heads * v;
+        float* ds = sycl::malloc_device<float>(n_state, q);
+        float* dqn = sycl::malloc_device<float>(n_qn, q);
+        float* dkn = sycl::malloc_device<float>(n_kn, q);
+        float* dmix = sycl::malloc_device<float>(n_mix, q);
+        float* dbeta = sycl::malloc_device<float>(n_beta, q);
+        float* dg = sycl::malloc_device<float>(n_g, q);
+        float* dout = sycl::malloc_device<float>(n_out, q);
+        if (!ds || !dqn || !dkn || !dmix || !dbeta || !dg || !dout) {
+            err = "gdp_state_batch: device allocation failed"; return false;
+        }
+        q.memcpy(ds, state_in, n_state * sizeof(float));
+        q.memcpy(dqn, qn, n_qn * sizeof(float));
+        q.memcpy(dkn, kn, n_kn * sizeof(float));
+        q.memcpy(dmix, mixed, n_mix * sizeof(float));
+        q.memcpy(dbeta, beta, n_beta * sizeof(float));
+        q.memcpy(dg, g, n_g * sizeof(float));
+        const int WG = 128;
+        q.submit([&](sycl::handler& h) {
+            sycl::local_accessor<float, 1> kcur(d, h);
+            h.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(heads) * WG), sycl::range<1>(WG)),
+                           [=](sycl::nd_item<1> it) {
+                const int hd = static_cast<int>(it.get_group(0));
+                const int tid = static_cast<int>(it.get_local_linear_id());
+                float* S = ds + static_cast<size_t>(hd) * d * d;
+                for (int t = 0; t < n_tokens; ++t) {
+                    for (int st = 0; st < r; ++st) {
+                        const float decay = st == 0 ? sycl::exp(dg[static_cast<size_t>(t) * heads + hd]) : 1.0f;
+                        float* row = S + static_cast<size_t>(tid) * d;
+                        for (int i = 0; i < d; ++i) row[i] *= decay;
+                        const float* kt = dkn + static_cast<size_t>(t) * r * heads * d +
+                                           static_cast<size_t>(st) * heads * d + static_cast<size_t>(hd) * d;
+                        for (int i = tid; i < d; i += WG) kcur[i] = kt[i];
+                        it.barrier(sycl::access::fence_space::local_space);
+                        float dot = 0.0f;
+                        for (int i = 0; i < d; ++i) dot += row[i] * kcur[i];
+                        float vv = 0.0f;
+                        if (tid < v) {
+                            vv = dmix[static_cast<size_t>(t) * channels + static_cast<size_t>(heads) * d * (1 + r) +
+                                      static_cast<size_t>(st) * heads * v + static_cast<size_t>(hd) * v + tid];
+                        }
+                        const float b = dbeta[static_cast<size_t>(t) * r * heads + static_cast<size_t>(st) * heads + hd];
+                        const float delta = (vv - dot) * b;
+                        for (int i = 0; i < d; ++i) row[i] += delta * kcur[i];
+                        if (st == r - 1 && tid < v) {
+                            const float* qrow = dqn + static_cast<size_t>(t) * heads * d + static_cast<size_t>(hd) * d;
+                            float dq = 0.0f;
+                            for (int i = 0; i < d; ++i) dq += row[i] * qrow[i];
+                            dout[static_cast<size_t>(t) * heads * v + static_cast<size_t>(hd) * v + tid] = dq * (1.0f / 11.3137085f);
+                        }
+                        it.barrier(sycl::access::fence_space::local_space);
+                    }
+                }
+            });
+        }).wait();
+        q.memcpy(state_out, ds, n_state * sizeof(float));
+        q.memcpy(gdn_out, dout, n_out * sizeof(float));
+        q.wait();
+        sycl::free(ds, q); sycl::free(dqn, q); sycl::free(dkn, q); sycl::free(dmix, q);
+        sycl::free(dbeta, q); sycl::free(dg, q); sycl::free(dout, q);
+        return true;
+    } catch (const std::exception& e) {
+        err = std::string("gdp_state_batch failed: ") + e.what();
+        return false;
+    }
+}
+
 struct DeviceSlice {
     const uint8_t* w;
     const float* x;

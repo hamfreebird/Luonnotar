@@ -45,4 +45,14 @@ bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
                          const int* counts, int n_buckets, int64_t rows,
                          int64_t cols, const float* x, float* y, std::string& err);
 
+// Batched GDP Householder delta-net state update on the device.
+// state: [heads][d][d] in/out; qn: [tokens][heads*d];
+// kn: [tokens][r*heads*d] (substep-major); mixed: [tokens][channels];
+// beta: [tokens][r*heads] (substep-major); g: [tokens][heads];
+// gdn_out: [tokens][heads*v]. heads=24,d=128,v=64,r=3.
+bool gdp_state_batch(const float* state_in, float* state_out, int heads, int d,
+                     int v, int r, const float* qn, const float* kn,
+                     const float* mixed, const float* beta, const float* g,
+                     int n_tokens, float* gdn_out, std::string& err);
+
 } // namespace luonnotar::sycl_backend
