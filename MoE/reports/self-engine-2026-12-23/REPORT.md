@@ -253,6 +253,29 @@ indexer top2048 等）一致。
   缓存调度。这不是端到端15 tok/s证据。
 - 证据：[sycl-expert-batch-first.txt](sycl-expert-batch-first.txt)。
 
+### 13. SYCL完整Mistral Session首次跑通（第13轮）
+
+- `runtime/include/luonnotar/sycl_gemv.hpp`、`src/sycl_gemv.cpp`：
+  实现F32/F16/Q4_K/Q6_K/MXFP4通用SYCL GEMV，并在`LUONNOTAR_USE_SYCL`构建里
+  把`linear_raw_f32`的全部单token矩阵乘接到GPU；CPU-only工具仍可用普通构建。
+- `scripts/build_sycl_session.bat`用`icpx -fsycl -O3 -DLUONNOTAR_USE_SYCL`编译
+  全部自研源码（GGUF/模型/GDP/DSA/MoE/Session）成一个独立可执行文件。
+- 新增简单的LRU设备权重缓存（默认5000MB，可由`LUONNOTAR_SYCL_CACHE_MB`调整），
+  并在MoE中把10个选中专家的up/down分别用`gemv_multi`一次内核调用完成：
+  每token SYCL GEMV调用数从945降到441；三个token的统计为
+  calls=1323 hits=1136 misses=1699 upload_mb=4640.3 gemv_ms=2908.9。
+- 实测：
+  - token1 logits与llama.cpp Vulkan top10完全相同，max_abs=0.00599694，
+    corr=0.99999964；
+  - 首token首次运行约2.96–3.06s（含初始化/JIT/上传）；
+  - 三token总耗时4.73s（上一版无批量缓存为5.85s），token2+3的GEMV约
+    590 ms/token，端到端约0.89s/token；
+  - CPU参考仍约8.3s/token。当前仍离0.0667s/token（15 tok/s）约13倍。
+- 期间修复了`gemv_multi` down投影的错误：不同专家的down输入激活不同，
+  已加per-slice-x支持；修复后token1 top10恢复与参考一致。
+- 证据：[sycl-session-first.txt](sycl-session-first.txt)。
+- 另：固定6-token prompt的top1仍为5/6（上一轮结果）；性能优化未改变正确性结论。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

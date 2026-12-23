@@ -7,6 +7,10 @@
 #include <cmath>
 #include <vector>
 
+#ifdef LUONNOTAR_USE_SYCL
+#include "luonnotar/sycl_gemv.hpp"
+#endif
+
 namespace luonnotar::mistral {
 
 bool moe_forward(const Model& m, int il, const float* x, const float* routed,
@@ -61,6 +65,32 @@ bool moe_forward(const Model& m, int il, const float* x, const float* routed,
     std::vector<float> latent(static_cast<size_t>(latent_dim));
     if (!linear_mapped(m, *l.ffn_latent_down, routed, latent.data(), 1, err)) return false;
     std::vector<float> agg(static_cast<size_t>(latent_dim), 0.0f);
+#ifdef LUONNOTAR_USE_SYCL
+    {
+        const auto& ex = m.experts[static_cast<size_t>(il)];
+        std::vector<const uint8_t*> up_ptrs(TOPK), down_ptrs(TOPK);
+        const uint8_t* pu = m.ptr(*ex.up);
+        const uint8_t* pd = m.ptr(*ex.down);
+        if (!pu || !pd) { err = "moe_forward: expert not mapped"; return false; }
+        for (int j = 0; j < TOPK; ++j) {
+            const size_t e = static_cast<size_t>(sel[static_cast<size_t>(j)]);
+            up_ptrs[static_cast<size_t>(j)] = pu + e * ex.up_bytes_per_expert;
+            down_ptrs[static_cast<size_t>(j)] = pd + e * ex.down_bytes_per_expert;
+        }
+        std::vector<float> up_all(static_cast<size_t>(TOPK * ff_exp));
+        std::vector<float> act_all(static_cast<size_t>(TOPK * ff_exp));
+        std::vector<float> down_all(static_cast<size_t>(TOPK * latent_dim));
+        if (!sycl_backend::gemv_multi(39, TOPK, up_ptrs.data(), ff_exp, latent_dim,
+                                      latent.data(), up_all.data(), err)) return false;
+        linalg::relu_square_clamped_f32(up_all.data(), act_all.data(), TOPK * ff_exp, 16.0f);
+        if (!sycl_backend::gemv_multi(39, TOPK, down_ptrs.data(), latent_dim, ff_exp,
+                                      act_all.data(), down_all.data(), err, true)) return false;
+        for (int j = 0; j < TOPK; ++j) {
+            const float w = weights[static_cast<size_t>(j)];
+            for (int d = 0; d < latent_dim; ++d) agg[static_cast<size_t>(d)] += w * down_all[static_cast<size_t>(j * latent_dim + d)];
+        }
+    }
+#else
     std::vector<float> up(static_cast<size_t>(ff_exp));
     std::vector<float> act(static_cast<size_t>(ff_exp));
     std::vector<float> down(static_cast<size_t>(latent_dim));
@@ -82,6 +112,7 @@ bool moe_forward(const Model& m, int il, const float* x, const float* routed,
         const float w = weights[static_cast<size_t>(j)];
         for (int d = 0; d < latent_dim; ++d) agg[static_cast<size_t>(d)] += w * down[static_cast<size_t>(d)];
     }
+#endif
     std::vector<float> rnorm(static_cast<size_t>(latent_dim));
     if (!vector_f32(m, *l.ffn_routed_norm, rnorm.data(), latent_dim, err)) return false;
     std::vector<float> normalized(static_cast<size_t>(latent_dim));

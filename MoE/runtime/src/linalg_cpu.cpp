@@ -4,6 +4,10 @@
 #include <cmath>
 #include <vector>
 
+#ifdef LUONNOTAR_USE_SYCL
+#include "luonnotar/sycl_gemv.hpp"
+#endif
+
 namespace luonnotar::linalg {
 
 bool type_from_gguf(uint32_t type_id, quant::Type& out) {
@@ -23,6 +27,24 @@ bool linear_raw_f32(quant::Type type, const uint8_t* src, int64_t rows, int64_t 
     if (!src || !x || !y || rows <= 0 || cols <= 0 || n_tokens <= 0) {
         err = "linear_raw_f32: invalid arguments"; return false;
     }
+#ifdef LUONNOTAR_USE_SYCL
+    if (n_tokens == 1) {
+        uint32_t ggml_type = 0xffffffffu;
+        switch (type) {
+            case quant::Type::F32: ggml_type = 0; break;
+            case quant::Type::F16: ggml_type = 1; break;
+            case quant::Type::Q4_K: ggml_type = 12; break;
+            case quant::Type::Q6_K: ggml_type = 14; break;
+            case quant::Type::MXFP4: ggml_type = 39; break;
+            default: break;
+        }
+        if (ggml_type != 0xffffffffu) {
+            std::string sycl_err;
+            if (sycl_backend::gemv_raw(ggml_type, src, rows, cols, x, y, sycl_err)) return true;
+            if (!sycl_err.empty()) { err = sycl_err; return false; }
+        }
+    }
+#endif
     const size_t row_bytes = quant::row_bytes(type, cols);
     if (row_bytes == 0) { err = "linear_raw_f32: unsupported row geometry"; return false; }
     std::vector<float> row(static_cast<size_t>(cols));

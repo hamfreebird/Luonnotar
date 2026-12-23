@@ -1,0 +1,24 @@
+First full 40-layer self-written SYCL Mistral session (no ggml/oneMKL/oneDNN):
+All GEMVs whose n_tokens==1 dispatch to self-written SYCL kernels:
+F32/F16/Q4_K/Q6_K/MXFP4. Other ops remain self-written CPU (norm/GDP/DSA/maps).
+Build: icpx -fsycl -O3 -DLUONNOTAR_USE_SYCL via build_sycl_session.bat.
+
+token 1 (BOS), 262144 logits:
+  top10: [1035,1468,1377,8058,1832,15647,1091,1045,68287,78332]
+  llama.cpp Vulkan top10 identical; top1=1035
+  max_abs vs llama = 0.00599694; corr=0.9999996394
+  max_abs vs CPU self = 0.00309193; corr=0.9999999132
+  elapsed (first call, includes init/JIT) = 3.06 s (before batching) / 2.96 s (after)
+
+After LRU GPU weight cache and batched 10-expert up/down:
+  token1+token1035+token1032 three tokens, LUONNOTAR_SYCL_STATS=1:
+  elapsed total 4.73 s
+  sycl_stats calls=1323 hits=1136 misses=1699 upload_mb=4640.3 gemv_ms=2908.9
+  => 441 gemv dispatches/token; ~590 ms/token in SYCL GEMV over tokens 2+3.
+Two-token state test passed; logits top5 equal CPU and llama reference.
+
+The cache is a simple 5000MB LRU (env LUONNOTAR_SYCL_CACHE_MB); no SSD/expert
+scheduler yet. All GEMVs still use a per-call upload/copy path if missing and
+441 launches/token remains a major overhead. NOT near 15 tok/s; target needs
+batch/fuse non-expert projections, persistent buffers and a real VRAM/RAM/SSD
+expert cache. This run includes first-call init/JIT in elapsed numbers.
