@@ -1,0 +1,75 @@
+# Mistral 128K 自研引擎状态（2026-12-24，第61轮交接）
+
+## 目标状态
+
+- 目标仍为 active，未完成，不得标记 complete。
+- 最新代码提交以 git log 为准（本文件写入时为 `f9bfe31`）。
+- Qwen4 按要求冻结。
+
+## 验收目标（用户确认）
+
+- Mistral 5 Nano 95B-A7B Q4_K_M
+- 总上下文窗口 131072 tokens
+- 固定负载：[fixture-128k.json](../../bench/fixtures/fixture-128k.json)
+  - Q1完整prompt 130048 tokens；headroom 1024；长文档250215字符
+  - 旧290条真实历史+旧三题；文档由仓库既有中文报告汇编
+- 只有Q1冷启动：`(prefill+生成 tokens)/总墙钟 >= 15`
+- Q2/Q3正常prompt caching；每题max_tokens=256；不用context shift；严格SSE
+- 质量：相对本地llama.cpp Vulkan，逐位置top1>=99% + 人工rubric
+
+## 已交付组件
+
+- 自研GGUF v3解析、53GB只读mmap、Mistral模型/层张量校验
+- 自研Q4_K/Q6_K/Q5_0/MXFP4反量化、自研线性/RMSNorm/激活
+- 自研Mistral GPT2 byte-level BPE（262144 tokens、532391 merges，
+  tekken-num3预分词）；8个测试串与llama.cpp /tokenize逐ID一致
+- 自研chat模板
+- 自研完整Session：三流残差、GDP/DSA/MoE/dense/output head
+- 自研SYCL GEMV/GEMM、权重LRU缓存、多token批量状态更新
+- 自研HTTP SSE服务器（/health /v1/models /tokenize /v1/chat/completions，
+  SSE content/usage/finish/[DONE]，greedy，token级prompt cache）
+- 128K固定fixture + 构建脚本 + 严格SSE harness
+- layer-major长上下文prefill（同层跨chunk复用VRAM专家权重）
+- F16C/AVX2 stream_write舍入向量化、OpenMP长上下文DSA head并行、
+  长历史indexer缓冲/投影批量与nth_element top-K
+
+## 当前实测性能（必须区分合成与真实输入）
+
+- 重复token pattern的N256 tiled数字(17-19tok/s)是**合成**：只选中少量专家，
+  不能代表真实输入。
+- 随机token（seed20261224）原GEMM：
+  - N256：29.37s → 8.72 tok/s prefill-only
+  - N1024 layer-major chunk256、OMP6：100.96s → 10.14 tok/s prefill-only
+    （阶段：attn 40.1s、MoE 58.9s、dense 4.1s、write 1.9s）
+- N1024 chunk512 116.32s（更慢）；暂保持chunk256。
+- 小fixture HTTP SSE冒烟：Q1 prompt150 cached0 prefill29.264s；
+  Q2 prompt161 cached154 prefill2.104s（验证SSE缓存/layer-major）。
+- N2304重复token层主序可越过top2048并运行，但CPU attention/indexer已主导；
+  128K从未实际运行。
+
+## 未完成/阻塞
+
+- 128K冷prefill从未跑通；15 tok/s总口径未达到
+- 逐位置top1>=99%未验证；早期固定6位置曾仅5/6
+- 无GPU DSA attention/indexer；CPU indexer为O(N²)
+- 无GPU MoE专家GEMM；MoE真实随机输入约59s/N1024
+- GDP conv/state仍在CPU；sigmoid必须保持libm逐位一致（近似会经递推放大）
+- tiled GEMM默认关闭：随机N256 top10失配且更慢
+- 没有严格128K验收结果、人工rubric
+
+## 最近关键证据
+
+- [REPORT.md](REPORT.md)（按轮记录）
+- [random-token-n256-reality-check.txt](random-token-n256-reality-check.txt)
+- [random-1024-layer-major.txt](random-1024-layer-major.txt)
+- [random-1024-phase-trace.txt](random-1024-phase-trace.txt)
+- [harness-smoke.txt](harness-smoke.txt)
+- [sigmoid-approximation与tiled精度负结果记录](sigmoid-approx-sensitivity.txt)
+
+## 下一步优先级
+
+1. GPU DSA indexer/key score/top-K/attention（128K必需品）
+2. GPU MoE专家GEMM与调度（真实随机N1024的~56%时间）
+3. GPU GDP conv/state（保持与std::exp数值一致）
+4. 128K真实内存/时间验证与严格harness执行
+5. 质量逐位置top1验证与人工rubric
