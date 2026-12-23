@@ -1,6 +1,7 @@
 #include <sycl/sycl.hpp>
 
 #include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -110,7 +111,11 @@ int main(int argc, char** argv) {
         q.memcpy(dw, w.data(), w.size()).wait();
         q.memcpy(dx, x.data(), x.size() * sizeof(float)).wait();
         const size_t row_bytes = static_cast<size_t>(cols) / be * bb;
-        const int WG = type == "mxfp4" ? 64 : 128;
+        int WG = type == "mxfp4" ? 128 : 128;
+        if (const char* env = std::getenv("SYCL_WG")) {
+            const int v = std::atoi(env);
+            if (v == 32 || v == 64 || v == 128 || v == 256 || v == 512) WG = v;
+        }
         auto launch = [&]() {
             q.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(rows) * WG), sycl::range<1>(WG)),
                            [=](sycl::nd_item<1> it) {
@@ -119,11 +124,21 @@ int main(int argc, char** argv) {
                 const uint8_t* wr = dw + static_cast<size_t>(row) * row_bytes;
                 float acc = 0.0f;
                 const int nblocks = cols / be;
-                for (int blk = 0; blk < nblocks; ++blk) {
-                    const uint8_t* b = wr + static_cast<size_t>(blk) * bb;
-                    for (int j = tid; j < be; j += WG) {
-                        float we = type_id == 0 ? q4k_elem(b, j) : type_id == 1 ? q6k_elem(b, j) : mxfp4_elem(b, j);
-                        acc += we * dx[blk * be + j];
+                if (type_id == 2) {
+                    // MXFP4 blocks are only 32 wide: flatten columns so every
+                    // thread in the workgroup participates across blocks.
+                    for (int col = tid; col < cols; col += WG) {
+                        const int blk = col / 32;
+                        const int elem = col & 31;
+                        acc += mxfp4_elem(wr + static_cast<size_t>(blk) * bb, elem) * dx[col];
+                    }
+                } else {
+                    for (int blk = 0; blk < nblocks; ++blk) {
+                        const uint8_t* b = wr + static_cast<size_t>(blk) * bb;
+                        for (int j = tid; j < be; j += WG) {
+                            float we = type_id == 0 ? q4k_elem(b, j) : q6k_elem(b, j);
+                            acc += we * dx[blk * be + j];
+                        }
                     }
                 }
                 const float total = sycl::reduce_over_group(it.get_group(), acc, sycl::plus<float>());

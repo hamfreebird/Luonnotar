@@ -238,6 +238,21 @@ indexer top2048 等）一致。
   shared/gate/latent/dense算子，也不是端到端15 tok/s证据。当前完整自研Session
   仍走CPU naive参考内核（约8.3s/token）；目标性能优化刚开始。
 
+### 12. SYCL批量10专家MXFP4 GEMV（第12轮）
+
+- 将真实Mistral层3 MoE选中的10个专家
+  `[121,510,294,203,183,45,89,444,462,345]` 的up/down切片分别连续拼接，
+  用一次SYCL内核调用计算10个专家的投影（而不是逐专家10次kernel）：
+  - up：40960×768，16,711,680字节，WG=128，0.3280 ms → effective 51.46 GB/s；
+  - down：7680×4096，16,711,680字节，WG=128，0.3152 ms → effective 53.16 GB/s；
+  - WG=256/512更慢（up 40.79/29.89GB/s，down 48.26/42.91GB/s）。
+- MXFP4改为按列扁平映射（32元素block，WG128），单专家数值对拍
+  max_abs=7.15e-7，allclose=True。
+- 注意：仍是**VRAM常驻权重**、不含路由/激活/累加/shared/dense/上传/状态
+  的纯kernel吞吐；全部routed专家49.6GB不可能放进8GB显存，必须实现GPU/RAM/SSD
+  缓存调度。这不是端到端15 tok/s证据。
+- 证据：[sycl-expert-batch-first.txt](sycl-expert-batch-first.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

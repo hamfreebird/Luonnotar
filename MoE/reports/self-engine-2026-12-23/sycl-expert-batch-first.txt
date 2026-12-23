@@ -1,0 +1,13 @@
+Self-written SYCL MXFP4 batched-expert GEMV on Arc A750:
+Prepared the 10 Mistral layer-3 experts selected by the MoE probe
+[121,510,294,203,183,45,89,444,462,345], concatenated each up/down slice.
+One kernel call now computes all 10 experts' up (or down) projections:
+  up   : 10*4096 rows x 768 cols, 16,711,680 B; WG=128; 0.3280 ms -> 51.46 GB/s
+  down : 10*768 rows x 4096 cols, 16,711,680 B; WG=128; 0.3152 ms -> 53.16 GB/s
+  (WG256 slower: up 40.79 GB/s, down 48.26 GB/s; WG512 slower still)
+Correctness after flattening MXFP4 columns, WG=128, single expert:
+  max_abs=7.1525574e-07 allclose=True
+This is still a VRAM-resident weight benchmark: it excludes uploads, routing,
+soft-clamp, accumulation, shared expert, dense ops, KV/GDP state and all 28 layers.
+It is not an end-to-end token rate. The target still needs GPU/RAM/SSD cache
+management: all 49.6GB routed experts cannot be resident in the 8GB A750.
