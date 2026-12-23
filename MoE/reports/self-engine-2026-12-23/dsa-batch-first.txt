@@ -1,0 +1,16 @@
+Round 25: self-written multi-token DSA prefill step.
+API: mistral::dsa_forward_batch(model, il, x[n_tokens][n_embd], n_tokens,
+                              DsaState&, out, err, topk_override)
+ - q/k/v/indexer_k/wo projections are batched over n_tokens; SYCL n_tokens>1
+   uses gemm_raw.
+ - indexer key LayerNorm, persistent K/V/indexer caches, causal/top-k selection
+   and 16-head attention are applied token by token in order on the same
+   DsaState, preserving sequential semantics.
+Probe: dsa_batch_probe layer 3 (DSA), deterministic sin input:
+  ntok=2 (all-key attention): out/k/v/indexer maxdiff = 0, n_kv=2
+  ntok=6 with topk_override=4 (indexer top-k path active at n_kv>4):
+      out/k/v/indexer maxdiff = 0, n_kv=6
+CPU build bit-exact vs sequential dsa_forward; full SYCL session build passes.
+Limits: still not integrated into a layer-major batch Session; top-k/attention
+is still a scalar CPU per-token loop (O(n_kv) per token, quadratic across 128K),
+and DSA indexer q/proj per token are not batched. 128K prefill not runnable.

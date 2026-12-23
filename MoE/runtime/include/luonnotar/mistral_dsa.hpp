@@ -35,4 +35,10 @@ bool dsa_forward(const Model& m, int il, const float* x, DsaState& state,
                  float* out, std::string& err, DsaTrace* trace = nullptr,
                  int topk_override = 0);
 
+// Multi-token DSA prefill step: q/k/v/indexer_k/wo projections are batched;
+// cache append, top-2048 indexer selection and causal attention are applied
+// token by token in order so the persistent DSA state semantics are identical.
+bool dsa_forward_batch(const Model& m, int il, const float* x, int n_tokens,
+                       DsaState& state, float* out, std::string& err, int topk_override = 0);
+
 } // namespace luonnotar::mistral

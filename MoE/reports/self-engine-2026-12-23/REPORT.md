@@ -467,6 +467,23 @@ indexer top2048 等）一致。
   Session，再把GDP/DSA状态递推与attention迁到GPU kernel。
 - 证据：[gdp-batch-first.txt](gdp-batch-first.txt)。
 
+### 25. 批量DSA前向步骤（第25轮）
+
+- 新增`dsa_forward_batch(model,il,x,n_tokens,DsaState&,out,err,topk_override)`：
+  q/k/v/indexer_k/wo投影批量（SYCL n_tokens>1走gemm_raw）；indexer key
+  LayerNorm、持久K/V/indexer缓存追加、因果/top-k选择和16-head attention
+  按token顺序作用在同一DsaState，保持顺序语义。
+- `dsa_batch_probe`对拍层3：
+  - ntok=2全key注意力：out/k/v/indexer maxdiff均=0，n_kv=2；
+  - ntok=6+topk_override=4（n_kv>4触发indexer top-k）：out/k/v/indexer
+    maxdiff均=0，n_kv=6。
+  CPU构建位级一致，完整SYCL Session构建也通过。
+- 局限：尚未接入层主序批量Session；top-k/attention仍是CPU逐token标量循环
+  （128K下按上下文长度平方增长），indexer q/proj仍未批量；128K prefill不可跑。
+  下一步需实现批量MoE并接入forward_tokens，再把DSA attention/indexer与
+  GDP递推移到GPU kernel。
+- 证据：[dsa-batch-first.txt](dsa-batch-first.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
