@@ -574,6 +574,17 @@ indexer top2048 等）一致。
   attention/indexer和MoE计算；128K仍不可运行。
 - 证据：[gdp-state-gpu-kernel.txt](gdp-state-gpu-kernel.txt)。
 
+### 32. CPU DSA attention的AVX2负实验（第32轮）
+
+- float AVX2点积+float FMA加权：8token batch max_abs0.16257、
+  corr0.9998255、**top10不一致**，质量不可接受；N8 3337.92ms/N64 10175.13ms，
+  也不比基线快。已拒绝。
+- 保留双精度语义的AVX2 double点积（float→double转换+__m256d FMA），加权
+  仍用原float路径：N8 max_abs0.00584507、top10一致；但N8 3188.22ms
+  (基线3084.42ms)、N64 10069.91ms(基线9938.16ms)，慢3–4%。
+  说明icpx对原双精度循环已优化得较好，转换开销反而吃亏；已回退。
+- 证据：[dsa-attn-avx2-negative.txt](dsa-attn-avx2-negative.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral
