@@ -953,6 +953,19 @@ indexer top2048 等）一致。
   尚无完整128K结果。基线先记录，之后再做优化。
 - 证据：[fixture-128k-prefix-baseline.txt](fixture-128k-prefix-baseline.txt)。
 
+### 70. 用户新优先：16K prefill>=200tok/s；停止N32768基线（第70轮）
+
+- 用户最新指令：先暂停完整128K/长分段基线，先在16K上下文prefill提速到
+  至少200tok/s，再继续128K目标。已停止N32768后台运行并释放内存；Goal已
+  更新（revision12）记录中间门槛。
+- 当前真实fixture前缀N16384引擎prefill-only实测11.98tok/s（1367.535s），
+  到200tok/s需约16.7×提升；完整128K/Decode暂缓。
+- 首个实验：专家桶GEMM WG128→WG32。N8重复pattern batch2795.36→5253.25ms
+  （约1.88×更慢）；logits top1/top10一致，max_abs0.00533。已恢复WG128。
+- 结论：仅靠WG大小调参远不足以16K 200tok/s；下一步需重构GPU MoE/attention
+  或找到数量级优化。
+- 证据：[wg32-expert-bucket-negative.txt](wg32-expert-bucket-negative.txt)。
+
 ### 69. N16384真实fixture分段完成（第69轮）
 
 - N16384后台运行约22.79min后正常完成：

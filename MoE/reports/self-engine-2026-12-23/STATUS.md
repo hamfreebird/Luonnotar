@@ -43,8 +43,9 @@
   prefill-only，非严格HTTP Q1）：N2048 209953.68ms→9.75tok/s；
   N2304 242230.64ms→9.51tok/s；N4096 391039.56ms→10.47tok/s；
   N8192 705514.75ms→11.61tok/s；N16384 1367535.38ms→11.98tok/s；
-  N32768运行中。目标Prefill>=221.1、
-  Decode>=15.4（严格HTTP Q1）；
+  N32768已按用户新指示停止。用户当前优先：先使16K prefill>=200tok/s，
+  之后才继续完整128K目标。最终目标Prefill>=221.1、Decode>=15.4
+  （严格HTTP Q1）；
   当前离目标仍一个数量级以上，且没有完整128K/Decode基线。
 - 重复token pattern的N256 tiled数字(17-19tok/s)是**合成**：只选中少量专家，
   不能代表真实输入。

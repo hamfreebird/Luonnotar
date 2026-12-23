@@ -1,0 +1,9 @@
+Round 70: user reprioritized16K-context prefill>=200 tok/s first; stopped the
+N32768 baseline run and started optimization experiments.
+Expert bucket kernel WG size experiment:
+ - Original WG128, N8 repeated pattern batch2795.36ms.
+ - WG32: batch5253.25ms (~1.88x slower), final logits top1/top10 same,
+   max_abs0.00533/corr0.99999969.
+ - WG32 increases per-thread serial columns and reduces parallel work; slower.
+ - Reverted to WG128. This alone cannot approach 200tok/s (need ~16.7x from
+   measured N16384 11.98tok/s).
