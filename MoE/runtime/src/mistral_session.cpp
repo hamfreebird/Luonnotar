@@ -234,9 +234,14 @@ bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chu
     if (tokens.empty()) return true;
     if (chunk <= 0) chunk = 256;
     const int total = static_cast<int>(tokens.size());
+    const auto lm_t0 = std::chrono::steady_clock::now();
+    double lm_embed = 0, lm_read = 0, lm_attn = 0, lm_ffn = 0, lm_write = 0, lm_moe = 0, lm_dense = 0;
+    auto lm_tick = []() { return std::chrono::steady_clock::now(); };
+    auto lm_secs = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
     const int n = m_->hp.n_embd, ns = m_->hp.n_stream;
     const size_t sstride = static_cast<size_t>(ns) * static_cast<size_t>(n);
     std::vector<float> streams_all(static_cast<size_t>(total) * sstride);
+    auto lm_e0 = lm_tick();
     std::vector<float> emb(static_cast<size_t>(n));
     for (int t = 0; t < total; ++t) {
         if (!embedding_row(*m_, tokens[static_cast<size_t>(t)], emb.data(), err)) return false;
@@ -245,6 +250,7 @@ bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chu
             for (int i = 0; i < n; ++i)
                 dst[static_cast<size_t>(i * ns + s)] = emb[static_cast<size_t>(i)];
     }
+    lm_embed += lm_secs(lm_e0, lm_tick());
     const size_t cn = static_cast<size_t>(chunk) * n;
     const size_t cs = static_cast<size_t>(chunk) * sstride;
     std::vector<float> attn_in(cn), shortcut(cn), attn_out(cn), ffn_in(cn), ffn_out(cn), next_streams(cs);
@@ -254,6 +260,7 @@ bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chu
         for (int start = 0; start < total; start += chunk) {
             const int N = std::min(chunk, total - start);
             float* chunk_streams = streams_all.data() + static_cast<size_t>(start) * sstride;
+            auto lm_p0 = lm_tick();
             for (int t = 0; t < N; ++t) {
                 if (!stream_read(*m_, *l.hc_attn_read, *l.attn_norm,
                                  chunk_streams + static_cast<size_t>(t) * sstride,
@@ -266,11 +273,15 @@ bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chu
                                      shortcut.data() + static_cast<size_t>(t) * n, err)) return false;
                 }
             }
+            lm_read += lm_secs(lm_p0, lm_tick());
+            auto lm_p1 = lm_tick();
             if (m_->hp.is_recurrent[il]) {
                 if (!gdp_forward_batch(*m_, il, attn_in.data(), N, gdp_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
             } else {
                 if (!dsa_forward_batch(*m_, il, attn_in.data(), N, dsa_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
             }
+            lm_attn += lm_secs(lm_p1, lm_tick());
+            auto lm_p2 = lm_tick();
             for (int t = 0; t < N; ++t) {
                 if (!stream_write(*m_, *l.hc_attn_mix, *l.hc_attn_write,
                                   chunk_streams + static_cast<size_t>(t) * sstride,
@@ -278,17 +289,27 @@ bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chu
                                   next_streams.data() + static_cast<size_t>(t) * sstride, err)) return false;
             }
             std::copy(next_streams.begin(), next_streams.begin() + static_cast<size_t>(N) * sstride, chunk_streams);
+            lm_write += lm_secs(lm_p2, lm_tick());
             if (!l.has_ffn) continue;
+            auto lm_p3 = lm_tick();
             for (int t = 0; t < N; ++t) {
                 if (!stream_read(*m_, *l.hc_ffn_read, *l.ffn_norm,
                                  chunk_streams + static_cast<size_t>(t) * sstride,
                                  ffn_in.data() + static_cast<size_t>(t) * n, err)) return false;
             }
+            lm_read += lm_secs(lm_p3, lm_tick());
+            auto lm_p4 = lm_tick();
             if (has_shortcut) {
+                auto lm_m = lm_tick();
                 if (!moe_forward_batch(*m_, il, ffn_in.data(), shortcut.data(), N, ffn_out.data(), err)) return false;
+                lm_moe += lm_secs(lm_m, lm_tick());
             } else {
+                auto lm_d = lm_tick();
                 if (!dense_ffn_forward_batch(*m_, il, ffn_in.data(), N, ffn_out.data(), err)) return false;
+                lm_dense += lm_secs(lm_d, lm_tick());
             }
+            lm_ffn += lm_secs(lm_p4, lm_tick());
+            auto lm_p5 = lm_tick();
             for (int t = 0; t < N; ++t) {
                 if (!stream_write(*m_, *l.hc_ffn_mix, *l.hc_ffn_write,
                                   chunk_streams + static_cast<size_t>(t) * sstride,
@@ -296,11 +317,18 @@ bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chu
                                   next_streams.data() + static_cast<size_t>(t) * sstride, err)) return false;
             }
             std::copy(next_streams.begin(), next_streams.begin() + static_cast<size_t>(N) * sstride, chunk_streams);
+            lm_write += lm_secs(lm_p5, lm_tick());
         }
     }
     std::copy(streams_all.begin() + static_cast<size_t>(total - 1) * sstride,
               streams_all.begin() + static_cast<size_t>(total) * sstride, streams_.begin());
     steps_ += total;
+    if (std::getenv("LUONNOTAR_SESSION_TRACE")) {
+        std::fprintf(stderr, "session_layer_major N=%d chunk=%d embed=%.2f read=%.2f attn=%.2f ffn=%.2f moe=%.2f dense=%.2f write=%.2f total=%.2f ms\n",
+                     total, chunk, lm_embed * 1000.0, lm_read * 1000.0, lm_attn * 1000.0, lm_ffn * 1000.0,
+                     lm_moe * 1000.0, lm_dense * 1000.0, lm_write * 1000.0,
+                     lm_secs(lm_t0, lm_tick()) * 1000.0);
+    }
     return true;
 }
 

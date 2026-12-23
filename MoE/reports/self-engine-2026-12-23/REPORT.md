@@ -902,6 +902,18 @@ indexer top2048 等）一致。
   chunk256；chunk1024未测。真实随机prefill最佳实测仍约10tok/s；128K未跑。
 - 证据：[random-1024-chunk512.txt](random-1024-chunk512.txt)。
 
+### 58. 随机N1024层主序阶段计时（第58轮）
+
+- layer-major加入`LUONNOTAR_SESSION_TRACE`阶段计时（embed/read/attn/ffn/
+  moe/dense/write/total）。随机N1024 chunk256 OMP6、默认原GEMM：
+  embed5.97/read580.87/attn40110.83/ffn62923.02(moe58863.04,dense4059.97)/
+  write1882.60/total105522.83ms（带trace；无trace前测100961.55ms）。
+- 真实瓶颈：MoE约55.8%、attention/GDP+DSA约38.0%；读写embed仅2.4%。
+  N1024尚未到top2048，但全key attention已40s；>2048 topK/indexer更灾难。
+  MoE全512专家×10assignment/token约59s。128K需GPU MoE/attention/indexer，
+  不是继续小修CPU。
+- 证据：[random-1024-phase-trace.txt](random-1024-phase-trace.txt)。
+
 ### 54. nth_element top-K分支强制对拍（第54轮）
 
 - 增加`LUONNOTAR_DSA_NTH`阈值覆盖（默认4096）；将阈值强制设为1，使
