@@ -203,6 +203,23 @@ indexer top2048 等）一致。
   主要剩余正确性是减小/解释参考Vulkan F16与自研F32的数值偏差并扩大top1测试，
   然后做tokenizer、HTTP、SYCL和性能优化。
 
+### 10. 第一个固定6-token top-1测试（第10轮）
+
+- 用llama.cpp Vulkan `/completion` 取得固定英文prompt
+  `The capital of France is`（token `[1,2599,9056,1398,10188,1460]`）每个前缀
+  的参考top-k，再用自研Session逐token运行并取每个位置的全vocab logits top-1。
+- 结果：
+  - **top-1 5/6（83.3%）**，未达到99%；
+  - top-5集合30/30重合；
+  - 唯一不匹配在位置5：自研选1460，参考选1044；参考两者logprob差仅0.031
+    （-0.899 vs -0.930），是接近平局的位置；
+  - 最后位置完整logits max_abs=0.2256、mean_abs=0.0317、corr=0.9998115，
+    top1一致。
+- 证据：[mistral-prompt1-top1.txt](mistral-prompt1-top1.txt) 与
+  [reference-prompt1-prefixes.json](reference-prompt1-prefixes.json)。
+- 结论：当前数值已接近参考，但固定集top1≥99%尚未达标。下一阶段需继续减小
+  深层压缩误差、扩大固定集统计，同时开始SYCL/CPU加速和自研tokenizer。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

@@ -1,0 +1,15 @@
+Fixed 6-token prompt test (real llama.cpp Vulkan reference via /completion):
+prompt tokens: [1, 2599, 9056, 1398, 10188, 1460]
+text: <s>The capital of France is
+
+Top-1 per position:
+  pos1  self 1035   ref 1035   match
+  pos2  self 2142   ref 2142   match
+  pos3  self 1398   ref 1398   match
+  pos4  self 1327   ref 1327   match
+  pos5  self 1460   ref 1044   MISMATCH (reference logprobs -0.899 vs -0.930)
+  pos6  self 13125  ref 13125  match
+Top-1 = 5/6 (83.3%). Top-5 set overlap = 30/30 (100%).
+Final-position logits vs llama-debug result_output:
+  max_abs=0.22556, mean_abs=0.03168, corr=0.9998115, top1 equal.
+Conclusion: NOT enough for the 99% requirement; more numerical work is needed.
