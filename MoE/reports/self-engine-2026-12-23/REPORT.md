@@ -93,6 +93,27 @@ indexer top2048 等）一致。
   证据：[mistral-frontend-parity.txt](mistral-frontend-parity.txt)。
 - 这是自研模型图的第一步；尚未实现GDP/DSA/MoE层，不能产出完整logits。
 
+### 6. 自研 latent-MoE 整层算子（第5轮）
+
+- `include/luonnotar/mistral_moe.hpp`、`src/mistral_moe.cpp`：
+  自研实现NemoChonk一个token的完整MoE：
+  - gate_inp线性（3072→512）、sigmoid概率；
+  - `router_bias_space=score`：probs+exp_probs_b做选择，top-10；
+  - 选中概率归一（sum下限6.103515625e-5）并乘expert_weights_scale=3.16；
+  - ffn_latent_down（Q4_K，3072→768）；
+  - 对每个选中专家：MXFP4 up（768→4096）→ clamp(0,16) 平方 → MXFP4
+    down（4096→768）→按路由权重累加；
+  - ffn_routed_norm（768维RMSNorm）→ ffn_latent_up（Q4_K，768→3072）；
+  - shared expert：Q4_K up（3072→4096）→clamp(0,16)²→Q6_K down
+    （4096→3072）；最后与routed相加。
+- `tools/moe_probe.cpp` 用真实层3权重对拍（确定性随机x/routed）：
+  - 选中专家完全一致：`[121,510,294,203,183,45,89,444,462,345]`；
+  - 路由权重 max_abs=4.52e-7；
+  - 输出3072维 max_abs=4.05e-6，allclose=True。
+  证据：[mistral-moe-parity.txt](mistral-moe-parity.txt)。
+- 参考对照目前是独立Python公式；后续还需与llama.cpp离线中间张量/logits做最终
+  top1核验。至此自研已覆盖embedding/宽残差/MoE，但GDP和DSA尚未实现。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

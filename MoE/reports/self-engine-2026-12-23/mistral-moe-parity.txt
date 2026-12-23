@@ -1,0 +1,10 @@
+self-written Mistral latent-MoE layer probe (layer 3, real weights)
+inputs: deterministic random x and routed (3072-d each)
+selected experts C++ = [121, 510, 294, 203, 183, 45, 89, 444, 462, 345]
+selected experts Py  = [121, 510, 294, 203, 183, 45, 89, 444, 462, 345]
+max routing-weight abs = 4.5181465e-07
+output [3072] max_abs = 4.0531158e-06, allclose = True
+Computed: sigmoid router + score-space bias top10, normalized/scaled weights,
+latent_down(Q4_K), routed experts (MXFP4 up -> clamp(0,16)^2 -> down),
+ffn_routed_norm RMSNorm, latent_up(Q4_K), shared up(Q4_K)->ReLU^2->down(Q6_K),
+additive combine. No ggml execution.

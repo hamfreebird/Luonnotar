@@ -1,0 +1,101 @@
+#include "luonnotar/mistral_moe.hpp"
+
+#include "luonnotar/linalg.hpp"
+#include "luonnotar/mistral_frontend.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace luonnotar::mistral {
+
+bool moe_forward(const Model& m, int il, const float* x, const float* routed,
+                 float* out, std::string& err, MoeTrace* trace) {
+    if (il < 0 || il >= static_cast<int>(m.layers.size())) { err = "moe_forward: bad layer"; return false; }
+    const LayerTensors& l = m.layers[il];
+    if (!l.is_moe) { err = "moe_forward: layer is not MoE"; return false; }
+    const int n_embd = m.hp.n_embd;
+    const int n_exp = m.hp.n_expert;
+    const int k = m.hp.n_expert_used;
+    const int latent_dim = m.hp.n_latent;
+    const int ff_exp = static_cast<int>(l.ffn_up_exps->dims[1]);
+    const int vocab_ff = m.hp.n_ff_exp[il];
+    (void)ff_exp; (void)vocab_ff;
+    constexpr int TOPK = 10;
+    if (k != TOPK) { err = "moe_forward: expected top-10"; return false; }
+
+    std::vector<float> gate_w(static_cast<size_t>(n_embd * n_exp));
+    if (!vector_f32(m, *l.ffn_gate_inp, gate_w.data(), n_embd * n_exp, err)) return false;
+    std::vector<float> bias(static_cast<size_t>(n_exp));
+    if (!vector_f32(m, *l.ffn_exp_probs_b, bias.data(), n_exp, err)) return false;
+    std::vector<float> logits(static_cast<size_t>(n_exp));
+    for (int e = 0; e < n_exp; ++e) {
+        const float* row = gate_w.data() + static_cast<size_t>(e) * n_embd;
+        double acc = 0;
+        for (int i = 0; i < n_embd; ++i) acc += static_cast<double>(row[i]) * routed[i];
+        const float logit = static_cast<float>(acc);
+        const float p = 1.0f / (1.0f + std::exp(-logit));
+        logits[static_cast<size_t>(e)] = p;
+    }
+    std::vector<int> ids(static_cast<size_t>(n_exp));
+    for (int e = 0; e < n_exp; ++e) ids[static_cast<size_t>(e)] = e;
+    std::stable_sort(ids.begin(), ids.end(), [&](int a, int b) {
+        const float sa = logits[static_cast<size_t>(a)] + bias[static_cast<size_t>(a)];
+        const float sb = logits[static_cast<size_t>(b)] + bias[static_cast<size_t>(b)];
+        return sa > sb;
+    });
+    std::vector<int> sel(TOPK);
+    std::vector<float> weights(TOPK);
+    float sum = 0.0f;
+    for (int j = 0; j < TOPK; ++j) {
+        sel[static_cast<size_t>(j)] = ids[static_cast<size_t>(j)];
+        weights[static_cast<size_t>(j)] = logits[static_cast<size_t>(sel[static_cast<size_t>(j)])];
+        sum += weights[static_cast<size_t>(j)];
+    }
+    const float denom = std::max(sum, 6.103515625e-5f);
+    for (int j = 0; j < TOPK; ++j) weights[static_cast<size_t>(j)] *= m.hp.expert_weights_scale / denom;
+    if (trace) {
+        for (int j = 0; j < TOPK; ++j) { trace->selected[j] = sel[static_cast<size_t>(j)]; trace->weights[j] = weights[static_cast<size_t>(j)]; }
+    }
+
+    std::vector<float> latent(static_cast<size_t>(latent_dim));
+    if (!linear_mapped(m, *l.ffn_latent_down, routed, latent.data(), 1, err)) return false;
+    std::vector<float> agg(static_cast<size_t>(latent_dim), 0.0f);
+    std::vector<float> up(static_cast<size_t>(ff_exp));
+    std::vector<float> act(static_cast<size_t>(ff_exp));
+    std::vector<float> down(static_cast<size_t>(latent_dim));
+    for (int j = 0; j < TOPK; ++j) {
+        const int e = sel[static_cast<size_t>(j)];
+        const auto& ex = m.experts[static_cast<size_t>(il)];
+        const uint64_t up_off = static_cast<uint64_t>(e) * ex.up_bytes_per_expert;
+        const uint64_t dn_off = static_cast<uint64_t>(e) * ex.down_bytes_per_expert;
+        quant::Type tu, td;
+        if (!linalg::type_from_gguf(ex.up->type_id, tu) || !linalg::type_from_gguf(ex.down->type_id, td)) {
+            err = "moe_forward: unsupported expert type"; return false;
+        }
+        const uint8_t* pu = m.ptr(*ex.up);
+        const uint8_t* pd = m.ptr(*ex.down);
+        if (!pu || !pd) { err = "moe_forward: expert not mapped"; return false; }
+        if (!linalg::linear_raw_f32(tu, pu + up_off, ff_exp, latent_dim, latent.data(), up.data(), 1, err)) return false;
+        linalg::relu_square_clamped_f32(up.data(), act.data(), ff_exp, 16.0f);
+        if (!linalg::linear_raw_f32(td, pd + dn_off, latent_dim, ff_exp, act.data(), down.data(), 1, err)) return false;
+        const float w = weights[static_cast<size_t>(j)];
+        for (int d = 0; d < latent_dim; ++d) agg[static_cast<size_t>(d)] += w * down[static_cast<size_t>(d)];
+    }
+    std::vector<float> rnorm(static_cast<size_t>(latent_dim));
+    if (!vector_f32(m, *l.ffn_routed_norm, rnorm.data(), latent_dim, err)) return false;
+    std::vector<float> normalized(static_cast<size_t>(latent_dim));
+    linalg::rmsnorm_f32(agg.data(), rnorm.data(), latent_dim, m.hp.f_norm_rms_eps, normalized.data());
+    std::vector<float> routed_out(static_cast<size_t>(n_embd));
+    if (!linear_mapped(m, *l.ffn_latent_up, normalized.data(), routed_out.data(), 1, err)) return false;
+    std::vector<float> sh_up(static_cast<size_t>(ff_exp));
+    std::vector<float> sh_act(static_cast<size_t>(ff_exp));
+    std::vector<float> shared(static_cast<size_t>(n_embd));
+    if (!linear_mapped(m, *l.ffn_up_shexp, x, sh_up.data(), 1, err)) return false;
+    linalg::relu_square_clamped_f32(sh_up.data(), sh_act.data(), ff_exp, 16.0f);
+    if (!linear_mapped(m, *l.ffn_down_shexp, sh_act.data(), shared.data(), 1, err)) return false;
+    for (int i = 0; i < n_embd; ++i) out[i] = shared[static_cast<size_t>(i)] + routed_out[static_cast<size_t>(i)];
+    return true;
+}
+
+} // namespace luonnotar::mistral

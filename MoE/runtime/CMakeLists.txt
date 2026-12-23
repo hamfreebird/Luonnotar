@@ -53,3 +53,11 @@ target_compile_options(luonnotar_mistral_frontend PRIVATE /O2 /W4)
 
 add_executable(luonnotar_frontend_probe tools/frontend_probe.cpp)
 target_link_libraries(luonnotar_frontend_probe PRIVATE luonnotar_mistral_frontend)
+
+add_library(luonnotar_mistral_moe STATIC src/mistral_moe.cpp)
+target_include_directories(luonnotar_mistral_moe PUBLIC include)
+target_link_libraries(luonnotar_mistral_moe PUBLIC luonnotar_mistral_model luonnotar_mistral_frontend luonnotar_linalg)
+target_compile_options(luonnotar_mistral_moe PRIVATE /O2 /W4)
+
+add_executable(luonnotar_moe_probe tools/moe_probe.cpp)
+target_link_libraries(luonnotar_moe_probe PRIVATE luonnotar_mistral_moe)
