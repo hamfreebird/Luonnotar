@@ -64,6 +64,18 @@ indexer top2048 等）一致。
 
 这些是正确性参考路径，性能远未达到目标；尚未接入全模型前向或SYCL。
 
+### 4. 自研Mistral文本聊天模板渲染
+
+- `include/luonnotar/mistral_chat.hpp`、`src/mistral_chat.cpp`：
+  自研实现GGUF模板对普通文本对话的等价语义：`<s>`、system
+  `[SYSTEM_PROMPT]...[/SYSTEM_PROMPT]`、user `[MODEL_SETTINGS]{"reasoning_effort":
+  "low"}[/MODEL_SETTINGS][INST]...[/INST]`、assistant `content</s>`，拒绝tool/vision
+  等非文本路径；不使用llama.cpp的Jinja或tokenizer代码。
+- `tools/chat_probe.cpp` 对固定4K fixture前6轮历史+warm prompt做对拍：
+  C++输出612字节，Python Jinja对同一简化模板输出612字节，
+  **exact_byte_equal=true**（[mistral-template-parity.txt](mistral-template-parity.txt)）。
+- 注意：tokenizer本身尚未实现；模板输出与tokenization是分开的后续模块。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

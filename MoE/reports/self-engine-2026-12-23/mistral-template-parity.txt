@@ -1,0 +1,4 @@
+messages=7 (fixture history first 6 + warm prompt)
+len_cpp=612
+len_python_jinja_reference=612
+exact_byte_equal=True
