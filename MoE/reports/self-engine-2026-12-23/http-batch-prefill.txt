@@ -1,0 +1,12 @@
+Round 33: HTTP server now uses Session::forward_tokens for prompt prefill.
+ - LUONNOTAR_PREFILL_CHUNK default 32; prompt suffix is sliced into chunks and
+   each chunk goes through the layer-major batch path (batched linear, batch
+   GDP/DSA projections, bucket MoE experts); generated-answer cache extension
+   logic unchanged.
+Smoke (self HTTP server, cold process, non-stream, max_tokens=4):
+  messages=[user "The capital of France is"], prompt_tokens=20,
+  content="I need to", completion_tokens=4.
+  batch-prefill: prefill_s=7.437, decode_s=2.612, wall=10.10s.
+  previous sequential-prefill smoke: prefill_s=9.47, decode_s=2.239, wall=11.75s.
+  Same visible output and usage; prompt prefill ~1.27x faster on this tiny case
+  (chunk32 plus JIT/cold cache). Still far from 128K feasible.

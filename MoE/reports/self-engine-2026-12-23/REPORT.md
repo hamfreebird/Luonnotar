@@ -585,6 +585,20 @@ indexer top2048 等）一致。
   说明icpx对原双精度循环已优化得较好，转换开销反而吃亏；已回退。
 - 证据：[dsa-attn-avx2-negative.txt](dsa-attn-avx2-negative.txt)。
 
+### 33. HTTP冷prefill接入批量chunk路径（第33轮）
+
+- `http_server.cpp`的`run_completion`不再逐token forward_token：新增
+  `LUONNOTAR_PREFILL_CHUNK`（默认32），把prompt新后缀按chunk走
+  `Session::forward_tokens`（批量线性、批量GDP/DSA投影、expert桶MoE）；
+  生成答案追加的前缀缓存逻辑保持不变。
+- 冒烟（冷进程，非流式，max_tokens=4，prompt20 tokens）：
+  content仍为"I need to"、usage一致；prefill_s=7.437、decode_s=2.612、
+  wall=10.10s。此前逐token prefill冒烟prefill_s=9.47、wall=11.75s；
+  该微小prompt上prefill约1.27×更快（含chunk32/JIT冷缓存）。
+- 仍远不能支持128K冷prefill；需要真正的GPU attention/状态内核和更大的
+  批量预填，当前batch N64仍约10s/64tokens。
+- 证据：[http-batch-prefill.txt](http-batch-prefill.txt)。
+
 ## 已冻结的旧路线资料
 
 - Qwen4 4K 19.107 tok/s 三题严格证据、Qwen4 16K约16.4最好结果、Mistral

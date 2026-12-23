@@ -304,9 +304,19 @@ bool run_completion(Engine& e, const std::vector<ChatMessage>& msgs, const std::
     }
     result.cached_tokens = static_cast<int>(common);
     auto t0 = std::chrono::steady_clock::now();
-    for (size_t i = common; i < ids.size(); ++i) {
-        if (!e.session.forward_token(ids[i], err)) return false;
-        e.cache_ids.push_back(ids[i]);
+    const int chunk_default = 32;
+    int chunk = chunk_default;
+    if (const char* env = std::getenv("LUONNOTAR_PREFILL_CHUNK")) {
+        const int v = std::atoi(env);
+        if (v > 0) chunk = v;
+    }
+    for (size_t i = common; i < ids.size();) {
+        const size_t end = std::min<size_t>(ids.size(), i + static_cast<size_t>(chunk));
+        std::vector<int> part(ids.begin() + static_cast<std::ptrdiff_t>(i),
+                              ids.begin() + static_cast<std::ptrdiff_t>(end));
+        if (!e.session.forward_tokens(part, err)) return false;
+        e.cache_ids.insert(e.cache_ids.end(), part.begin(), part.end());
+        i = end;
     }
     auto t1 = std::chrono::steady_clock::now();
     result.prefill_s = std::chrono::duration<double>(t1 - t0).count();
