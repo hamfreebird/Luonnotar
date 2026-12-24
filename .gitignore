@@ -29,6 +29,7 @@ obj/
 !MoE/reports/baseline-smoke-2026-12-23/raw/*.log
 !MoE/reports/strict-baseline-2026-12-23/raw/*.log
 !MoE/reports/llama-sys-2026-12-25/raw/*.log
+!MoE/reports/qwen4-baseline-2026-12-25/raw/*.log
 
 # Python
 __pycache__/

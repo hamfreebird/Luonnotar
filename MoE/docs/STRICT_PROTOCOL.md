@@ -84,3 +84,14 @@
   优化；不得先把目标标complete。
 - Qwen4继续冻结；以后恢复也采用新Prefill/Decode形式门槛，具体数值待用户
   另行定义。
+
+## 2026-12-25 更新：Qwen4 恢复
+
+- Qwen4 恢复开发，工作分支改为 `master`。用户确认的新目标是
+  **16K 固定三题每题 ≥20 tok/s，随后 128K 固定三题每题 ≥10 tok/s**，
+  取代本文件中的 Qwen4 旧目标；4K 仅作诊断。
+- 统一口径为“可见正文 token / 总墙钟”；16K 沿用真实 prior-turn 建立正常
+  缓存后的三题，128K 的 Q1 必须冷启动完整 prefill+生成。固定
+  `max_tokens=512`、`reasoning_effort=off`、greedy；每题单独达标。
+- 完整规定见 [QWEN4_STRICT_PROTOCOL.md](QWEN4_STRICT_PROTOCOL.md)。
+- Mistral 阶段已停止并归档，本文件其余 Mistral 记录为历史。

@@ -4,13 +4,15 @@
 Q1 is the cold request: the full fixture prompt (long document + 290-message
 real history + Q1) is sent as the first request of a fresh server. Q2/Q3 append
 the actually generated assistant content and use normal prompt caching.
-Every question uses the fixture max_tokens (256), reasoning_effort=low,
-temperature=0, stream=true, include_usage=true. No context shift is requested.
+Every question uses the fixture max_tokens and protocol.reasoning_effort
+(default low), temperature=0, stream=true, include_usage=true. No context
+shift is requested.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 import urllib.request
@@ -92,9 +94,19 @@ def main() -> int:
     ap.add_argument("--questions", type=int, default=3)
     ap.add_argument("--timeout", type=float, default=200000.0)
     ap.add_argument("--out", default="")
-    ap.add_argument("--reasoning-effort", default="low")
+    ap.add_argument("--reasoning-effort", default="",
+                    help="empty: use fixture protocol.reasoning_effort, else low")
+    ap.add_argument("--target-tok-s", type=float, default=0.0,
+                    help="optional per-question visible tok/s gate; 0 disables pass/fail bookkeeping")
+    ap.add_argument("--require-pass", action="store_true",
+                    help="exit 2 when the target is set and any fixed question fails")
     args = ap.parse_args()
     fixture = json.loads(Path(args.fixture).read_text(encoding="utf-8"))
+    reasoning_effort = (
+        args.reasoning_effort
+        or (fixture.get("protocol") or {}).get("reasoning_effort")
+        or "low"
+    )
     base = f"http://{args.host}:{args.port}"
     with urllib.request.urlopen(base + "/v1/models", timeout=30) as resp:
         models = json.loads(resp.read().decode("utf-8"))
@@ -112,7 +124,7 @@ def main() -> int:
     common = {
         "model": model_id,
         "temperature": 0,
-        "reasoning_effort": args.reasoning_effort,
+        "reasoning_effort": reasoning_effort,
         "stream": True,
         "stream_options": {"include_usage": True},
     }
@@ -164,14 +176,29 @@ def main() -> int:
         transcript.append({"role": "assistant", "content": content})
     result = {
         "fixture": args.fixture,
+        "fixture_sha256": hashlib.sha256(Path(args.fixture).read_bytes()).hexdigest(),
         "context": fixture.get("context"),
         "model": model_id,
+        "reasoning_effort": reasoning_effort,
         "protocol": fixture.get("protocol"),
         "turns": rows,
         "q1_total_tok_s": rows[0]["total_tok_s"] if rows else None,
         "q1_visible_tok_s": rows[0]["visible_tok_s"] if rows else None,
         "q1_prefill_tok_s": rows[0]["prefill_tok_s"] if rows else None,
         "q1_decode_tok_s": rows[0]["decode_tok_s"] if rows else None,
+        "mean_visible_tok_s": (sum(r["visible_tok_s"] for r in rows) / len(rows)) if rows else None,
+        "min_question_visible_tok_s": min((r["visible_tok_s"] for r in rows), default=None),
+        "target_visible_tok_s": args.target_tok_s if args.target_tok_s > 0 else None,
+        "per_question_pass": (
+            [bool(r["visible_tok_s"] >= args.target_tok_s) for r in rows]
+            if args.target_tok_s > 0
+            else None
+        ),
+        "all_questions_pass": (
+            all(r["visible_tok_s"] >= args.target_tok_s for r in rows)
+            if args.target_tok_s > 0 and rows
+            else None
+        ),
         "q1_prefill_pass_221_1": bool(rows and rows[0].get("prefill_tok_s") is not None
                                       and rows[0]["prefill_tok_s"] >= 221.1),
         "q1_decode_pass_15_4": bool(rows and rows[0].get("decode_tok_s") is not None
@@ -179,6 +206,8 @@ def main() -> int:
     }
     if args.out:
         Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    if args.require_pass and result["all_questions_pass"] is not True:
+        return 2
     return 0
 
 

@@ -10,6 +10,7 @@ clock starts before the HTTP request and ends when the stream finishes.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import time
@@ -205,11 +206,19 @@ def run(args: argparse.Namespace) -> int:
         transcript.append({"role": "user", "content": question})
         transcript.append({"role": "assistant", "content": content})
 
+    per_question_pass = None
+    all_questions_pass = None
+    if args.target_tok_s and args.target_tok_s > 0:
+        per_question_pass = [
+            bool(r["visible_tok_s"] >= args.target_tok_s) for r in results
+        ]
+        all_questions_pass = all(per_question_pass)
     summary = {
         "model": model,
         "context": fixture["context"],
         "mode": "stream",
         "fixture": str(Path(args.fixture).resolve()),
+        "fixture_sha256": hashlib.sha256(Path(args.fixture).read_bytes()).hexdigest(),
         "reasoning_effort": args.reasoning_effort,
         "max_tokens": args.max_tokens,
         "warm_prompt_tokens": int((warm_usage or {}).get("prompt_tokens", 0)),
@@ -219,12 +228,18 @@ def run(args: argparse.Namespace) -> int:
         "results": results,
         "mean_visible_tok_s": sum(r["visible_tok_s"] for r in results) / max(1, len(results)),
         "mean_usage_tok_s": sum(r["usage_tok_s"] for r in results) / max(1, len(results)),
+        "min_question_visible_tok_s": min((r["visible_tok_s"] for r in results), default=None),
+        "target_visible_tok_s": args.target_tok_s if args.target_tok_s > 0 else None,
+        "per_question_pass": per_question_pass,
+        "all_questions_pass": all_questions_pass,
     }
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({"summary": {k: v for k, v in summary.items() if k != "results"}}, ensure_ascii=False), flush=True)
+    if args.require_pass and all_questions_pass is not True:
+        return 2
     return 0
 
 
@@ -242,6 +257,10 @@ def main() -> int:
     ap.add_argument("--max-tokens", type=int, default=2048)
     ap.add_argument("--timeout", type=float, default=14400.0)
     ap.add_argument("--out", default="")
+    ap.add_argument("--target-tok-s", type=float, default=0.0,
+                    help="optional per-question visible tok/s gate; 0 disables pass/fail bookkeeping")
+    ap.add_argument("--require-pass", action="store_true",
+                    help="exit 2 when the target is set and any fixed question fails")
     return run(ap.parse_args())
 
 

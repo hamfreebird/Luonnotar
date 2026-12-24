@@ -1,19 +1,29 @@
-# Luonnotar — Mistral 5 Nano（NemoChonk 95B-A7B）MoE 研究
+# Luonnotar
 
-**当前分支：`moe-mistral5`。研究已全面转向新模型；旧的 Muse Glimmer 1.5 dense 运行时与成果保持归档，不再继续优化。**
+> **当前状态（2026-12-25）：** 当前工作在 `master` 分支，重新启动 **Qwen4
+> 35B-A3B Q4_K_M** 的 Luonnotar 自研 C++20/DPC++ SYCL 引擎开发。
+> 目标是 16K 固定三题每题严格端到端 ≥20 tok/s，随后 128K 固定三题每题
+> ≥10 tok/s。需求、口径与质量门禁见
+> [Qwen4 严格验收协议](MoE/docs/QWEN4_STRICT_PROTOCOL.md)，当前证据见
+> [Qwen4 阶段报告](MoE/reports/qwen4-baseline-2026-12-25/REPORT.md)。
 
-本分支只针对用户正在下载的 Ollama 模型 `mistral-5-nano:95b-a7b-q4_K_M`（真实
-GGUF 架构 `nemochonk`，名称 `NemoChonk Nano 95B A7B Preview`），目标是继续在
-**Intel Arc A750 8 GB + i5-12490F + 32 GB RAM + Windows 11** 上追求尽可能高的
-诚实端到端推理效率。
+## 历史：Mistral 5 Nano 阶段（已完成归档）
 
-> **状态声明（2026-12-23 更新）：** 两个模型 `mistral-5-nano:95b-a7b-q4_K_M`
+2026-12-23 至 2026-12-25 的研究针对 Ollama
+`mistral-5-nano:95b-a7b-q4_K_M`（真实 GGUF 架构 `nemochonk`），在
+**Intel Arc A750 8 GB + i5-12490F + 32 GB RAM + Windows 11** 上开发了
+C++20 + DPC++/oneAPI SYCL 自研原型并完成了大量对拍和分段基准；未达到
+16K prefill ≥200 tok/s，随后按用户决定停止并归档到
+`K:\models\Mistral 5 nano`（归档文档仍记旧路径 `D:\Dev\Mistral 5 nano`）。
+原 `moe-mistral5` 分支已合并到 `master`。以下 Mistral 与 Muse Glimmer 内容
+均保留为历史记录。
+
+> **历史状态声明（2026-12-23）：** 两个模型 `mistral-5-nano:95b-a7b-q4_K_M`
 > 与 `qwen4-35b-a3b` Q4_K_M 均已下载完整。已在 Luonnotar 内用本机 Visual Studio
-> + Vulkan SDK 编译本地 llama.cpp（Vulkan 后端；oneAPI icx CPU 变体也编译成功，
-> SYCL 变体因缺少 oneMKL 开发包未用于最终运行）作为**首个获准的可运行基线**，
-> 两者均成功完成一次 4096 上下文中文请求。它们是本地 llama.cpp 基线的
-> 结果，**不是 Luonnotar 自研 dpc++/oneAPI 内核结果**；自研推理实现与优化仍待
-> 后续进行。研究原语、模型审计与离线测试仍保留。
+> + Vulkan SDK 编译本地 llama.cpp（Vulkan 后端）作为**首个获准的可运行基线**，
+> 两者均成功完成一次 4096 上下文中文请求。这些是本地 llama.cpp 基线的
+> 结果，**不是 Luonnotar 自研 dpc++/oneAPI 内核结果**。研究原语、模型审计与
+> 离线测试仍保留。
 
 ## 首次运行基线（2026-12-23）
 

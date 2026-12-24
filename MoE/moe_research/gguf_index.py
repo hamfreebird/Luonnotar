@@ -25,13 +25,16 @@ class QuantLayout:
     block_bytes: int
 
 
-# Only layouts needed by the target model are used for byte accounting. They
-# are verified against the tensor offsets in the real file by tests/audit.
+# Only layouts needed by the target models are used for byte accounting. They
+# are verified against the tensor offsets in the real files by tests/audit.
+# Qwen4 additionally uses F16 (1), Q5_0 (6) and BF16 (30) tensors.
 QUANT_LAYOUTS: dict[int, QuantLayout] = {
     0: QuantLayout("F32", 1, 4),
     1: QuantLayout("F16", 1, 2),
+    6: QuantLayout("Q5_0", 32, 22),
     12: QuantLayout("Q4_K", 256, 144),
     14: QuantLayout("Q6_K", 256, 210),
+    30: QuantLayout("BF16", 1, 2),
     39: QuantLayout("MXFP4", 32, 17),
 }
 

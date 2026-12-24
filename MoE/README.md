@@ -1,4 +1,11 @@
-# Luonnotar MoE 研究（`moe-mistral5`）
+# Luonnotar MoE 研究
+
+> **当前状态（2026-12-25）：** Mistral 阶段已停止并归档（`K:\models\Mistral 5 nano`），
+> 原 `moe-mistral5` 已合并到 `master`。当前恢复 **Qwen4 35B-A3B Q4_K_M**
+> 自研引擎开发：先 16K 固定三题每题 ≥20 tok/s，再 128K 每题 ≥10 tok/s；
+> 详见 [Qwen4 严格协议](docs/QWEN4_STRICT_PROTOCOL.md) 与
+> [Qwen4 阶段报告](reports/qwen4-baseline-2026-12-25/REPORT.md)。
+> 下面 Mistral 内容保留为历史记录。
 
 本分支已全面转向 `mistral-5-nano:95b-a7b-q4_K_M`（Ollama 标签；真实 GGUF
 架构 `nemochonk`）。旧 `master`（`cfc3247`）的 Muse Glimmer 1.5 dense 框架与
