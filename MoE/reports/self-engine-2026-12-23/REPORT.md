@@ -1089,6 +1089,17 @@ indexer top2048 等）一致。
   XMX真正接入前向路径（虽无数量级收益）。
 - 证据：[xmx-expert-tile-first.txt](xmx-expert-tile-first.txt)。
 
+### 91. XMX专家tile TM32×4累加器实验（第91轮）
+
+- 将XMX FP16专家tile从每subgroup 8行×8token一个accumulator改为32行×8token、
+  4个8x8 accumulator共享B激活tile（WG64=8 subgroup）。目标是4×减少
+  XMX任务数并复用激活加载。
+- N8重复pattern：3835.82ms，较TM8 WG64的3759.95ms略慢；仍远慢于原FP32
+  2795.36ms。N8单桶只有1 token，token lane大面积空闲、4个accumulator的
+  A权重解码/加载无法被充分利用；未跑随机N1024（N8已无收益）。
+- 该TM32版本保持env opt-in LUONNOTAR_EXPERT_XMX=1实验，默认原FP32不变；
+  16K200tok/s未达。
+
 ### 90. XMX/W4A8改动后的默认构建回归（第90轮）
 
 - 在新增SPIRV整数dot编译参数、XMX/W4A8 opt-in内核与探针之后，重新构建：

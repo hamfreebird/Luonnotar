@@ -853,7 +853,7 @@ bool gemm_expert_buckets_xmx(const uint8_t* const* weights, const int* starts,
         q.memcpy(dx, x, nx * sizeof(float));
         std::vector<int> host_off(static_cast<size_t>(n_buckets) + 1, 0);
         for (int b = 0; b < n_buckets; ++b) {
-            const int rowt = static_cast<int>((rows + 7) / 8);
+            const int rowt = static_cast<int>((rows + 31) / 32);
             const int tokt = (counts[b] + 7) / 8;
             host_off[static_cast<size_t>(b) + 1] = host_off[static_cast<size_t>(b)] + rowt * tokt;
         }
@@ -868,7 +868,7 @@ bool gemm_expert_buckets_xmx(const uint8_t* const* weights, const int* starts,
         q.memcpy(doff, host_off.data(), (static_cast<size_t>(n_buckets) + 1) * sizeof(int));
         q.memcpy(dst_weights, dw.data(), static_cast<size_t>(n_buckets) * sizeof(uint8_t*));
         q.submit([&](sycl::handler& h) {
-            constexpr int TM = 8, TN = 8, TK = 16, SG = 8, NSUB = 8, WG = SG * NSUB;
+            constexpr int TM = 32, TN = 8, TK = 16, SG = 8, NSUB = 8, WG = SG * NSUB;
             sycl::local_accessor<sycl::half, 1> la(NSUB * TM * TK, h);
             sycl::local_accessor<sycl::half, 1> lb(NSUB * TK * TN, h);
             sycl::local_accessor<float, 1> lc(NSUB * TM * TN, h);
@@ -891,10 +891,10 @@ bool gemm_expert_buckets_xmx(const uint8_t* const* weights, const int* starts,
                 }
                 const int sbase = sub * TM * TK, bbase = sub * TK * TN, cbase = sub * TM * TN;
                 auto sg = it.get_sub_group();
-                using A = mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::a, TM, TK, mx::layout::row_major>;
                 using B = mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::b, TK, TN, mx::layout::row_major>;
-                using C = mx::joint_matrix<sycl::sub_group, float, mx::use::accumulator, TM, TN>;
-                C c; mx::joint_matrix_fill(sg, c, 0.0f);
+                using C = mx::joint_matrix<sycl::sub_group, float, mx::use::accumulator, 8, TN>;
+                C c[4];
+                for (int ar = 0; ar < 4; ++ar) mx::joint_matrix_fill(sg, c[ar], 0.0f);
                 for (int k0 = 0; k0 < cols; k0 += TK) {
                     for (int e = lane; e < TM * TK; e += SG) {
                         const int rr = e / TK, kk = e % TK;
@@ -912,13 +912,18 @@ bool gemm_expert_buckets_xmx(const uint8_t* const* weights, const int* starts,
                         lb[bbase + e] = (tok < cnt) ? sycl::half(dx[static_cast<size_t>(base + tok) * cols + k0 + kk]) : sycl::half(0.0f);
                     }
                     it.barrier(sycl::access::fence_space::local_space);
-                    A a; B bm;
-                    mx::joint_matrix_load(sg, a, la.get_multi_ptr<sycl::access::decorated::no>() + sbase, TK);
+                    B bm;
                     mx::joint_matrix_load(sg, bm, lb.get_multi_ptr<sycl::access::decorated::no>() + bbase, TN);
-                    mx::joint_matrix_mad(sg, c, a, bm, c);
+                    for (int ar = 0; ar < 4; ++ar) {
+                        using A = mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::a, 8, TK, mx::layout::row_major>;
+                        A a;
+                        mx::joint_matrix_load(sg, a, la.get_multi_ptr<sycl::access::decorated::no>() + sbase + ar * 8 * TK, TK);
+                        mx::joint_matrix_mad(sg, c[ar], a, bm, c[ar]);
+                    }
                     it.barrier(sycl::access::fence_space::local_space);
                 }
-                mx::joint_matrix_store(sg, c, lc.get_multi_ptr<sycl::access::decorated::no>() + cbase, TN, mx::layout::row_major);
+                for (int ar = 0; ar < 4; ++ar)
+                    mx::joint_matrix_store(sg, c[ar], lc.get_multi_ptr<sycl::access::decorated::no>() + cbase + ar * 8 * TN, TN, mx::layout::row_major);
                 it.barrier(sycl::access::fence_space::local_space);
                 for (int e = lane; e < TM * TN; e += SG) {
                     const int rr = e / TN, tn = e % TN;
