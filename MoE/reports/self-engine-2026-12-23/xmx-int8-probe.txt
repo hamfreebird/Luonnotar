@@ -1,0 +1,12 @@
+Round 82: first working Intel XMX INT8 joint_matrix 8x8x32 probe on Arc A750.
+Probe: MoE/runtime/tools/xmx_int8_probe.cpp
+ - A: sub_group int8_t use::a 8x32 row_major
+ - B: sub_group int8_t use::b 32x8 row_major
+ - C: sub_group int32_t accumulator 8x8
+ - nd_range(8,8), reqd_work_group_size(8), reqd_sub_group_size(8)
+ - values A=[(i%7)-3], B=[(i%5)-2], CPU int32 reference dot
+ - observed: xmx_int8_8x8x32 maxerr=0 c0=-3, run exit0.
+=> A750 supports and our toolchain runs the exact int8 8x8x32/int32 shape
+XeStrata targets, with ordinary row_major loads (no ext_intel_packed required
+for this probe). This is the arithmetic base for integer-code MXFP4 grouped
+expert tiles and W4A8 activation quantization.

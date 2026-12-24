@@ -1055,6 +1055,16 @@ indexer top2048 等）一致。
   tile；目前仍只是探针，不能提升完整前向；16K prefill基线仍11.98tok/s。
 - 证据：[xmx-fp16-probe.txt](xmx-fp16-probe.txt)。
 
+### 82. 首个可运行Intel XMX INT8 8×8×32探针（第82轮）
+
+- 新增`xmx_int8_probe.cpp`：A=int8 8×32 row_major、B=int8 32×8 row_major、
+  C=int32 8×8，nd_range(8,8)+subgroup8。
+- A750实际编译运行：相对CPU int32点积参考 **maxerr=0，c0=-3**。
+  说明普通row_major B即可跑通int8 8x8x32（本探针不需ext_intel_packed），
+  为MXFP4整数码W4A8 grouped专家tile提供可用算术基础。
+- 尚未集成到MoE/attention；16K prefill仍11.98tok/s、>=200未达。
+- 证据：[xmx-int8-probe.txt](xmx-int8-probe.txt)。
+
 ### 78-79. XeStrata源码正式纳入third_party（第78-79轮）
 
 - 按用户授权，将XeStrata xe0.2.23-4的COPYING、LGPL/MIT许可、完整
