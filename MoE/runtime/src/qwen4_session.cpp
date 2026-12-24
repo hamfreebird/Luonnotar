@@ -678,11 +678,181 @@ bool moe_forward_sycl(const Model& m, const LayerTensors& l, const float* x,
     for (int c = 0; c < kE; ++c) out[c] += shared_scale * sd[c];
     return true;
 }
+
+#if defined(LUONNOTAR_USE_SYCL) && defined(LUONNOTAR_USE_XESTRATA_MMVQ)
+struct MoeDeviceScratch {
+    sycl::queue* q = nullptr;
+    float* dx = nullptr;
+    float* exps = nullptr;
+    float* shared = nullptr;
+    float* acts = nullptr;
+    float* downs = nullptr;
+    float* out = nullptr;
+    bool ready = false;
+
+    bool init(std::string& err) {
+        if (ready) return true;
+        std::string e;
+        void* p = sycl_backend::queue_ptr(e);
+        if (!p) { err = e; return false; }
+        q = static_cast<sycl::queue*>(p);
+        dx = sycl::malloc_device<float>(static_cast<size_t>(kE), *q);
+        exps = sycl::malloc_device<float>(static_cast<size_t>(kTopK) * 2 * kFF, *q);
+        shared = sycl::malloc_device<float>(static_cast<size_t>(2 * kFF), *q);
+        acts = sycl::malloc_device<float>(static_cast<size_t>(kTopK + 1) * kFF, *q);
+        downs = sycl::malloc_device<float>(static_cast<size_t>(kTopK + 1) * kE, *q);
+        out = sycl::malloc_device<float>(static_cast<size_t>(kE), *q);
+        if (!dx || !exps || !shared || !acts || !downs || !out) {
+            err = "qwen4 moe device: scratch allocation failed";
+            return false;
+        }
+        ready = true;
+        return true;
+    }
+};
+
+MoeDeviceScratch& moe_device_scratch(std::string& err) {
+    static MoeDeviceScratch s;
+    s.init(err);
+    return s;
+}
+
+bool moe_forward_device(const Model& m, const LayerTensors& l, const float* x,
+                        float* out, std::string& err) {
+    if (l.ffn_gate_inp->type_id != 0 || l.ffn_gate_inp_shexp->type_id != 0) {
+        err = "qwen4 moe device: router weights must be F32";
+        return false;
+    }
+    const float* rw = reinterpret_cast<const float*>(m.ptr(*l.ffn_gate_inp));
+    const float* sw = reinterpret_cast<const float*>(m.ptr(*l.ffn_gate_inp_shexp));
+    if (!rw || !sw) {
+        err = "qwen4 moe device: router tensor outside mapping";
+        return false;
+    }
+    std::array<float, kExperts> logits{};
+    for (int e = 0; e < kExperts; ++e) {
+        const float* row = rw + static_cast<size_t>(e) * kE;
+        double acc = 0.0;
+        for (int i = 0; i < kE; ++i) acc += static_cast<double>(row[i]) * x[i];
+        logits[static_cast<size_t>(e)] = static_cast<float>(acc);
+    }
+    double shared_acc = 0.0;
+    for (int i = 0; i < kE; ++i) shared_acc += static_cast<double>(sw[i]) * x[i];
+    const float shared_logit = static_cast<float>(shared_acc);
+
+    const float max_logit = *std::max_element(logits.begin(), logits.end());
+    std::array<float, kExperts> probs{};
+    double psum = 0.0;
+    for (int e = 0; e < kExperts; ++e) {
+        probs[static_cast<size_t>(e)] = std::exp(logits[static_cast<size_t>(e)] - max_logit);
+        psum += probs[static_cast<size_t>(e)];
+    }
+    for (float& p : probs) p /= static_cast<float>(psum);
+    std::array<int, kExperts> ids{};
+    std::iota(ids.begin(), ids.end(), 0);
+    std::partial_sort(ids.begin(), ids.begin() + kTopK, ids.end(),
+                      [&](int a, int b) {
+                          if (probs[static_cast<size_t>(a)] != probs[static_cast<size_t>(b)])
+                              return probs[static_cast<size_t>(a)] > probs[static_cast<size_t>(b)];
+                          return a < b;
+                      });
+    std::array<int, kTopK> top{};
+    std::array<float, kTopK> weight{};
+    float wsum = 0.0f;
+    for (int k = 0; k < kTopK; ++k) {
+        top[static_cast<size_t>(k)] = ids[static_cast<size_t>(k)];
+        weight[static_cast<size_t>(k)] = probs[static_cast<size_t>(top[static_cast<size_t>(k)])];
+        wsum += weight[static_cast<size_t>(k)];
+    }
+    wsum = std::max(wsum, 6.103515625e-5f);
+    for (float& w : weight) w /= wsum;
+
+    MoeDeviceScratch& s = moe_device_scratch(err);
+    if (!s.ready) return false;
+    sycl::queue& q = *s.q;
+    q.memcpy(s.dx, x, static_cast<size_t>(kE) * sizeof(float));
+    for (int k = 0; k < kTopK; ++k) {
+        const uint8_t* gw = expert_slice_ptr(m, l.ffn_gate_exps,
+                                             static_cast<uint64_t>(top[static_cast<size_t>(k)]), kFF);
+        const uint8_t* uw = expert_slice_ptr(m, l.ffn_up_exps,
+                                             static_cast<uint64_t>(top[static_cast<size_t>(k)]), kFF);
+        if (!gw || !uw) {
+            err = "qwen4 moe device: gate/up expert slice outside mapping";
+            return false;
+        }
+        if (!sycl_backend::gemv_qk_device(l.ffn_gate_exps->type_id, gw, kFF, kE,
+                                          s.dx, s.exps + static_cast<size_t>(2 * k) * kFF, err))
+            return false;
+        if (!sycl_backend::gemv_qk_device(l.ffn_up_exps->type_id, uw, kFF, kE,
+                                          s.dx, s.exps + static_cast<size_t>(2 * k + 1) * kFF, err))
+            return false;
+    }
+    if (!sycl_backend::gemv_qk_device(l.ffn_gate_shexp->type_id, m.ptr(*l.ffn_gate_shexp),
+                                      kFF, kE, s.dx, s.shared, err)) return false;
+    if (!sycl_backend::gemv_qk_device(l.ffn_up_shexp->type_id, m.ptr(*l.ffn_up_shexp),
+                                      kFF, kE, s.dx, s.shared + kFF, err)) return false;
+    q.parallel_for(sycl::range<1>(static_cast<size_t>(kTopK + 1) * kFF), [=](sycl::id<1> id) {
+        const int p = static_cast<int>(id[0]);
+        const int k = p / kFF;
+        const int i = p % kFF;
+        float g = 0.0f, u = 0.0f;
+        if (k < kTopK) {
+            g = s.exps[static_cast<size_t>(2 * k) * kFF + i];
+            u = s.exps[static_cast<size_t>(2 * k + 1) * kFF + i];
+        } else {
+            g = s.shared[i];
+            u = s.shared[kFF + i];
+        }
+        s.acts[static_cast<size_t>(p)] = (g / (1.0f + sycl::exp(-g))) * u;
+    });
+    for (int k = 0; k < kTopK; ++k) {
+        const uint8_t* dw = expert_slice_ptr(m, l.ffn_down_exps,
+                                             static_cast<uint64_t>(top[static_cast<size_t>(k)]), kE);
+        if (!dw) {
+            err = "qwen4 moe device: down expert slice outside mapping";
+            return false;
+        }
+        if (!sycl_backend::gemv_qk_device(l.ffn_down_exps->type_id, dw, kE, kFF,
+                                          s.acts + static_cast<size_t>(k) * kFF,
+                                          s.downs + static_cast<size_t>(k) * kE, err))
+            return false;
+    }
+    if (!sycl_backend::gemv_qk_device(l.ffn_down_shexp->type_id, m.ptr(*l.ffn_down_shexp),
+                                      kE, kFF, s.acts + static_cast<size_t>(kTopK) * kFF,
+                                      s.downs + static_cast<size_t>(kTopK) * kE, err))
+        return false;
+    const float shared_scale = 1.0f / (1.0f + sycl::exp(-shared_logit));
+    q.parallel_for(sycl::range<1>(static_cast<size_t>(kE)), [=](sycl::id<1> id) {
+        const int c = static_cast<int>(id[0]);
+        float sum = 0.0f;
+        for (int k = 0; k < kTopK; ++k)
+            sum += weight[static_cast<size_t>(k)] *
+                   s.downs[static_cast<size_t>(k) * kE + c];
+        s.out[c] = sum + shared_scale * s.downs[static_cast<size_t>(kTopK) * kE + c];
+    });
+    q.memcpy(out, s.out, static_cast<size_t>(kE) * sizeof(float));
+    q.wait();
+    return true;
+}
+#endif
 #endif
 
 bool moe_forward(const Model& m, const LayerTensors& l, const float* x, float* out,
                  std::string& err) {
 #ifdef LUONNOTAR_USE_SYCL
+#ifdef LUONNOTAR_USE_XESTRATA_MMVQ
+    static const bool moe_device = [] {
+        const char* s = std::getenv("LUONNOTAR_MOE_DEVICE");
+        return s && std::atoi(s) != 0;
+    }();
+    auto qk = [](uint32_t t) { return t == 12 || t == 14; };
+    if (moe_device && l.ffn_gate_inp->type_id == 0 && l.ffn_gate_inp_shexp->type_id == 0 &&
+        qk(l.ffn_gate_exps->type_id) && qk(l.ffn_up_exps->type_id) &&
+        qk(l.ffn_down_exps->type_id) && qk(l.ffn_gate_shexp->type_id) &&
+        qk(l.ffn_up_shexp->type_id) && qk(l.ffn_down_shexp->type_id)) {
+        return moe_forward_device(m, l, x, out, err);
+    }
+#endif
     return moe_forward_sycl(m, l, x, out, err);
 #else
     std::vector<float> logits(kExperts);
