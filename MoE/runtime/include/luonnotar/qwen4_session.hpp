@@ -27,6 +27,9 @@ private:
         // GDN layers: 3 rows x 8192 conv channels, and 32 heads x 128 x 128.
         std::vector<float> conv_state;
         std::vector<float> ssm_state;
+        // Optional device-resident states used by the fused SYCL GDN path.
+        void* dev_conv_state = nullptr;
+        void* dev_ssm_state = nullptr;
         // QSA layers: [n_ctx][2 kv heads][256] each.
         std::vector<float> k_cache;
         std::vector<float> v_cache;

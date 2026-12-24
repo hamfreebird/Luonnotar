@@ -23,6 +23,7 @@ icpx -fsycl -O3 -DNDEBUG -std=c++20 -mavx2 -mfma -mf16c -mavxvnni -fiopenmp ^
   "%ROOT%\third_party\XeStrata-xe0.2.23-4\src\kernels\xe\native_mmvq.cpp" ^
   "%ROOT%\third_party\XeStrata-xe0.2.23-4\src\kernels\xe\native_mmvq_wide.cpp" ^
   "%ROOT%\third_party\XeStrata-xe0.2.23-4\src\kernels\xe\native_mmvq_wide2.cpp" ^
+  "%ROOT%\third_party\XeStrata-xe0.2.23-4\src\kernels\xe\native_gdn.cpp" ^
   -Xspirv-translator --spirv-ext=+SPV_KHR_integer_dot_product ^
   "%ROOT%\runtime\tools\qwen4_session_probe.cpp" ^
   -o "%OUT%\luonnotar_qwen4_sycl_probe.exe"

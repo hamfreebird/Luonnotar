@@ -9,6 +9,7 @@
 
 #if defined(LUONNOTAR_USE_SYCL) && defined(LUONNOTAR_USE_XESTRATA_MMVQ)
 #include <sycl/sycl.hpp>
+#include "strata/kernels/native_gdn.hpp"
 #endif
 
 #include <algorithm>
@@ -295,9 +296,184 @@ void hc_combine(float* residual, const float* block_out, const std::array<float,
     }
 }
 
+#if defined(LUONNOTAR_USE_SYCL) && defined(LUONNOTAR_USE_XESTRATA_MMVQ)
+struct GdnDeviceScratch {
+    sycl::queue* q = nullptr;
+    float* dx = nullptr;
+    float* dqkvz = nullptr;
+    float* dba = nullptr;
+    float* dconv = nullptr;
+    float* dqn = nullptr;
+    float* dkn = nullptr;
+    float* ddecay = nullptr;
+    float* dbeta = nullptr;
+    float* dhead = nullptr;
+    float* dout = nullptr;
+    float* dconvw = nullptr;
+    float* ddt = nullptr;
+    float* da = nullptr;
+    float* dnorm = nullptr;
+    bool ready = false;
+
+    bool init(std::string& err) {
+        if (ready) return true;
+        std::string e;
+        void* p = sycl_backend::queue_ptr(e);
+        if (!p) { err = e; return false; }
+        q = static_cast<sycl::queue*>(p);
+        dx = sycl::malloc_device<float>(static_cast<size_t>(kE), *q);
+        dqkvz = sycl::malloc_device<float>(static_cast<size_t>(kGDNConvDim + kGDNVHeads * kGDNState), *q);
+        dba = sycl::malloc_device<float>(static_cast<size_t>(2 * kGDNVHeads), *q);
+        dconv = sycl::malloc_device<float>(static_cast<size_t>(kGDNConvDim), *q);
+        dqn = sycl::malloc_device<float>(static_cast<size_t>(kGDNKHeads * kGDNState), *q);
+        dkn = sycl::malloc_device<float>(static_cast<size_t>(kGDNKHeads * kGDNState), *q);
+        ddecay = sycl::malloc_device<float>(static_cast<size_t>(kGDNVHeads), *q);
+        dbeta = sycl::malloc_device<float>(static_cast<size_t>(kGDNVHeads), *q);
+        dhead = sycl::malloc_device<float>(static_cast<size_t>(kGDNVHeads * kGDNState), *q);
+        dout = sycl::malloc_device<float>(static_cast<size_t>(kE), *q);
+        dconvw = sycl::malloc_device<float>(static_cast<size_t>(kGDNConvDim) * kGDNConv, *q);
+        ddt = sycl::malloc_device<float>(static_cast<size_t>(kGDNVHeads), *q);
+        da = sycl::malloc_device<float>(static_cast<size_t>(kGDNVHeads), *q);
+        dnorm = sycl::malloc_device<float>(static_cast<size_t>(kGDNState), *q);
+        if (!dx || !dqkvz || !dba || !dconv || !dqn || !dkn || !ddecay || !dbeta ||
+            !dhead || !dout || !dconvw || !ddt || !da || !dnorm) {
+            err = "qwen4 gdn device: scratch allocation failed";
+            return false;
+        }
+        ready = true;
+        return true;
+    }
+};
+
+GdnDeviceScratch& gdn_scratch(std::string& err) {
+    static GdnDeviceScratch s;
+    s.init(err);
+    return s;
+}
+
+bool gdn_forward_device(const Model& m, const LayerTensors& l, const float* x,
+                        std::vector<float>& conv_state, std::vector<float>& ssm_state,
+                        void*& dev_conv_state, void*& dev_ssm_state,
+                        float* out, std::string& err) {
+    GdnDeviceScratch& s = gdn_scratch(err);
+    if (!s.ready) return false;
+    sycl::queue& q = *s.q;
+    if (!dev_conv_state || !dev_ssm_state) {
+        for (float v : ssm_state) {
+            if (v != 0.0f) {
+                err = "qwen4 gdn device: device path expects zero-initialised state";
+                return false;
+            }
+        }
+        dev_conv_state = sycl::malloc_device<float>(static_cast<size_t>(kGDNConv - 1) * kGDNConvDim, q);
+        dev_ssm_state = sycl::malloc_device<float>(
+            static_cast<size_t>(kGDNVHeads) * kGDNState * kGDNState, q);
+        if (!dev_conv_state || !dev_ssm_state) {
+            err = "qwen4 gdn device: state allocation failed";
+            return false;
+        }
+        q.memcpy(dev_conv_state, conv_state.data(),
+                 static_cast<size_t>(kGDNConv - 1) * kGDNConvDim * sizeof(float));
+        q.memset(dev_ssm_state, 0,
+                 static_cast<size_t>(kGDNVHeads) * kGDNState * kGDNState * sizeof(float));
+    }
+    const float* conv_w = reinterpret_cast<const float*>(m.ptr(*l.ssm_conv1d));
+    const float* ssm_dt = reinterpret_cast<const float*>(m.ptr(*l.ssm_dt));
+    const float* ssm_a = reinterpret_cast<const float*>(m.ptr(*l.ssm_a));
+    const float* ssm_norm = reinterpret_cast<const float*>(m.ptr(*l.ssm_norm));
+    if (!conv_w || !ssm_dt || !ssm_a || !ssm_norm) {
+        err = "qwen4 gdn device: scalar/norm/conv tensor outside mapping";
+        return false;
+    }
+    q.memcpy(s.dx, x, static_cast<size_t>(kE) * sizeof(float));
+    q.memcpy(s.dconvw, conv_w,
+             static_cast<size_t>(kGDNConvDim) * kGDNConv * sizeof(float));
+    q.memcpy(s.ddt, ssm_dt, static_cast<size_t>(kGDNVHeads) * sizeof(float));
+    q.memcpy(s.da, ssm_a, static_cast<size_t>(kGDNVHeads) * sizeof(float));
+    q.memcpy(s.dnorm, ssm_norm, static_cast<size_t>(kGDNState) * sizeof(float));
+    const int qkvz_rows = kGDNConvDim + kGDNVHeads * kGDNState;
+    if (!sycl_backend::gemv_qk_device(l.wqkv_z->type_id, m.ptr(*l.wqkv_z),
+                                      qkvz_rows, kE, s.dx, s.dqkvz, err)) return false;
+    if (!sycl_backend::gemv_qk_device(l.ssm_beta_alpha->type_id, m.ptr(*l.ssm_beta_alpha),
+                                      2 * kGDNVHeads, kE, s.dx, s.dba, err)) return false;
+    float* dcs = static_cast<float*>(dev_conv_state);
+    q.parallel_for(sycl::range<1>(static_cast<size_t>(kGDNConvDim)), [=](sycl::id<1> id) {
+        const int c = static_cast<int>(id[0]);
+        float acc = s.dconvw[static_cast<size_t>(c) * kGDNConv + 0] * dcs[c];
+        acc += s.dconvw[static_cast<size_t>(c) * kGDNConv + 1] * dcs[kGDNConvDim + c];
+        acc += s.dconvw[static_cast<size_t>(c) * kGDNConv + 2] * dcs[2 * kGDNConvDim + c];
+        acc += s.dconvw[static_cast<size_t>(c) * kGDNConv + 3] * s.dqkvz[c];
+        s.dconv[c] = acc / (1.0f + sycl::exp(-acc));
+        dcs[c] = dcs[kGDNConvDim + c];
+        dcs[kGDNConvDim + c] = dcs[2 * kGDNConvDim + c];
+        dcs[2 * kGDNConvDim + c] = s.dqkvz[c];
+    });
+    q.parallel_for(sycl::nd_range<1>(static_cast<size_t>(2 * kGDNKHeads) * kGDNState, kGDNState),
+                   [=](sycl::nd_item<1> it) {
+        const int h = static_cast<int>(it.get_group(0));
+        const int j = static_cast<int>(it.get_local_linear_id());
+        const int src_h = h < kGDNKHeads ? h : (h - kGDNKHeads);
+        const int src_off = (h < kGDNKHeads ? 0 : kGDNKHeads * kGDNState) + src_h * kGDNState;
+        const float v = s.dconv[src_off + j];
+        const float ss = sycl::reduce_over_group(it.get_group(), v * v, sycl::plus<float>());
+        const float normed = v / sycl::sqrt(ss + 1e-6f);
+        if (h < kGDNKHeads) s.dqn[h * kGDNState + j] = normed;
+        else s.dkn[(h - kGDNKHeads) * kGDNState + j] = normed;
+    });
+    q.parallel_for(sycl::range<1>(static_cast<size_t>(kGDNVHeads)), [=](sycl::id<1> id) {
+        const int h = static_cast<int>(id[0]);
+        const float a = s.dba[kGDNVHeads + h] + s.ddt[h];
+        const float soft = a > 20.0f ? a : sycl::log(1.0f + sycl::exp(a));
+        // native_gdn_step applies exp() to this log-discount itself.
+        s.ddecay[h] = soft * s.da[h];
+        s.dbeta[h] = 1.0f / (1.0f + sycl::exp(-s.dba[h]));
+    });
+    strata::kernels::GdnShapes shape{};
+    shape.S = kGDNState;
+    shape.h_k = kGDNKHeads;
+    shape.h_v = kGDNVHeads;
+    strata::kernels::native_gdn_step(
+        static_cast<float*>(dev_ssm_state), s.dqn, s.dkn,
+        s.dconv + static_cast<size_t>(2 * kGDNKHeads) * kGDNState,
+        s.ddecay, s.dbeta, s.dhead, shape, static_cast<void*>(&q));
+    const float rms_eps = m.hp.f_norm_rms_eps;
+    q.parallel_for(sycl::nd_range<1>(static_cast<size_t>(kGDNVHeads) * kGDNState, kGDNState),
+                   [=](sycl::nd_item<1> it) {
+        const int h = static_cast<int>(it.get_group(0));
+        const int j = static_cast<int>(it.get_local_linear_id());
+        float* oh = s.dhead + h * kGDNState;
+        const float v = oh[j];
+        const float ss = sycl::reduce_over_group(it.get_group(), v * v, sycl::plus<float>());
+        const float normed = v / sycl::sqrt(ss / static_cast<float>(kGDNState) +
+                                            rms_eps);
+        const float z = s.dqkvz[kGDNConvDim + h * kGDNState + j];
+        oh[j] = normed * s.dnorm[j] / (1.0f + sycl::exp(-z));
+    });
+    if (!sycl_backend::gemv_qk_device(l.ssm_out->type_id, m.ptr(*l.ssm_out),
+                                      kE, kGDNVHeads * kGDNState, s.dhead, s.dout, err))
+        return false;
+    q.memcpy(out, s.dout, static_cast<size_t>(kE) * sizeof(float));
+    q.wait();
+    return true;
+}
+#endif
+
 bool gdn_forward(const Model& m, const LayerTensors& l, const float* x,
                  std::vector<float>& conv_state, std::vector<float>& ssm_state,
+                 void*& dev_conv_state, void*& dev_ssm_state,
                  float* out, std::string& err) {
+#if defined(LUONNOTAR_USE_SYCL) && defined(LUONNOTAR_USE_XESTRATA_MMVQ)
+    static const bool gdn_device = [] {
+        const char* s = std::getenv("LUONNOTAR_GDN_DEVICE");
+        return s && std::atoi(s) != 0;
+    }();
+    auto qk = [](uint32_t t) { return t == 12 || t == 14; };
+    if (gdn_device && qk(l.wqkv_z->type_id) && qk(l.ssm_beta_alpha->type_id) &&
+        qk(l.ssm_out->type_id)) {
+        return gdn_forward_device(m, l, x, conv_state, ssm_state,
+                                  dev_conv_state, dev_ssm_state, out, err);
+    }
+#endif
     constexpr int kQkvZRows = kGDNConvDim + kGDNVHeads * kGDNState;
     std::vector<float> qkvz(kQkvZRows);
     std::vector<float> ba(2 * kGDNVHeads);
@@ -1106,6 +1282,7 @@ bool Session::forward(int token, float* logits, std::string& err) {
         }
         if (l.is_recurrent) {
             if (!gdn_forward(m, l, mixed.data(), state_[il].conv_state, state_[il].ssm_state,
+                             state_[il].dev_conv_state, state_[il].dev_ssm_state,
                              block_out.data(), err)) {
                 tokens_.pop_back();
                 return false;

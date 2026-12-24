@@ -51,6 +51,11 @@ namespace strata::kernels {
 
 uint64_t iq_row_bytes(int /*type*/, int64_t /*n_in*/) { return 0; }
 
+void gdn_set_silu_gate(bool) {}
+bool gdn_silu_gate() { return false; }
+void gdn_set_grouped_heads(bool) {}
+bool gdn_grouped_heads() { return false; }
+
 template <int TY>
 void iq_gemv(const void*, const void*, float*, int, int, int, void*) {
     throw std::runtime_error("Luonnotar MMVQ: IQ kernels are not linked");
