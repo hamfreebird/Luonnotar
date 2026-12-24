@@ -1035,6 +1035,16 @@ indexer top2048 等）一致。
 - 当前16K prefill基线仍11.98tok/s，中间目标>=200未达；128K完整验收暂停。
 - 证据：[xestrata-port-plan.md](xestrata-port-plan.md)。
 
+### 80. A750 XMX matrix_combinations实际探针（第80轮）
+
+- 新增自研最小SYCL探针`MoE/runtime/tools/xmx_probe.cpp`，实际查询A750：
+  Intel Arc A750确认支持int8 **8x8x32** 四种组合（atype/btype sint8/uint8，
+  ctype7=int32）、FP16 **8x8x16**、BF16 **8x8x16**与BF16 **32x32x16**。
+- 对应XeStrata SG8 Intel XMX路径；证明下一步可直接用joint_matrix int8
+  8x8x32+int32 accumulator实现grouped专家tile，并有FP16/BF16 DPAS可用。
+- 尚未实现tile内核；16K prefill基线仍11.98tok/s、>=200未达。
+- 证据：[xmx-combinations-a750.txt](xmx-combinations-a750.txt)。
+
 ### 78-79. XeStrata源码正式纳入third_party（第78-79轮）
 
 - 按用户授权，将XeStrata xe0.2.23-4的COPYING、LGPL/MIT许可、完整
