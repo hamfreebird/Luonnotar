@@ -107,3 +107,28 @@
 - 下一步仍需真正XeStrata式多subgroup XMX矩阵GEMM（当前WG64/8subgroup
   仍非高效tile），GPU DSA attention/indexer与GPU GDP/GDN；仅XMX探针
   不足。
+
+## 2026-12-24 第94轮交接
+
+- **新默认**：`linear_raw_f32` 在 `n_tokens>1` 时走 `gemm_raw_token_tiled`
+  （TN 运行时，默认16）。WG128 仍负责一个输出行、保持原 `gemm_raw` 的
+  strided K 顺序和 reduce，只把权重解码跨 token tile 复用。
+  与旧 `gemm_raw` 逐位一致：五种类型的 GEMM probe `max_abs=0`；随机
+  N=256/N=1024 全模型 logits `max_abs=0`、top1/top10 一致。
+  `LUONNOTAR_NO_EXACT_GEMM_TILE` 回退旧路径；`LUONNOTAR_EXACT_TILE_TN`
+  可调 1..32（默认16）。
+- 实测（随机 N=1024，layer-major chunk256，OMP6，单次；本机负载波动大）：
+  旧路径本轮 119.46s → 新默认 69.38s（另一次复测 80.20s），约 1.49–1.72×；
+  N=256 从 36.16–40.55s → 19.33–38.31s（中位约 24.4s）。
+  N=1024 的 MoE 子阶段：proj 13.15→4.63s（2.84×）；expert 仍约 41s，
+  是下一热点。
+- opt-in 负结果：`LUONNOTAR_MOE_BATCH=1024` 的 grouped FFN 单独无收益；
+  `LUONNOTAR_EXPERT_ROWDECODE=1` 无收益（仍逐位一致）；
+  `LUONNOTAR_EXPERT_XMX16=1` 在 grouped+exact-tile 下 84.8s，
+  不如 XMX8 的 68.8s（运行方差大，未定论）。默认路径均未启用。
+  `build_sycl_server.bat` / `build_sycl_session.bat` / `build_runtime.bat`
+  均编译通过。
+- 尚未完成：真实 N=16384 fixture 未重跑（已记录的 16K prefill 仍是
+  11.98 tok/s 基线）；top1≥99% 与人工 rubric 未验证。下一步先在安静
+  条件下复测 exact-tile+grouped+XMX，再攻 expert bucket（约 41s/80s）
+  与 GDP conv/state。

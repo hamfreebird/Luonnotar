@@ -1,6 +1,8 @@
 #include "luonnotar/sycl_gemv.hpp"
 
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -40,5 +42,27 @@ int main(int argc, char** argv) {
     const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / iters;
     std::ofstream o(argv[7], std::ios::binary); o.write(reinterpret_cast<const char*>(y.data()), static_cast<std::streamsize>(y.size()*4));
     std::printf("type=%u rows=%d cols=%d ntok=%d avg_ms=%.4f\n", type, rows, cols, ntok, ms);
+    if (std::getenv("LUONNOTAR_COMPARE_EXACT")) {
+        std::vector<float> y2(y.size());
+        if (!luonnotar::sycl_backend::gemm_raw_token_tiled(type, w.data(), rows, cols, x.data(), y2.data(), ntok, err)) {
+            std::fprintf(stderr, "exact-tile warmup failed: %s\n", err.c_str()); return 1;
+        }
+        auto t2 = std::chrono::steady_clock::now();
+        for (int i = 0; i < iters; ++i) {
+            if (!luonnotar::sycl_backend::gemm_raw_token_tiled(type, w.data(), rows, cols, x.data(), y2.data(), ntok, err)) {
+                std::fprintf(stderr, "exact-tile failed: %s\n", err.c_str()); return 1;
+            }
+        }
+        auto t3 = std::chrono::steady_clock::now();
+        const double ms2 = std::chrono::duration<double, std::milli>(t3 - t2).count() / iters;
+        float maxd = 0.0f;
+        size_t ndiff = 0;
+        for (size_t i = 0; i < y.size(); ++i) {
+            const float d = std::fabs(y[i] - y2[i]);
+            if (d > maxd) maxd = d;
+            if (y[i] != y2[i]) ++ndiff;
+        }
+        std::printf("exact_tile avg_ms=%.4f max_abs=%.9g ndiff=%zu/%zu\n", ms2, maxd, ndiff, y.size());
+    }
     return 0;
 }

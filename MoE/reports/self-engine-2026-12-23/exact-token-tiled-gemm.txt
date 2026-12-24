@@ -1,0 +1,87 @@
+Round 94 (2026-12-24): token-tiled quantized GEMM with bit-identical results
+
+Goal
+----
+GDP/DSA/shared/dense projections account for a large share of prefill time:
+for random N=1024, GDP projection alone was ~13.15 s (MoE projections and
+expert buckets separate). The old gemm_raw decodes every weight row once per
+(token,row) workgroup, i.e. the same weights are decoded N times. We want to
+reuse each weight decode across tokens without changing the verified numeric
+path.
+
+Implementation
+--------------
+* New `gemm_raw_token_tiled` in sycl_gemv.cpp/.hpp. WG128 still owns one output
+  row and per-thread strided K order + reduce_over_group exactly as gemm_raw;
+  each workgroup now covers TN tokens and decodes each weight element once for
+  the tile (`float acc[MAXTN]`).
+* The token count is deliberately a RUNTIME value (`tn`). With a compile-time
+  constexpr TN=16 the compiler produced ~1 ulp per-GEMM differences that the
+  GDP recurrence amplified to logits max_abs ~0.1. Runtime tn=16 makes all
+  tested GEMM outputs bit-identical to gemm_raw (max_abs=0, ndiff=0).
+* `LUONNOTAR_EXACT_TILE_TN` overrides TN (1..32, default 16);
+  exact tile is now the default for every n_tokens>1 linear_raw_f32 call.
+  `LUONNOTAR_NO_EXACT_GEMM_TILE` restores the old gemm_raw path.
+* Other opt-in experiments added during this round (none default):
+  - `LUONNOTAR_MOE_BATCH=N`: grouped FFN pass (all attention chunks first,
+    then one MoE call per N tokens).
+  - `LUONNOTAR_EXPERT_ROWDECODE=1`: baseline bucket kernel decodes each weight
+    row into a local FP32 tile once and reuses it for all tokens.
+  - `LUONNOTAR_EXPERT_XMX16=1`: FP16 XMX expert tile with TN=16 (two 8x8 C
+    accumulators per 8-row A block).
+
+Correctness evidence (all actual runs)
+--------------------------------------
+* `sycl_gemm_probe` compare mode, real weight slices plus synthetic F32/F16:
+  type 0/1/12/14/39, ntok 32 and 256 (remainder ntok 20 also), every case
+  `max_abs=0, ndiff=0`. Real tensors used: blk.0.attn_q.weight (Q4_K),
+  blk.0.attn_v.weight (Q6_K), blk.3.ffn_down_exps.weight (MXFP4).
+* Whole-model random-token N=256 (layer-major chunk256, OMP6):
+  logits vs baseline `rand256-gdptrace0.bin` max_abs=0.0, byte-identical.
+* Whole-model random-token N=1024: logits vs `rand1024-layermajor-0.bin`
+  max_abs=0.0, byte-identical, top1/top10 identical.
+* Tested runtime tn values 1/2/4/8/16 on the GEMM probe (all max_abs=0) and
+  tn=32 on the full N256 session (max_abs=0 vs baseline).
+
+Performance evidence (single runs; this Windows host showed large load/thermal
+variance — 35%->0% CPU load and 1.5-2x run-to-run swings were observed, so use
+medians/ranges rather than the best single number)
+---------------------------------------------------------------------------
+Random N=1024, layer-major chunk256, OMP_NUM_THREADS=6, no other env:
+  baseline this round: 119.46 s total, 119458 ms batch
+  exact-tile tn16: 69.38 s total (69378 ms batch), 80.20 s repeat
+  -> 119.46 / 69.38 = 1.72x; median exact-tile 74.8 s -> ~1.60x.
+  N1024 baseline MoE phase sums: gate 5.18, proj 13.15, expert 39.83,
+    post 1.38 s.
+  N1024 exact-tile trace2 phase sums: gate 4.94, proj 4.63, expert 41.06,
+    post 0.72 s. Projection time 13.15 -> 4.63 s (2.84x); expert bucket time
+    is unchanged (next target).
+  N256 baseline: 36.16 and 40.55 s (two runs, same day).
+  N256 exact-tile tn16: 19.33, 24.37, 38.31 s (three runs; median 24.37 ->
+    ~1.58x over 38.4 s median baseline; the 38.31 s run is an outlier with
+    no error message).
+
+Negative/undecided experiments
+------------------------------
+* Grouped FFN baseline N1024 (MOE_BATCH=1024, no exact tile): 118.68 s total,
+  expert 43.95 s vs non-grouped baseline 119.46 s / 39.83 s -> no gain by
+  itself. It stays opt-in.
+* Rowdecode expert kernel (MOE_BATCH=1024, EXPERT_ROWDECODE=1): 118.22 s,
+  expert 44.79 s vs grouped baseline 118.68 s / 43.95 s -> no gain. It is
+  bit-identical to baseline and stays opt-in.
+* XMX16 grouped + exact-tile N1024: 84.80 s total, expert 37.67 s;
+  XMX8 grouped + exact-tile earlier: 68.79 s total, expert 31.53 s.
+  XMX16 logits max_abs=0.0843 vs baseline, top1/top10 match (same as XMX8).
+  XMX16 shows no gain over XMX8 and stays opt-in; run-to-run variance means
+  the XMX vs original comparison is not yet conclusive.
+* Default builds were rechecked after these edits: build_sycl_server.bat,
+  build_sycl_session.bat, build_runtime.bat all exit 0.
+
+Not done yet
+------------
+* No real fixture N16384 rerun this round; the official 16K prefill number
+  remains the previous 11.98 tok/s baseline until a fresh run is recorded.
+* Quality top1>=99% and manual rubric still not validated; current evidence is
+  bit-identical to the existing self baseline, not to llama.cpp.
+* Next: run the quick exact-tile+grouped+XMX comparison under a quiet machine,
+  then target expert buckets (still ~41 s of 80 s at N1024) and GDP conv/state.

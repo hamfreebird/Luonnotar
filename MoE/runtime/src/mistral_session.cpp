@@ -254,6 +254,118 @@ bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chu
     const size_t cn = static_cast<size_t>(chunk) * n;
     const size_t cs = static_cast<size_t>(chunk) * sstride;
     std::vector<float> attn_in(cn), shortcut(cn), attn_out(cn), ffn_in(cn), ffn_out(cn), next_streams(cs);
+
+    // Optional decoupling of the FFN token batch from the attention chunk.
+    // Attention/recurrent state is still advanced in chunk order, but the FFN
+    // side (MoE routing and expert buckets) sees all tokens of a larger group.
+    // Larger buckets amortize expert metadata and let token-tiled kernels use
+    // more of their lanes. Per-token FFN math and the per-token accumulation
+    // order over the 10 experts are unchanged.
+    int moe_batch = 0;
+    if (const char* mb = std::getenv("LUONNOTAR_MOE_BATCH")) {
+        moe_batch = std::atoi(mb);
+    }
+    if (moe_batch > 0) {
+        const size_t tn = static_cast<size_t>(total) * static_cast<size_t>(n);
+        std::vector<float> ffn_in_all(tn), ffn_out_all(tn);
+        std::vector<float> shortcut_all;
+        const bool any_shortcut = m_->hp.n_layer_trunk > 0;
+        if (any_shortcut) shortcut_all.resize(tn);
+        const size_t gcap = static_cast<size_t>(std::min(moe_batch, total));
+        std::vector<float> next_group(gcap * sstride);
+        for (int il = 0; il < m_->hp.n_layer_trunk; ++il) {
+            const auto& l = m_->layers[static_cast<size_t>(il)];
+            const bool has_shortcut = l.hc_moe_read != nullptr;
+            // Pass 1: all attention/GDP/DSA chunks in order, then save the
+            // per-token FFN inputs and the pre-attention shortcut residual.
+            for (int start = 0; start < total; start += chunk) {
+                const int N = std::min(chunk, total - start);
+                float* chunk_streams = streams_all.data() + static_cast<size_t>(start) * sstride;
+                auto lm_p0 = lm_tick();
+                for (int t = 0; t < N; ++t) {
+                    if (!stream_read(*m_, *l.hc_attn_read, *l.attn_norm,
+                                     chunk_streams + static_cast<size_t>(t) * sstride,
+                                     attn_in.data() + static_cast<size_t>(t) * n, err)) return false;
+                }
+                if (has_shortcut) {
+                    for (int t = 0; t < N; ++t) {
+                        if (!stream_read(*m_, *l.hc_moe_read, *l.ffn_pre_exp_norm,
+                                         chunk_streams + static_cast<size_t>(t) * sstride,
+                                         shortcut.data() + static_cast<size_t>(t) * n, err)) return false;
+                        std::copy(shortcut.begin() + static_cast<size_t>(t) * n,
+                                  shortcut.begin() + static_cast<size_t>(t + 1) * n,
+                                  shortcut_all.begin() + (static_cast<size_t>(start) + t) * n);
+                    }
+                }
+                lm_read += lm_secs(lm_p0, lm_tick());
+                auto lm_p1 = lm_tick();
+                if (m_->hp.is_recurrent[il]) {
+                    if (!gdp_forward_batch(*m_, il, attn_in.data(), N, gdp_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
+                } else {
+                    if (!dsa_forward_batch(*m_, il, attn_in.data(), N, dsa_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
+                }
+                lm_attn += lm_secs(lm_p1, lm_tick());
+                auto lm_p2 = lm_tick();
+                for (int t = 0; t < N; ++t) {
+                    if (!stream_write(*m_, *l.hc_attn_mix, *l.hc_attn_write,
+                                      chunk_streams + static_cast<size_t>(t) * sstride,
+                                      attn_out.data() + static_cast<size_t>(t) * n,
+                                      next_streams.data() + static_cast<size_t>(t) * sstride, err)) return false;
+                }
+                std::copy(next_streams.begin(), next_streams.begin() + static_cast<size_t>(N) * sstride, chunk_streams);
+                lm_write += lm_secs(lm_p2, lm_tick());
+                if (!l.has_ffn) continue;
+                auto lm_p3 = lm_tick();
+                for (int t = 0; t < N; ++t) {
+                    if (!stream_read(*m_, *l.hc_ffn_read, *l.ffn_norm,
+                                     chunk_streams + static_cast<size_t>(t) * sstride,
+                                     ffn_in_all.data() + (static_cast<size_t>(start) + t) * n, err)) return false;
+                }
+                lm_read += lm_secs(lm_p3, lm_tick());
+            }
+            if (!l.has_ffn) continue;
+            // Pass 2: one FFN invocation for a whole token group, so expert
+            // buckets contain counts from the complete group.
+            for (int start = 0; start < total; start += moe_batch) {
+                const int N = std::min(moe_batch, total - start);
+                auto lm_p4 = lm_tick();
+                if (has_shortcut) {
+                    auto lm_m = lm_tick();
+                    if (!moe_forward_batch(*m_, il, ffn_in_all.data() + static_cast<size_t>(start) * n,
+                                           shortcut_all.data() + static_cast<size_t>(start) * n, N,
+                                           ffn_out_all.data() + static_cast<size_t>(start) * n, err)) return false;
+                    lm_moe += lm_secs(lm_m, lm_tick());
+                } else {
+                    auto lm_d = lm_tick();
+                    if (!dense_ffn_forward_batch(*m_, il, ffn_in_all.data() + static_cast<size_t>(start) * n, N,
+                                                 ffn_out_all.data() + static_cast<size_t>(start) * n, err)) return false;
+                    lm_dense += lm_secs(lm_d, lm_tick());
+                }
+                lm_ffn += lm_secs(lm_p4, lm_tick());
+                auto lm_p5 = lm_tick();
+                float* group_streams = streams_all.data() + static_cast<size_t>(start) * sstride;
+                for (int t = 0; t < N; ++t) {
+                    if (!stream_write(*m_, *l.hc_ffn_mix, *l.hc_ffn_write,
+                                      group_streams + static_cast<size_t>(t) * sstride,
+                                      ffn_out_all.data() + (static_cast<size_t>(start) + t) * n,
+                                      next_group.data() + static_cast<size_t>(t) * sstride, err)) return false;
+                }
+                std::copy(next_group.begin(), next_group.begin() + static_cast<size_t>(N) * sstride, group_streams);
+                lm_write += lm_secs(lm_p5, lm_tick());
+            }
+        }
+        std::copy(streams_all.begin() + static_cast<size_t>(total - 1) * sstride,
+                  streams_all.begin() + static_cast<size_t>(total) * sstride, streams_.begin());
+        steps_ += total;
+        if (std::getenv("LUONNOTAR_SESSION_TRACE")) {
+            std::fprintf(stderr, "session_layer_major_grouped N=%d chunk=%d moe_batch=%d embed=%.2f read=%.2f attn=%.2f ffn=%.2f moe=%.2f dense=%.2f write=%.2f total=%.2f ms\n",
+                         total, chunk, moe_batch, lm_embed * 1000.0, lm_read * 1000.0, lm_attn * 1000.0, lm_ffn * 1000.0,
+                         lm_moe * 1000.0, lm_dense * 1000.0, lm_write * 1000.0,
+                         lm_secs(lm_t0, lm_tick()) * 1000.0);
+        }
+        return true;
+    }
+
     for (int il = 0; il < m_->hp.n_layer_trunk; ++il) {
         const auto& l = m_->layers[static_cast<size_t>(il)];
         const bool has_shortcut = l.hc_moe_read != nullptr;

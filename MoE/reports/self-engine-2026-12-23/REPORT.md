@@ -1230,3 +1230,33 @@ indexer top2048 等）一致。
   重现“把全部专家同时读入RAM”的行为，必须按专家有界缓存/流式读取。
 - 本文只申报已经完成并实际对拍过的自研部分；不把旧ggml基线的速度算作
   自研引擎成绩。
+
+## 第94轮（2026-12-24）：token-tiled 量化 GEMM，逐位一致地减少投影耗时
+
+- 热点重定位：本轮随机 N=1024 分段基线（119.46s）中，MoE 的 proj 约
+  13.15s，GDP/DSA 的投影也走同一 `gemm_raw`；该内核每个 (token,row)
+  工作组都重新解码同一行权重。仅优化投影即可同时覆盖 GDP、DSA 与
+  MoE 的共享/潜空间投影。
+- 新增 `gemm_raw_token_tiled`（`sycl_gemv.cpp/.hpp`）：WG128 仍对应一个
+  输出行、每线程保持 `gemm_raw` 的 strided K 顺序与 `reduce_over_group`，
+  但每个 WG 覆盖 TN 个 token，一份权重解码结果供这 TN 个累加器使用。
+  TN 必须作为**运行时**值（默认 16）：编译期 `constexpr TN=16` 时编译器
+  会改变归约/融合，使单个 GEMM 出现约 1 ulp 差异，经 GDP 递推放大为
+  logits `max_abs~0.1`；运行时 tn 后 `max_abs=0`、逐位一致。
+- 默认启用（`n_tokens>1`；`LUONNOTAR_NO_EXACT_GEMM_TILE` 回退；
+  `LUONNOTAR_EXACT_TILE_TN` 可调 1..32，默认 16）。`build_sycl_server.bat`
+  / `build_sycl_session.bat` / `build_runtime.bat` 均 exit 0。
+- 正确性（实际运行）：五种类型（F32/F16/Q4_K/Q6_K/MXFP4）GEMM probe
+  `max_abs=0, ndiff=0`，覆盖 ntok=32/256 和余数 20；随机 N=256 与 N=1024
+  整模型 logits 对旧基线 `max_abs=0`、字节相同、top1/top10 相同
+  （`rand256-gdptrace0.bin`、`rand1024-layermajor-0.bin`）。
+- 性能（同一机器、随机输入、单次记录，负载波动大）：N=1024 旧 119.46s
+  → 新默认 69.38s（复测 80.20s），约 1.49–1.72×；N=256 旧
+  36.16–40.55s → 19.33–38.31s。N=1024 的 MoE 子阶段 proj
+  13.15→4.63s（2.84×），expert 仍约 41s。
+- 保留 opt-in 的探索：grouped FFN（`LUONNOTAR_MOE_BATCH`）、逐行解码的
+  expert bucket（`LUONNOTAR_EXPERT_ROWDECODE`）、TN=16 的 XMX expert
+  tile（`LUONNOTAR_EXPERT_XMX16`）。本轮单次测量中 grouped 单独无收益，
+  rowdecode 无收益，XMX16（84.8s）不如 XMX8（68.8s）；均未默认启用。
+- 证据与命令：[exact-token-tiled-gemm.txt](exact-token-tiled-gemm.txt)。
+  未完成：真实 N=16384 fixture 复测；top1≥99% 与人工 rubric 验证。

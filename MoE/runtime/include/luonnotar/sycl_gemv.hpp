@@ -17,6 +17,14 @@ bool gemv_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
 bool gemm_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
               const float* x, float* y, int64_t n_tokens, std::string& err);
 
+// Exact-order token-tiled quantized GEMM: a WG128 still computes one output
+// row with the same per-thread strided K order and group reduction as
+// gemm_raw, but decodes each weight element once for TN=16 tokens. This keeps
+// the per-token accumulation order unchanged while removing repeated weight
+// decoding.
+bool gemm_raw_token_tiled(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
+                          const float* x, float* y, int64_t n_tokens, std::string& err);
+
 // Tiled quantized GEMM (16 output rows x 16 tokens per WG256). Weights are
 // decoded once per K=32 tile into local memory and shared by 16 tokens;
 // activations are shared by 16 rows. For prefill-sized token batches.
@@ -66,6 +74,12 @@ bool gemm_expert_buckets_w4a8(const uint8_t* const* weights, const int* starts,
 bool gemm_expert_buckets_xmx(const uint8_t* const* weights, const int* starts,
                              const int* counts, int n_buckets, int64_t rows,
                              int64_t cols, const float* x, float* y, std::string& err);
+
+// Same FP16 XMX expert kernel, but each decoded 32-row weight tile is reused
+// for TN=16 tokens (two 8x8x16 B tiles) instead of 8.
+bool gemm_expert_buckets_xmx16(const uint8_t* const* weights, const int* starts,
+                               const int* counts, int n_buckets, int64_t rows,
+                               int64_t cols, const float* x, float* y, std::string& err);
 
 // Batched GDP Householder delta-net state update on the device.
 // state: [heads][d][d] in/out; qn: [tokens][heads*d];

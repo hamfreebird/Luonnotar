@@ -149,6 +149,16 @@ bool linear_raw_f32(quant::Type type, const uint8_t* src, int64_t rows, int64_t 
                 if (!sycl_err.empty()) { err = sycl_err; return false; }
                 sycl_err.clear();
             }
+            // Default token-tiled GEMM. Runtime TN keeps the compiler from
+            // reassociating the per-token strided reduction: results are
+            // bit-identical to gemm_raw (verified with max_abs=0 on all five
+            // quant types and on the full N256/N1024 random-token logits).
+            // Only weight decoding is shared across tokens.
+            if (n_tokens > 1 && std::getenv("LUONNOTAR_NO_EXACT_GEMM_TILE") == nullptr) {
+                if (sycl_backend::gemm_raw_token_tiled(ggml_type, src, rows, cols, x, y, n_tokens, sycl_err)) return true;
+                if (!sycl_err.empty()) { err = sycl_err; return false; }
+                sycl_err.clear();
+            }
             if (n_tokens == 1) {
                 if (sycl_backend::gemv_raw(ggml_type, src, rows, cols, x, y, sycl_err)) return true;
             } else {

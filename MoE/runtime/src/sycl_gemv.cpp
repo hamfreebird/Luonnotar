@@ -537,6 +537,133 @@ bool gemm_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
     }
 }
 
+bool gemm_raw_token_tiled(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
+                          const float* x, float* y, int64_t n_tokens, std::string& err) {
+    const auto t0 = std::chrono::steady_clock::now();
+    Stats& st = stats();
+    ++st.calls;
+    int be = 0, bb = 0;
+    switch (type_id) {
+        case 0: be = 1; bb = 4; break;
+        case 1: be = 1; bb = 2; break;
+        case 12: be = 256; bb = 144; break;
+        case 14: be = 256; bb = 210; break;
+        case 39: be = 32; bb = 17; break;
+        default: return false;
+    }
+    if (!w || rows <= 0 || cols <= 0 || !x || !y || n_tokens <= 0 || cols % be != 0) return false;
+    Runtime& r = runtime(err);
+    if (!r.ready) return false;
+    try {
+        sycl::queue& q = *r.q;
+        const size_t row_bytes = static_cast<size_t>(cols) / be * bb;
+        const size_t wbytes = static_cast<size_t>(rows) * row_bytes;
+        WeightCache& cache = weight_cache();
+        uint8_t* dw = nullptr;
+        const bool may_cache = cache.capacity_bytes > 0 && wbytes <= cache.capacity_bytes;
+        const uint64_t key = key_for(w, wbytes);
+        bool cached_hit = false;
+        if (may_cache) {
+            auto it = cache.entries.find(key);
+            if (it != cache.entries.end() && it->second.bytes == wbytes) {
+                dw = it->second.ptr; it->second.last_use = ++cache.clock; cached_hit = true;
+            }
+        }
+        if (cached_hit) ++st.hits; else ++st.misses;
+        if (!dw) {
+            if (may_cache) { evict_to_fit(q, cache, wbytes); dw = sycl::malloc_device<uint8_t>(wbytes, q); }
+            else dw = sycl::malloc_device<uint8_t>(wbytes, q);
+        }
+        const size_t nelem_x = static_cast<size_t>(n_tokens) * static_cast<size_t>(cols);
+        const size_t nelem_y = static_cast<size_t>(n_tokens) * static_cast<size_t>(rows);
+        const bool scratch_ok = ensure_float(q, r.scratch_x, r.scratch_x_cap, nelem_x) &&
+                                ensure_float(q, r.scratch_y, r.scratch_y_cap, nelem_y);
+        float* dx = r.scratch_x;
+        float* dy = r.scratch_y;
+        if (!dw || !scratch_ok) {
+            if (dw) sycl::free(dw, q);
+            err = "SYCL token-tiled GEMM allocation failed"; return false;
+        }
+        if (!cached_hit) q.memcpy(dw, w, wbytes);
+        if (!cached_hit) st.upload_bytes += wbytes;
+        if (may_cache && !cached_hit) {
+            CacheEntry e; e.bytes = wbytes; e.ptr = dw; e.last_use = ++cache.clock;
+            cache.entries.emplace(key, e); cache.used_bytes += wbytes;
+        }
+        q.memcpy(dx, x, nelem_x * sizeof(float));
+        constexpr int WG = 128, MAXTN = 32;
+        int tn = 16;
+        if (const char* tn_env = std::getenv("LUONNOTAR_EXACT_TILE_TN")) {
+            const int v = std::atoi(tn_env);
+            if (v >= 1 && v <= MAXTN) tn = v;
+        }
+        const int64_t tok_tiles = (n_tokens + tn - 1) / tn;
+        q.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(rows * tok_tiles) * WG), sycl::range<1>(WG)),
+                       [=](sycl::nd_item<1> it) {
+            const int64_t g = static_cast<int64_t>(it.get_group(0));
+            const int64_t row = g / tok_tiles;
+            const int64_t t0 = (g % tok_tiles) * tn;
+            const int tid = static_cast<int>(it.get_local_linear_id());
+            const uint8_t* wr = dw + static_cast<size_t>(row) * row_bytes;
+            float acc[MAXTN] = {};
+            if (type_id == 39) {
+                for (int64_t col = tid; col < cols; col += WG) {
+                    const float we = mxfp4_elem(wr + static_cast<size_t>(col / 32) * bb, static_cast<int>(col & 31));
+                    for (int tt = 0; tt < tn; ++tt) {
+                        const int64_t tok = t0 + tt;
+                        if (tok < n_tokens) acc[tt] += we * dx[static_cast<size_t>(tok) * cols + col];
+                    }
+                }
+            } else if (type_id == 0) {
+                const float* wf = reinterpret_cast<const float*>(wr);
+                for (int64_t col = tid; col < cols; col += WG) {
+                    const float we = wf[col];
+                    for (int tt = 0; tt < tn; ++tt) {
+                        const int64_t tok = t0 + tt;
+                        if (tok < n_tokens) acc[tt] += we * dx[static_cast<size_t>(tok) * cols + col];
+                    }
+                }
+            } else if (type_id == 1) {
+                for (int64_t col = tid; col < cols; col += WG) {
+                    const float we = f16val(wr + static_cast<size_t>(col) * 2);
+                    for (int tt = 0; tt < tn; ++tt) {
+                        const int64_t tok = t0 + tt;
+                        if (tok < n_tokens) acc[tt] += we * dx[static_cast<size_t>(tok) * cols + col];
+                    }
+                }
+            } else {
+                const int nblocks = static_cast<int>(cols / be);
+                for (int blk = 0; blk < nblocks; ++blk) {
+                    const uint8_t* b = wr + static_cast<size_t>(blk) * bb;
+                    for (int j = tid; j < be; j += WG) {
+                        const float we = type_id == 12 ? q4k_elem(b, j) : q6k_elem(b, j);
+                        const int64_t col = static_cast<int64_t>(blk) * be + j;
+                        for (int tt = 0; tt < tn; ++tt) {
+                            const int64_t tok = t0 + tt;
+                            if (tok < n_tokens) acc[tt] += we * dx[static_cast<size_t>(tok) * cols + col];
+                        }
+                    }
+                }
+            }
+            for (int tt = 0; tt < tn; ++tt) {
+                if (t0 + tt < n_tokens) {
+                    const float total = sycl::reduce_over_group(it.get_group(), acc[tt], sycl::plus<float>());
+                    if (tid == 0) dy[static_cast<size_t>(t0 + tt) * rows + row] = total;
+                }
+            }
+        }).wait();
+        q.memcpy(y, dy, nelem_y * sizeof(float)).wait();
+        if (!may_cache) sycl::free(dw, q);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        st.total_ms += ms;
+        if (std::getenv("LUONNOTAR_SYCL_TRACE")) st.recs.push_back({ms, 10, static_cast<int>(rows), static_cast<int>(cols), st.calls});
+        return true;
+    } catch (const std::exception& e) {
+        err = std::string("SYCL token-tiled GEMM failed: ") + e.what();
+        return false;
+    }
+}
+
 bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
                          const int* counts, int n_buckets, int64_t rows,
                          int64_t cols, const float* x, float* y, std::string& err) {
@@ -594,6 +721,36 @@ bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
         if (!dst_weights) { err = "gemm_expert_buckets: weight table allocation failed"; return false; }
         q.memcpy(dst_weights, dw.data(), static_cast<size_t>(n_buckets) * sizeof(uint8_t*));
         const int WG = 128;
+        const bool row_decode = std::getenv("LUONNOTAR_EXPERT_ROWDECODE") != nullptr;
+        if (row_decode) {
+            // Decode each weight row once into a local FP32 tile and reuse it
+            // for every token in the bucket. The original kernel decoded the
+            // same row again for every token (cnt times). Accumulation order
+            // per token remains the same strided WG-128 reduction.
+            q.submit([&](sycl::handler& h) {
+                sycl::local_accessor<float, 1> lwf(static_cast<size_t>(cols), h);
+                h.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(n_buckets) * static_cast<size_t>(rows) * WG), sycl::range<1>(WG)),
+                               [=](sycl::nd_item<1> it) {
+                    const int g = static_cast<int>(it.get_group(0));
+                    const int b = g / static_cast<int>(rows);
+                    const int row = g % static_cast<int>(rows);
+                    const int tid = static_cast<int>(it.get_local_linear_id());
+                    const int start = dst_starts[b];
+                    const int cnt = dst_counts[b];
+                    const uint8_t* wr = dst_weights[b] + static_cast<size_t>(row) * row_bytes;
+                    for (int col = tid; col < cols; col += WG)
+                        lwf[col] = mxfp4_elem(wr + static_cast<size_t>(col / 32) * 17, col & 31);
+                    it.barrier(sycl::access::fence_space::local_space);
+                    for (int z = 0; z < cnt; ++z) {
+                        const float* xt = dx + static_cast<size_t>(start + z) * cols;
+                        float acc = 0.0f;
+                        for (int col = tid; col < cols; col += WG) acc += lwf[col] * xt[col];
+                        const float total = sycl::reduce_over_group(it.get_group(), acc, sycl::plus<float>());
+                        if (tid == 0) dy[static_cast<size_t>(start + z) * rows + row] = total;
+                    }
+                });
+            }).wait();
+        } else {
         q.submit([&](sycl::handler& h) {
             sycl::local_accessor<uint8_t, 1> lw(sycl::range<1>(row_bytes), h);
             h.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(n_buckets) * static_cast<size_t>(rows) * WG), sycl::range<1>(WG)),
@@ -619,6 +776,7 @@ bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
                 }
             });
         }).wait();
+        }
         q.memcpy(y, dy, ny * sizeof(float)).wait();
         sycl::free(dst_starts, q); sycl::free(dst_counts, q); sycl::free(dst_weights, q);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -939,6 +1097,143 @@ bool gemm_expert_buckets_xmx(const uint8_t* const* weights, const int* starts,
         return true;
     } catch (const std::exception& e) {
         err = std::string("SYCL expert bucket XMX FP16 failed: ") + e.what();
+        return false;
+    }
+}
+
+bool gemm_expert_buckets_xmx16(const uint8_t* const* weights, const int* starts,
+                               const int* counts, int n_buckets, int64_t rows,
+                               int64_t cols, const float* x, float* y, std::string& err) {
+    if (!weights || !starts || !counts || n_buckets <= 0 || rows <= 0 || cols <= 0 || cols % 32 || !x || !y) return false;
+    Runtime& rt = runtime(err);
+    if (!rt.ready) return false;
+    try {
+        sycl::queue& q = *rt.q;
+        Stats& st = stats();
+        const auto t0 = std::chrono::steady_clock::now();
+        const size_t row_bytes = static_cast<size_t>(cols) / 32 * 17;
+        const size_t wbytes = static_cast<size_t>(rows) * row_bytes;
+        WeightCache& cache = weight_cache();
+        std::vector<uint8_t*> dw(static_cast<size_t>(n_buckets), nullptr);
+        for (int b = 0; b < n_buckets; ++b) {
+            if (!weights[b]) { err = "gemm_expert_buckets_xmx16: null weight"; return false; }
+            const uint64_t key = key_for(weights[b], wbytes);
+            auto it = cache.entries.find(key);
+            if (it != cache.entries.end() && it->second.bytes == wbytes) {
+                dw[static_cast<size_t>(b)] = it->second.ptr; it->second.last_use = ++cache.clock; ++st.hits;
+            } else {
+                ++st.misses;
+                evict_to_fit(q, cache, wbytes);
+                uint8_t* d = sycl::malloc_device<uint8_t>(wbytes, q);
+                if (!d) { err = "gemm_expert_buckets_xmx16: alloc failed"; return false; }
+                q.memcpy(d, weights[b], wbytes);
+                CacheEntry e; e.bytes = wbytes; e.ptr = d; e.last_use = ++cache.clock;
+                cache.entries.emplace(key, e); cache.used_bytes += wbytes;
+                st.upload_bytes += wbytes; dw[static_cast<size_t>(b)] = d;
+            }
+        }
+        int total_rows = 0;
+        for (int b = 0; b < n_buckets; ++b) total_rows += counts[b];
+        if (total_rows <= 0) return true;
+        const size_t nx = static_cast<size_t>(total_rows) * cols;
+        const size_t ny = static_cast<size_t>(total_rows) * rows;
+        if (!ensure_float(q, rt.scratch_x, rt.scratch_x_cap, nx) ||
+            !ensure_float(q, rt.scratch_y, rt.scratch_y_cap, ny)) { err = "gemm_expert_buckets_xmx16: scratch failed"; return false; }
+        float* dx = rt.scratch_x; float* dy = rt.scratch_y;
+        q.memcpy(dx, x, nx * sizeof(float));
+        std::vector<int> host_off(static_cast<size_t>(n_buckets) + 1, 0);
+        for (int b = 0; b < n_buckets; ++b) {
+            const int rowt = static_cast<int>((rows + 31) / 32);
+            const int tokt = (counts[b] + 15) / 16;
+            host_off[static_cast<size_t>(b) + 1] = host_off[static_cast<size_t>(b)] + rowt * tokt;
+        }
+        const int total_groups = host_off[static_cast<size_t>(n_buckets)];
+        int* dst_starts = sycl::malloc_device<int>(static_cast<size_t>(n_buckets), q);
+        int* dst_counts = sycl::malloc_device<int>(static_cast<size_t>(n_buckets), q);
+        int* doff = sycl::malloc_device<int>(static_cast<size_t>(n_buckets) + 1, q);
+        uint8_t** dst_weights = static_cast<uint8_t**>(sycl::malloc_device(static_cast<size_t>(n_buckets) * sizeof(uint8_t*), q));
+        if (!dst_starts || !dst_counts || !doff || !dst_weights) { err = "gemm_expert_buckets_xmx16: meta failed"; return false; }
+        q.memcpy(dst_starts, starts, static_cast<size_t>(n_buckets) * sizeof(int));
+        q.memcpy(dst_counts, counts, static_cast<size_t>(n_buckets) * sizeof(int));
+        q.memcpy(doff, host_off.data(), (static_cast<size_t>(n_buckets) + 1) * sizeof(int));
+        q.memcpy(dst_weights, dw.data(), static_cast<size_t>(n_buckets) * sizeof(uint8_t*));
+        q.submit([&](sycl::handler& h) {
+            constexpr int TM = 32, TN = 16, TK = 16, SG = 8, NSUB = 8, WG = SG * NSUB;
+            sycl::local_accessor<sycl::half, 1> la(NSUB * TM * TK, h);
+            sycl::local_accessor<sycl::half, 1> lb(NSUB * TN * TK, h);
+            sycl::local_accessor<float, 1> lc(NSUB * TM * TN, h);
+            h.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>((total_groups + NSUB - 1) / NSUB) * WG), sycl::range<1>(WG)),
+                           [=](sycl::nd_item<1> it) [[sycl::reqd_work_group_size(WG), sycl::reqd_sub_group_size(8)]] {
+                const int tid = static_cast<int>(it.get_local_linear_id());
+                const int sub = tid / SG;
+                const int lane = tid % SG;
+                const int g = static_cast<int>(it.get_group(0)) * NSUB + sub;
+                int b = 0, cnt = 0, r0 = static_cast<int>(rows), t0 = 0, base = 0;
+                if (g < total_groups) {
+                    int lo = 0, hi = n_buckets;
+                    while (lo + 1 < hi) { const int mid = (lo + hi) / 2; if (doff[mid] <= g) lo = mid; else hi = mid; }
+                    b = lo;
+                    const int local = g - doff[b];
+                    cnt = dst_counts[b];
+                    const int tokt = (cnt + TN - 1) / TN;
+                    const int rt = local / tokt, tt = local % tokt;
+                    r0 = rt * TM; t0 = tt * TN; base = dst_starts[b];
+                }
+                const int sbase = sub * TM * TK, bbase = sub * TN * TK, cbase = sub * TM * TN;
+                auto sg = it.get_sub_group();
+                using B = mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::b, TK, 8, mx::layout::row_major>;
+                using C = mx::joint_matrix<sycl::sub_group, float, mx::use::accumulator, 8, 8>;
+                C c[4][2];
+                for (int ar = 0; ar < 4; ++ar)
+                    for (int tb = 0; tb < 2; ++tb) mx::joint_matrix_fill(sg, c[ar][tb], 0.0f);
+                for (int k0 = 0; k0 < cols; k0 += TK) {
+                    for (int e = lane; e < TM * TK; e += SG) {
+                        const int rr = e / TK, kk = e % TK;
+                        const int r = r0 + rr;
+                        float v = 0.0f;
+                        if (r < rows) {
+                            const uint8_t* wb = dst_weights[b] + static_cast<size_t>(r) * row_bytes + static_cast<size_t>((k0 + kk) / 32) * 17;
+                            v = mxfp4_elem(wb, (k0 + kk) & 31);
+                        }
+                        la[sbase + e] = sycl::half(v);
+                    }
+                    for (int e = lane; e < TN * TK; e += SG) {
+                        const int kk = e / TN, tn = e % TN;
+                        const int tok = t0 + tn;
+                        const float v = (tok < cnt) ? dx[static_cast<size_t>(base + tok) * cols + k0 + kk] : 0.0f;
+                        lb[bbase + (tn / 8) * TK * 8 + kk * 8 + (tn % 8)] = sycl::half(v);
+                    }
+                    it.barrier(sycl::access::fence_space::local_space);
+                    B bm[2];
+                    for (int tb = 0; tb < 2; ++tb)
+                        mx::joint_matrix_load(sg, bm[tb], lb.get_multi_ptr<sycl::access::decorated::no>() + bbase + tb * TK * 8, 8);
+                    for (int ar = 0; ar < 4; ++ar) {
+                        using A = mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::a, 8, TK, mx::layout::row_major>;
+                        A a;
+                        mx::joint_matrix_load(sg, a, la.get_multi_ptr<sycl::access::decorated::no>() + sbase + ar * 8 * TK, TK);
+                        for (int tb = 0; tb < 2; ++tb)
+                            mx::joint_matrix_mad(sg, c[ar][tb], a, bm[tb], c[ar][tb]);
+                    }
+                    it.barrier(sycl::access::fence_space::local_space);
+                }
+                for (int ar = 0; ar < 4; ++ar)
+                    for (int tb = 0; tb < 2; ++tb)
+                        mx::joint_matrix_store(sg, c[ar][tb], lc.get_multi_ptr<sycl::access::decorated::no>() + cbase + ar * 8 * TN + tb * 8, TN, mx::layout::row_major);
+                it.barrier(sycl::access::fence_space::local_space);
+                for (int e = lane; e < TM * TN; e += SG) {
+                    const int rr = e / TN, tn = e % TN;
+                    if (r0 + rr < rows && t0 + tn < cnt) dy[static_cast<size_t>(base + t0 + tn) * rows + r0 + rr] = lc[cbase + e];
+                }
+            });
+        }).wait();
+        q.memcpy(y, dy, ny * sizeof(float)).wait();
+        sycl::free(dst_starts, q); sycl::free(dst_counts, q); sycl::free(doff, q); sycl::free(dst_weights, q);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        st.total_ms += ms;
+        if (std::getenv("LUONNOTAR_SYCL_TRACE")) st.recs.push_back({ms, 11, static_cast<int>(rows), static_cast<int>(cols), st.calls});
+        return true;
+    } catch (const std::exception& e) {
+        err = std::string("SYCL expert bucket XMX16 FP16 failed: ") + e.what();
         return false;
     }
 }
