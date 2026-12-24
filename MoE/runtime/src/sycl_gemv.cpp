@@ -11,6 +11,10 @@
 #include <unordered_map>
 #include <vector>
 
+#ifdef LUONNOTAR_USE_XESTRATA_MMVQ
+#include "strata/kernels/native_mmvq.hpp"
+#endif
+
 #if defined(__SYCL_DEVICE_ONLY__)
 extern SYCL_EXTERNAL int __spirv_SDotKHR(int a, int b, int packed_format);
 #endif
@@ -364,6 +368,43 @@ bool gemv_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
             cache.entries.emplace(key, e);
             cache.used_bytes += wbytes;
         }
+#ifdef LUONNOTAR_USE_XESTRATA_MMVQ
+        static const bool native_mmvq_on = [] {
+            const char* s = std::getenv("LUONNOTAR_NATIVE_MMVQ");
+            return s && std::atoi(s) != 0;
+        }();
+        if (native_mmvq_on && (type_id == 12 || type_id == 14)) {
+            const size_t qbytes = strata::kernels::native_q8_1_bytes(cols, 1);
+            float* dxn = sycl::malloc_device<float>(static_cast<size_t>(cols), q);
+            void* dqn = sycl::malloc_device(qbytes, q);
+            float* dyn = sycl::malloc_device<float>(static_cast<size_t>(rows), q);
+            if (!dxn || !dqn || !dyn) {
+                if (dxn) sycl::free(dxn, q);
+                if (dqn) sycl::free(dqn, q);
+                if (dyn) sycl::free(dyn, q);
+                if (!may_cache) sycl::free(dw, q);
+                err = "native mmvq: activation allocation failed";
+                return false;
+            }
+            void* stream = static_cast<void*>(&q);
+            q.memcpy(dxn, x, static_cast<size_t>(cols) * sizeof(float));
+            strata::kernels::quantize_q8_1(dxn, dqn, cols, 1,
+                                           strata::kernels::Q81Rule::Decode, stream);
+            strata::kernels::native_mmvq(type_id, dw, dqn, dyn, cols, rows, 1, stream);
+            q.wait();
+            q.memcpy(y, dyn, static_cast<size_t>(rows) * sizeof(float)).wait();
+            sycl::free(dxn, q);
+            sycl::free(dqn, q);
+            sycl::free(dyn, q);
+            if (!may_cache) sycl::free(dw, q);
+            const double ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - t0).count();
+            st.total_ms += ms;
+            if (std::getenv("LUONNOTAR_SYCL_TRACE"))
+                st.recs.push_back({ms, 13, static_cast<int>(rows), static_cast<int>(cols), st.calls});
+            return true;
+        }
+#endif
         q.memcpy(dx, x, static_cast<size_t>(cols) * sizeof(float));
         const int WG = 128;
         q.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(rows) * WG), sycl::range<1>(WG)),
@@ -1817,6 +1858,70 @@ bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err)
                 cache.entries.emplace(key_for(w, wb), e); cache.used_bytes += wb;
             }
         }
+#ifdef LUONNOTAR_USE_XESTRATA_MMVQ
+        static const bool native_mmvq_slices = [] {
+            const char* s = std::getenv("LUONNOTAR_NATIVE_MMVQ");
+            return s && std::atoi(s) != 0;
+        }();
+        bool all_qk = true;
+        for (int t : types) if (t != 12 && t != 14) all_qk = false;
+        if (native_mmvq_slices && all_qk) {
+            struct XBuf { const float* src; int cols; float* dx; void* dq; };
+            std::vector<XBuf> xbufs;
+            std::vector<int> xofs(static_cast<size_t>(count), -1);
+            for (int i = 0; i < count; ++i) {
+                for (size_t j = 0; j < xbufs.size(); ++j) {
+                    if (xbufs[j].src == slices[i].x && xbufs[j].cols == cols[i]) {
+                        xofs[static_cast<size_t>(i)] = static_cast<int>(j);
+                        break;
+                    }
+                }
+                if (xofs[static_cast<size_t>(i)] >= 0) continue;
+                const size_t qbytes = strata::kernels::native_q8_1_bytes(cols[i], 1);
+                float* dxn = sycl::malloc_device<float>(static_cast<size_t>(cols[i]), q);
+                void* dqn = sycl::malloc_device(qbytes, q);
+                if (!dxn || !dqn) {
+                    if (dxn) sycl::free(dxn, q);
+                    if (dqn) sycl::free(dqn, q);
+                    err = "native mmvq slices: activation allocation failed";
+                    return false;
+                }
+                q.memcpy(dxn, slices[i].x, static_cast<size_t>(cols[i]) * sizeof(float));
+                XBuf b{slices[i].x, cols[i], dxn, dqn};
+                xbufs.push_back(b);
+                xofs[static_cast<size_t>(i)] = static_cast<int>(xbufs.size() - 1);
+            }
+            float* dyn = sycl::malloc_device<float>(static_cast<size_t>(total_rows), q);
+            if (!dyn) {
+                err = "native mmvq slices: output allocation failed";
+                return false;
+            }
+            void* stream = static_cast<void*>(&q);
+            for (size_t j = 0; j < xbufs.size(); ++j) {
+                strata::kernels::quantize_q8_1(xbufs[j].dx, xbufs[j].dq, xbufs[j].cols, 1,
+                                               strata::kernels::Q81Rule::Decode, stream);
+            }
+            for (int i = 0; i < count; ++i) {
+                strata::kernels::native_mmvq(types[i], dw[i],
+                                             xbufs[static_cast<size_t>(xofs[i])].dq,
+                                             dyn + offs[i], cols[i], rows[i], 1, stream);
+            }
+            q.wait();
+            q.memcpy(y, dyn, static_cast<size_t>(total_rows) * sizeof(float)).wait();
+            for (auto& b : xbufs) {
+                sycl::free(b.dx, q);
+                sycl::free(b.dq, q);
+            }
+            sycl::free(dyn, q);
+            for (int i = 0; i < count; ++i) if (temp[i]) sycl::free(dw[i], q);
+            const double ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - t0).count();
+            st.total_ms += ms;
+            if (std::getenv("LUONNOTAR_SYCL_TRACE"))
+                st.recs.push_back({ms, 14, static_cast<int>(total_rows), static_cast<int>(total_x), st.calls});
+            return true;
+        }
+#endif
         std::vector<DeviceSlice> props(count);
         const bool scratch_ok = ensure_float(q, r.scratch_x, r.scratch_x_cap, static_cast<size_t>(total_x)) &&
                                 ensure_float(q, r.scratch_y, r.scratch_y_cap, static_cast<size_t>(total_rows)) &&
