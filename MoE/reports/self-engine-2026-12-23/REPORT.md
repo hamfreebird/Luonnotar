@@ -1065,6 +1065,16 @@ indexer top2048 等）一致。
 - 尚未集成到MoE/attention；16K prefill仍11.98tok/s、>=200未达。
 - 证据：[xmx-int8-probe.txt](xmx-int8-probe.txt)。
 
+### 85. FP16 XMX跨K=768循环累加探针（第85轮）
+
+- A[8,768] FP16 row_major、B[768,8] FP16 row_major、C[8,8] FP32；subgroup8
+  循环K每次16，joint_matrix_load+mad累加同一C，末尾store。
+- A750实际运行：`xmx_fp16_kloop_8x8x768 maxerr=0 c0=-8`。
+  证明长K循环的FP16 XMX tile累计正确，可作为MXFP4→FP16解码专家tile
+  （K=768 up、4096 down）的算术基础，无需每32块复位累加器。
+- 尚未实现MXFP4→FP16 tile或接入MoE；16K prefill基线仍11.98tok/s。
+- 证据：[xmx-fp16-kloop-probe.txt](xmx-fp16-kloop-probe.txt)。
+
 ### 78-79. XeStrata源码正式纳入third_party（第78-79轮）
 
 - 按用户授权，将XeStrata xe0.2.23-4的COPYING、LGPL/MIT许可、完整
