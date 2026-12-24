@@ -1259,4 +1259,7 @@ indexer top2048 等）一致。
   tile（`LUONNOTAR_EXPERT_XMX16`）。本轮单次测量中 grouped 单独无收益，
   rowdecode 无收益，XMX16（84.8s）不如 XMX8（68.8s）；均未默认启用。
 - 证据与命令：[exact-token-tiled-gemm.txt](exact-token-tiled-gemm.txt)。
+  真实 fixture 前缀 N=4096 重测：318.27s（旧记录 391.04s，约 1.23×），
+  prefill-only 10.47→12.87 tok/s；最终 logits 对旧基线 max_abs=0。
+  N=16384 未重跑，16K 仍以旧 11.98 tok/s 基线为准。
   未完成：真实 N=16384 fixture 复测；top1≥99% 与人工 rubric 验证。

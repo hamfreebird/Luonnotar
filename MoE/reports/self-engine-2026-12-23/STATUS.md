@@ -128,6 +128,11 @@
   不如 XMX8 的 68.8s（运行方差大，未定论）。默认路径均未启用。
   `build_sycl_server.bat` / `build_sycl_session.bat` / `build_runtime.bat`
   均编译通过。
+- 真实 fixture 前缀 N=4096 用新默认重测：batch 318.28s（prefill-only
+  12.87 tok/s），旧记录 391.04s（10.47 tok/s），约 1.23×；最终 logits 与
+  `fixture128k-prefix4096-0.bin` 逐位一致（max_abs=0）。长上下文里 CPU
+  attention/indexer 占比更高，因此增益小于随机 N=1024。N=16384 未重跑，
+  16K prefill 仍以旧的 11.98 tok/s 基线为准。
 - 尚未完成：真实 N=16384 fixture 未重跑（已记录的 16K prefill 仍是
   11.98 tok/s 基线）；top1≥99% 与人工 rubric 未验证。下一步先在安静
   条件下复测 exact-tile+grouped+XMX，再攻 expert bucket（约 41s/80s）

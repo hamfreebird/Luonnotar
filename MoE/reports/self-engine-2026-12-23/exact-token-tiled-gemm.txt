@@ -42,6 +42,15 @@ Correctness evidence (all actual runs)
   max_abs=0.0, byte-identical, top1/top10 identical.
 * Tested runtime tn values 1/2/4/8/16 on the GEMM probe (all max_abs=0) and
   tn=32 on the full N256 session (max_abs=0 vs baseline).
+* Real fixture prefix N=4096 (first 4096 ids of fixture-128k-q1-tokens.txt,
+  PREFILL_LIMIT=4096, same default layer-major chunk256/OMP6):
+  total 318.27 s (318267 ms batch). Compared with the recorded baseline
+  391.04 s, that is 1.23x and 4096/318.27 = 12.87 prefill-only tok/s
+  (baseline 10.47). Final logits vs `fixture128k-prefix4096-0.bin` are
+  byte-identical (max_abs=0). Attention/CPU indexer share is larger at this
+  real long context, so the gain is smaller than the random N1024 case.
+  N=16384 was not rerun; the official 16K prefill figure remains the old
+  11.98 tok/s baseline (1367.54 s) until a fresh run.
 
 Performance evidence (single runs; this Windows host showed large load/thermal
 variance — 35%->0% CPU load and 1.5-2x run-to-run swings were observed, so use
