@@ -1,0 +1,20 @@
+Round 29: cross-token expert assignment batching in SYCL MoE prefill.
+ - Gate routing still CPU double-dot (quality-preserving).
+ - Batched latent/shared projections as in round 28.
+ - Gather M=n_tokens*10 (token,expert) assignments; build per-assignment x_up
+   rows (latent of that token) and weight pointers.
+ - One gemv_multi(39, M, ..., per_slice_x=true) for expert up, one CPU
+   activation across M*ff_exp values, one gemv_multi(39, M, ..., per_slice_x=true)
+   for expert down. This replaces 2*n_tokens launched gemv_multi calls with 2.
+ - Aggregate each token's 10 weighted down outputs; rmsnorm; batched latent_up.
+SYCL result (same tokens [1,1035,1032,1035,1032,1035,1032,1035] vs sequential):
+  max_abs=0.014381, corr=0.99999904, top10 equal (identical to round-28 values).
+  batch_forward 8 tokens = 2761.83ms (round28 3055.78ms; ~1.11x),
+  whole-process wall 3.98s (round28 4.30s; sequential 6.24s).
+32-token batch (repeated token pattern, no seq reference) = 5783.75ms,
+  per token 0.181s vs 0.345s for 8 tokens => ~1.9x per-token scaling from
+  assignment batching/launch amortization.
+Remaining: this is not expert-bucket GEMM weight reuse: each assignment still
+runs its own GEMV; duplicate expert pointers still compute separately. Huge
+gap remains for 128K; need true expert-bucket matrix-matrix tiles and GPU
+DSA/GDP state kernels.

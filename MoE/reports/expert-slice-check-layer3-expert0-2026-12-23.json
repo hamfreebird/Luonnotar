@@ -1,0 +1,50 @@
+{
+  "schema": "luonnotar-moe-expert-slice-check-v1",
+  "source": "D:\\Dev\\Luonnotar\\library-mistral-5-nano-95b-a7b-q4_K_M\\model-958508076de8.gguf.part",
+  "read_only": true,
+  "safe_prefix_bytes_at_read": 10880024576,
+  "layer": 3,
+  "expert": 0,
+  "expert_pair_bytes": 3342336,
+  "ranges": {
+    "up": [
+      2243310688,
+      1671168
+    ],
+    "down": [
+      1368377440,
+      1671168
+    ]
+  },
+  "tensors": [
+    {
+      "name": "ffn_up_exps[expert]",
+      "raw_bytes": 1671168,
+      "blocks_mxfp4": 98304,
+      "decoded_elements": 3145728,
+      "finite": true,
+      "min": -0.125,
+      "max": 0.125,
+      "mean": -3.486097921268083e-05,
+      "std": 0.019788790494203568,
+      "zero_fraction": 0.095794677734375,
+      "raw_sha256": "8ae529665eff64cd161a9fa14c07da71946cb14d575610a1ba9c69346359a3f1",
+      "decoded_float32_sha256": "63e156fdf38a8fe58d2689ba92d3e9357d3fcb7de8c2df1a03206d1074db1e59"
+    },
+    {
+      "name": "ffn_down_exps[expert]",
+      "raw_bytes": 1671168,
+      "blocks_mxfp4": 98304,
+      "decoded_elements": 3145728,
+      "finite": true,
+      "min": -0.1875,
+      "max": 0.125,
+      "mean": -2.3071963823895203e-06,
+      "std": 0.01933896541595459,
+      "zero_fraction": 0.2475144068400065,
+      "raw_sha256": "5ef24b61942fb23956271cf5720d4a364ba438cdd6d2656e2689c98e4ca388a1",
+      "decoded_float32_sha256": "2e14a50591f91f7f4ca53328d0faa57be1273a8a934d080a7272a649d2f1a118"
+    }
+  ],
+  "note": "Weights/storage smoke check only; not a forward-pass numerical validation."
+}

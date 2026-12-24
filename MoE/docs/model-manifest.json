@@ -1,0 +1,17 @@
+{
+  "source": "https://registry.ollama.ai/v2/library/mistral-5-nano/manifests/95b-a7b-q4_K_M",
+  "registry": "https://registry.ollama.ai/",
+  "tag": "mistral-5-nano:95b-a7b-q4_K_M",
+  "observed_at": "2026-12-23T02:00:00+08:00",
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+  "layers": [
+    {
+      "mediaType": "application/vnd.ollama.image.model",
+      "digest": "sha256:958508076de80ddcc73e78727ef4e9673877253e21d34a97520a75a46936d9b8",
+      "size": 53016190400,
+      "from": "mistral-5-nano:95b-a7b-q4_K_M"
+    }
+  ],
+  "notes": "仅元数据；权重由用户在 D:\\Dev\\Luonnotar\\library-mistral-5-nano-95b-a7b-q4_K_M 下载，不提交到仓库。"
+}

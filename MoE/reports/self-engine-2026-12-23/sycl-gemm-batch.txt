@@ -1,0 +1,28 @@
+Round 23: first self-written multi-token SYCL GEMM path for prefill.
+  API: sycl_backend::gemm_raw(type,w,rows,cols,x,y,n_tokens)
+  x layout [tokens][cols], y layout [tokens][rows]; one WG128 per
+  (token,row), quant weights decoded per output (no cross-row sharing yet).
+  linear_raw_f32 now dispatches n_tokens>1 to gemm_raw under LUONNOTAR_USE_SYCL.
+
+Probe (sycl_gemm_probe, warmup call excluded, 20 timed iterations, VRAM cache hit):
+MXFP4 up10: rows=40960 cols=768, weight 16.7MB
+  N=1 0.9002ms (0.900/token)
+  N=2 1.4897ms (0.745/token)
+  N=4 2.6480ms (0.662/token)
+  N=8 4.0279ms (0.503/token)
+  N=16 7.7453ms (0.484/token)
+  => 1.86x per-token gain at N=16 vs N=1.
+Q4_K: rows=3072 cols=3072, weight 5.3MB
+  N=1 0.5964ms (0.596/token)
+  N=4 0.9477ms (0.237/token)
+  N=8 1.9989ms (0.250/token)
+  => ~2.4x per-token gain at N=8 vs N=1.
+Correctness on repeated-token inputs:
+  token0 vs single-token stored output max_abs:
+  up10(MXFP4) 4.77e-7, down10(MXFP4) 9.54e-7, q4k 7.15e-7,
+  q6k 9.54e-7, mxfp4 2.68e-7; all 8 token outputs identical (maxdiff 0.0).
+Full SYCL session still builds (n_tokens=1 path unchanged).
+
+Important caveat: this is only a first batch building block. It is still a
+GEMV-shaped kernel repeated over token groups, no tensor-core/XMX tile reuse.
+128K prefill also needs batched GDP/DSA/MoE recurrence and attention; not done.

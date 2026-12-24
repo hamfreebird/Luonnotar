@@ -1,0 +1,19 @@
+Fixed 128K fixture frozen at MoE/bench/fixtures/fixture-128k.json:
+  total context window = 131072 tokens (128KiB)
+  initial Q1 prompt tokens = 130048
+  headroom after Q1 prompt = 1024 tokens
+  reserved max_tokens per final question = 256
+  Q1 prompt+max output = 130304 <= 131072
+  document chars = 250215, document_sha256 = a9ca5b6ff434a26b0e36483d25f7100c8309ea24c7441f52d6c4362c74b3db37
+  document sources = 36 included repo md/txt files; 27 Chinese-heavy docs/reports
+  first included source: docs/ARCHITECTURE.md
+  last (partially) included source: MoE/reports/2026-12-23-dense-closeout/sources/llama-docs-backend-SYCL.md
+  old 16K fixture history (290 messages) and all three questions preserved unchanged.
+  long document is prepended as a user message, followed by a fixed assistant
+  acknowledgement, then the old history; no synthetic repeat/padding.
+  Q1 is the cold request (no warm turn); Q2/Q3 append real generated answers
+  and use normal prompt caching. headroom 1024 covers 3*256 outputs plus
+  Q2/Q3 question tokens without context shift.
+
+Builder: MoE/bench/build_fixture_128k.py (deterministic; tokenizer is the
+self-written tokenizer, not ggml). Re-running reproduces the same fixture hash.

@@ -1,0 +1,52 @@
+Round 97 (2026-12-24 night): real fixture N=16384 baseline with default
+exact-token-tiled GEMM and new phase timers
+
+Command environment (same machine, 24 GB free RAM, CPU load ~5% at start):
+  OMP_NUM_THREADS=6
+  LUONNOTAR_FORWARD_BATCH=1
+  LUONNOTAR_LAYER_MAJOR=256
+  LUONNOTAR_PREFILL_LIMIT=16384
+  LUONNOTAR_SESSION_TRACE=1
+  LUONNOTAR_GDP_TRACE=1
+  LUONNOTAR_EXPERT_PHASE_TRACE=1
+  tokens: first 16384 ids of MoE/vendor/fixture-128k-q1-tokens.txt
+  logits output: MoE/vendor/fixture128k-prefix16384-exacttile0.bin
+
+Result (exit 0, wall 1188.55 s):
+  batch_forward tokens=16384 step=16384 ms=1184358.96
+  session_layer_major N=16384 chunk=256
+    embed=325.85  read=8861.82  attn=483284.14  gdp=350944.50  dsa=132338.74
+    ffn=661634.34  moe=635929.68  dense=25704.43  write=30036.25
+    total=1184315.90 ms
+  prefill-only = 16384 / 1184.35896 = 13.83 tok/s
+  previous baseline (pre exact-tile): 1367.54 s -> 11.98 tok/s
+  improvement 1.155x (183.2 s saved).
+  Logits vs fixture128k-prefix16384-0.bin: byte-identical (max_abs=0.0).
+
+Component breakdown:
+  attention 483.28 s = GDP 350.94 s + DSA 132.34 s
+  GDP over 2048 calls: proj 172.55 s, conv 156.74 s, wo 19.49 s
+  FFN 661.63 s = MoE 635.93 s + dense 25.70 s
+  expert buckets (3584 calls = 1792 up + 1792 down; 64 chunks x 28 layers):
+    up   (rows=4096, cols=768):  host 15.97 + wait 8.42 + kernel 128.91 = 153.30 s
+    down (rows=768, cols=4096): host 15.41 + wait 18.72 + kernel 211.41 = 245.54 s
+    total: host 31.38 s + upload wait 27.14 s + kernel 340.32 s = 398.85 s
+  expert_phase "upload_ms" includes host; wait = upload - host.
+  moe (635.93) - expert (398.85) => gate+proj+post ~237.1 s (not split in
+  this run; N1024 split was gate 4.64 / proj 4.43 / post 0.65 s per 1024).
+
+Routing distribution at N=16384 (per 256-token chunk):
+  avg distinct buckets 279.9 (min 133, max 474), 2560 assignments/chunk
+  -> avg ~9.8 assignments per active expert (N1024 random: avg 210.9).
+  Down (rows=768) kernel is 211.4 s vs up 128.9 s at 16K even though the
+  N=1024 kernel times were nearly identical (7.05 vs 6.72 s). This asymmetry
+  appeared only during the long 16K run; needs investigation (load imbalance,
+  eviction, clock/thermal, or bucket-shape effects). It is a candidate next
+  optimization target.
+
+Gap: 13.83 tok/s vs 16K prefill target 200 tok/s = ~14.5x still required.
+No decode or strict HTTP Q1 measurement here; this is the engine session probe
+prefill-only number with phase-trace overhead (q.wait before kernel; likely
+small but present). Next steps: split MoE gate/proj at 16K, inspect the
+down-projection slowdown, and continue GPU-hungry parts (GDP conv/state ~157 s,
+DSA 132 s, projections 173 s) in later rounds.

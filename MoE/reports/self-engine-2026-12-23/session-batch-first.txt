@@ -1,0 +1,24 @@
+Round 26: first layer-major multi-token Session prefill (`Session::forward_tokens`).
+  - residual streams for N tokens advance layer-by-layer;
+  - stream_read/stream_write are per-token (tiny CPU ops);
+  - GDP uses gdp_forward_batch, DSA uses dsa_forward_batch (their internal
+    recurrent state still token-ordered);
+  - dense FFN uses dense_ffn_forward_batch via batched linear_mapped;
+  - MoE still calls moe_forward per token internally.
+
+Validation (tokens [1,1035], CPU build):
+  sequential final logits vs forward_tokens final logits:
+  max_abs=0.0, allclose True, top10 equal.
+  batch_forward tokens=2 step=2 ms=3676.7.
+
+Validation / timing (SYCL build, default GPU expert path):
+  tokens [1,1035]: batch_forward 2 tokens in 2037.1ms; seq wall 2.85s,
+  batch wall 3.00s (wall includes process init/cache cold).
+  final logits vs sequential: max_abs=0.004856, corr=0.99999978, top10 equal.
+  tokens [1,1035,1032,1035,1032,1035,1032,1035]:
+  batch_forward 8 tokens in 4471.7ms; sequential wall 6.24s, batch wall 5.93s.
+  final logits max_abs=0.006501, corr=0.99999972, top10 equal.
+
+Current limits: batch MoE not implemented; MoE dominates; GDP/DSA attention/top-k
+and state recurrence are still CPU per token; no 128K run. New forward_tokens is
+only a correctness/architecture milestone, not near 15 tok/s.

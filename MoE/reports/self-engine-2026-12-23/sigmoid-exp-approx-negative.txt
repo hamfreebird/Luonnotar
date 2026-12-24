@@ -1,0 +1,15 @@
+Round 37:
+1) Tried AVX2 exp/sigmoid approximation for the 16,896-channel GDP conv gate
+   (polynomial exp2 + bit exponent, clamp [-87,88]) in both single and batch GDP.
+   Fast path timing improved (N128 total ~11948 ->11067ms) but quality was
+   catastrophically wrong: N8 final logits vs prior baseline max_abs=13.04,
+   corr=0.0056, top10 NOT equal. Reverted immediately; approximation not used.
+   (Likely float exponent/polynomial bug in the experimental helper; no claim
+   that all AVX2 sigmoid approximations are invalid.)
+2) Correct baseline after F16C stream_write, N=256 repeated-token batch:
+   embed1.28 read129.53 attn9866.10 ffn10730.07(moe9793.01,dense937.05)
+   write428.73 total21163.25ms =>256/21.16s=12.10 tok/s prefill-only.
+   N256 per-token0.08267s vs N128 0.09335s (1.13x); still under15 and this is
+   only prefill, not inclusive of Q1 256-token decode.
+Remaining: correct fast sigmoid or GPU conv, GPU DSA attention/indexer,
+expert upload reduction. 128K not runnable.

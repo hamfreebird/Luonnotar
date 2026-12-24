@@ -1,0 +1,2 @@
+Available devices:
+  Vulkan0: Intel(R) Arc(TM) A750 Graphics (8098 MiB, 7328 MiB free)

@@ -1,0 +1,16 @@
+Round 35: MoE sub-phase timing and larger-batch prefill scaling.
+MoE trace for N=64 (28 MoE layers, average per layer):
+  gate=12.8ms, proj(latent/shared)=31.3ms, expert-bucket=85ms, post=3.6ms.
+  total MoE ~3.76s of 8.39s session.
+  Expert bucket cost is dominated by H2D upload of the layer's active experts
+  (about 350 unique experts *3.34MB ~1.17GB per layer; VRAM 6.5GB cannot hold
+  28 layers' sets). Projection batch reads all weights per token (no tile reuse).
+N128 repeated-token batch:
+  embed0.56 read66.41 attn5259.45 ffn6191.52 moe5694.78 dense496.74
+  write2017.21 total13538.83ms => 128/13.54=9.45 tokens/s prefill throughput.
+  per-token 0.1058s vs N64 0.1313s (1.24x improvement).
+  attn5.26s and expert upload still dominate; DSA attention is CPU O(N^2) for
+  N<=2048 and indexer/top2048 is CPU (not exercised by N=128<2048).
+Conclusion: larger chunks do amortize expert H2D and improve per-token speed;
+need larger chunks plus GPU DSA attention/indexer and reduced KV/host traffic.
+128K still not runnable; target15 total tok/s not achieved.

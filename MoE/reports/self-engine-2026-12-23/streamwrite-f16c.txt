@@ -1,0 +1,14 @@
+Round 36: hardware F16C/AVX2 vectorization of reference-compatible F16 rounding.
+ - f16_round now uses _cvtss_sh/_cvtsh_ss under __F16C__ (same IEEE RN-even
+   semantics as the previous manual bit algorithm).
+ - f16_round_array converts 8 floats at once with _mm256_cvtps_ph / cvtph_ps.
+ - stream_write now vector-rounds stream, update, and the 3-stream mix values
+   in contiguous arrays instead of per-element scalar std::ldexp.
+Numerics: N=8 final logits vs pre-F16C version: max_abs=0.0, top10 equal
+ (bit-exact).
+Timing N=8: total2795.36 -> 2712.60ms; write127.57 -> 14.72ms.
+Timing N=128: write2017.21 -> 214.32ms (9.4x); total13538.83 -> 11948.13ms
+ => prefill throughput 128/11.95=10.71 tok/s (from 9.45 tok/s); ~1.133x total.
+  breakdown after: attn5346.65 ffn6323.85(moe5821.76,dense502.09) write214.32
+  read60.00 embed0.45ms.
+Remaining: attention5.35s and MoE5.82s dominate; 128K still not runnable.

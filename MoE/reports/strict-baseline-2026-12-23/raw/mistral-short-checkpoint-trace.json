@@ -1,0 +1,47 @@
+{
+  "model": "D:\\Dev\\Luonnotar\\library-mistral-5-nano-95b-a7b-q4_K_M\\model-958508076de8.gguf",
+  "context": 4096,
+  "mode": "stream",
+  "fixture": "D:\\Dev\\Luonnotar\\Luonnotar\\MoE\\vendor\\tmp-short-fixture.json",
+  "reasoning_effort": "low",
+  "max_tokens": 256,
+  "warm_prompt_tokens": 340,
+  "warm_wall_s": 41.21806819993071,
+  "warm_content": "I need to respond exactly four Chinese chars \"已了解。\"? User says 只回复四个字：已了解。不要解释。 User wrote \"已了解。\" includes punctuation? Four characters likely 已 了解 。? Actually \"已了解\" is three Chinese characters: 已(1) 了(2) 解(3). User requests four characters and shows \"已了解。\" where period is fourth character. I'll output exactly \"已了解。\" likely. Should consider instruction hierarchy no issue. Respond only that.已了解。",
+  "warm_reasoning_chars": 0,
+  "results": [
+    {
+      "phase": "final_turn",
+      "context": 4096,
+      "question_index": 0,
+      "question": "介绍一下你自己：你是谁、擅长什么、有哪些局限？请直接、完整地回答，约400个汉字。",
+      "wall_s": 51.11091599997599,
+      "visible_tokens": 255,
+      "reasoning_tokens_est": 0,
+      "usage_completion_tokens": 256,
+      "prompt_tokens": 454,
+      "visible_tok_s": 4.989149480320795,
+      "usage_tok_s": 5.008714772400484,
+      "timings": {
+        "cache_n": 1,
+        "prompt_n": 453,
+        "prompt_ms": 26428.698,
+        "prompt_per_token_ms": 58.34149668874172,
+        "prompt_per_second": 17.14045845164223,
+        "predicted_n": 256,
+        "predicted_ms": 24597.678,
+        "predicted_per_token_ms": 96.46148235294118,
+        "predicted_per_second": 10.36683218635515
+      },
+      "finish_reason": "length",
+      "first_content_s": 26.597822799929418,
+      "first_reasoning_s": null,
+      "content_chars": 369,
+      "reasoning_chars": 0,
+      "content": "用户要求我介绍自己：是谁、擅长什么、有哪些局限，直接完整回答，约400个汉字。需要用中文，控制在约400汉字。需要准确说明我是AI助手，基于大型语言模型，不声称人类身份或具体不实资质。可以提及擅长解释概念、写作、编程、学习计划、总结等，局限包括可能产生错误、知识有截止时间、缺乏实时信息和真实世界经验、不能替代专业判断。约400字，直接回答，不需要标题？可以一段或几段。需要约400个汉字，最好280-400? 用户明确约400个汉字，应接近400。需要计算大致字数。可以写四段，总共约390字。避免过度自我夸张。内容：\n\n我是一名人工智能助手，由大型语言模型驱动，没有人类的身体、经历或主观意识。我擅长把复杂知识讲清楚，例如解释科学、技术和机器学习概念，帮助梳理学习计划；也能协助写作、总结、翻译，以及编写、调试和解释代码。与人协作时，",
+      "reasoning_content": ""
+    }
+  ],
+  "mean_visible_tok_s": 4.989149480320795,
+  "mean_usage_tok_s": 5.008714772400484
+}

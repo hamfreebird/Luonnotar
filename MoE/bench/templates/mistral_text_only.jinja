@@ -1,0 +1,13 @@
+{{- bos_token -}}
+{%- for message in messages -%}
+{%- if message.role == 'system' -%}
+[SYSTEM_PROMPT]{{ message.content }}[/SYSTEM_PROMPT]
+{%- elif message.role == 'user' -%}
+{%- if loop.first -%}
+[MODEL_SETTINGS]{"reasoning_effort": "low"}[/MODEL_SETTINGS]
+{%- endif -%}
+[INST]{{ message.content }}[/INST]
+{%- elif message.role == 'assistant' -%}
+{{- message.content -}}{{ eos_token }}
+{%- endif -%}
+{%- endfor -%}

@@ -1,0 +1,13 @@
+Round 80: standalone self-written SYCL query of the A750 matrix engine shapes.
+Device: Intel(R) Arc(TM) A750 Graphics
+matrix_combinations output (msize/nsize/ksize, atype/btype/ctype/dtype):
+ 8x8x32 atype9 btype9 ctype7 dtype7 (int8/int8/int32)
+ 8x8x32 atype9 btype5 ctype7 dtype7 (int8/uint8/int32)
+ 8x8x32 atype5 btype9 ctype7 dtype7
+ 8x8x32 atype5 btype5 ctype7 dtype7
+ 8x8x16 atype1 btype1 ctype3 dtype3 (FP16/FP16/FP32)
+ 8x8x16 atype0 btype0 ctype3 dtype3 (BF16/BF16/FP32)
+ 32x32x16 atype0 btype0 ctype3 dtype3 (BF16/BF16/FP32, larger DPAS tile)
+=> A750 supports the Intel XMX int8 8x8x32 shape XeStrata's SG8 path targets;
+the next port can use joint_matrix int8 8x8x32 + int32 accumulators and
+FP16 8x8x16/32x32x16 paths. Probe source: MoE/runtime/tools/xmx_probe.cpp.

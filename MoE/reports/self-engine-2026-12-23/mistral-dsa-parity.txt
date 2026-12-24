@@ -1,0 +1,10 @@
+self-written NemoChonk DSA one-token path, real layer 3 weights
+two consecutive deterministic random 3072-d inputs, empty KV/indexer caches
+short context (n_kv=1 then 2, actual top_k=2048 not triggered):
+  step0 output max_abs=2.9355e-06 allclose=True
+  step1 output max_abs=3.0994e-06 allclose=True
+indexer selection path tested with TOPK_OVERRIDE=1 (so n_kv=2 triggers top-k):
+  Python selected key [1]; step1 output max_abs=2.4140e-06 allclose=True
+Computed: wq/wk/wv, shared-KV cache append, LayerNorm+linear indexer key cache,
+q LayerNorm/q projection/weights, ReLU(QK)*weight scores, top-k mask,
+16-head scaled dot-product attention, wo. Reference independent Python.

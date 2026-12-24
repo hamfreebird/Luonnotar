@@ -1,0 +1,8 @@
+Round 85: FP16 XMX 8x8x16 K-loop accumulation probe.
+ - A [8,768] FP16 row-major, B [768,8] FP16 row-major, C [8,8] FP32.
+ - Same 8-thread subgroup; loop K in steps16: joint_matrix_load A/B + mad
+   accumulating into the same C; store C at end.
+ - Arc A750 actual run: xmx_fp16_kloop_8x8x768 maxerr=0 c0=-8, exit0.
+ - Confirms long K-loop tile accumulation works; this is the arithmetic form
+   needed for MXFP4->FP16 decoded expert tiles (K=768 up /4096 down) without
+   per-block scale resets. Full expert tile integration still to be written.

@@ -1,0 +1,11 @@
+Round 50: parallelized DSA indexer key-score loop with OpenMP.
+ - scores is resized to n_kv and filled by independent j iterations
+   (#pragma omp parallel for schedule(static) if(n_kv>=threshold)).
+ - First tried threshold512: CPU dsa probe N6 topk4 unchanged bit-exact.
+   N2304 layer-major chunk256 OMP6: 122150.40ms vs118065.68ms previous serial
+   indexer => ~3.5% slower: for ~2K keys the per-token parallel-region
+   overhead outweighs scoring work. Threshold raised to 4096 so N2304 stays
+   serial with the faster measured path.
+ - At 128K keys the loop is much larger and parallelization should help, but
+   no N>4096 run was possible in this round; no speedup claimed/validated.
+   CPU indexer remains O(N^2) and cannot make 128K feasible on its own.

@@ -1,0 +1,16 @@
+Round 43: added MoE/bench/strict_real_chat_128k.py for the fixed 128K target.
+ - Loads fixture-128k.json (131072 window, Q1 prompt=130048 tokens, 290 real
+   history messages, fixed long-document prefix).
+ - Transcript starts with the fixed user document message + fixed assistant
+   acknowledgement + the preserved real history. No warm turn.
+ - Q1 is the first/cold request. Q2/Q3 append the actually generated assistant
+   content returned over SSE and rely on normal prompt caching (no context
+   shift request field, no hidden prefills).
+ - Each question sends reasoning_effort=low, temperature=0, stream=true,
+   stream_options.include_usage=true, max_tokens=fixture 256.
+ - Records per-turn wall_s, first_content_s, usage prompt/completion tokens,
+   finish_reason, timings, visible_tokens via /tokenize, total_tok_s =
+   (prompt+completion)/wall, visible_tok_s, generated content.
+ - Overall summary saves q1_total_tok_s and q1_visible_tok_s.
+Syntax checked (py_compile); not yet executed against the 128K fixture because
+the engine/state path cannot yet process 128K within practical time.

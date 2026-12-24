@@ -26,6 +26,9 @@ obj/
 *.ilk
 *.exp
 *.log
+!MoE/reports/baseline-smoke-2026-12-23/raw/*.log
+!MoE/reports/strict-baseline-2026-12-23/raw/*.log
+!MoE/reports/llama-sys-2026-12-25/raw/*.log
 
 # Python
 __pycache__/
@@ -36,6 +39,10 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 dist/
+
+# Local third-party build workspace for the MoE baseline; source provenance is
+# documented in MoE/docs/BASELINE_ENGINE.md and rebuilt by MoE/scripts.
+MoE/vendor/
 
 # IDE / OS
 .idea/

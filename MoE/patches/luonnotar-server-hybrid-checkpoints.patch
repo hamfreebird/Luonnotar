@@ -1,0 +1,88 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 65a1077..f841b9c 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -2786,6 +2786,54 @@ private:
+                 cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
+     }
+ 
++    // Hybrid/recurrent architectures (e.g. NemoChonk with GDP layers) cannot roll
++    // back their state to arbitrary positions. The upstream server only creates
++    // checkpoints while processing the prompt, before the last user message. That
++    // forces every following request to recompute the previous answer. Save one
++    // final checkpoint after a real turn completes, so normal chat prompt caching
++    // can reuse the actual generated answer too. No precomputed/WARM_STATE data is
++    // involved: the state is produced by the turn that just ran.
++    void create_checkpoint_after_generation(server_slot & slot) {
++        if (params_base.n_ctx_checkpoints <= 0 || slot.task == nullptr ||
++            slot.task->type != SERVER_TASK_TYPE_COMPLETION || slot.task->is_parent()) {
++            return;
++        }
++        if (!(ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
++              ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS || n_swa > 0)) {
++            return;
++        }
++        auto * mem = llama_get_memory(ctx_tgt);
++        const int32_t pos_min = llama_memory_seq_pos_min(mem, slot.id);
++        const int32_t pos_max = llama_memory_seq_pos_max(mem, slot.id);
++        if (pos_min < 0 || pos_max < 0) {
++            return;
++        }
++        create_checkpoint(slot, 0, pos_min, pos_max);
++    }
++
++    // For long contexts the server uses context checkpoints for hybrid/recurrent
++    // memory. Recreating a whole previous answer because its detokenized text
++    // retokenizes a few tokens differently is wasteful. Keep snapshots during
++    // generation so the next turn can reuse up to the largest checkpoint below
++    // the real LCP. Only active when checkpoint spacing is smaller than context.
++    void maybe_checkpoint_during_generation(server_slot & slot) {
++        if (params_base.n_ctx_checkpoints <= 0 || slot.task == nullptr ||
++            slot.task->type != SERVER_TASK_TYPE_COMPLETION || slot.task->is_parent() ||
++            (slot.stats.n_gen % 16) != 0 ||
++            (int64_t) llama_n_ctx(ctx_tgt) <= (int64_t) params_base.checkpoint_min_step) {
++            return;
++        }
++        if (!(ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
++              ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS || n_swa > 0)) {
++            return;
++        }
++        auto * mem = llama_get_memory(ctx_tgt);
++        const int32_t pos_min = llama_memory_seq_pos_min(mem, slot.id);
++        const int32_t pos_max = llama_memory_seq_pos_max(mem, slot.id);
++        if (pos_min < 0 || pos_max < 0) return;
++        create_checkpoint(slot, 0, pos_min, pos_max);
++    }
++
+     // checkpoints are appended to the slot save file, after the llama state payload
+     // they cannot be recreated from the final state alone (a recurrent state cannot be rewound)
+     static constexpr uint32_t SLOT_CKPT_MAGIC   = 0x504b4353; // "SCKP"
+@@ -4892,12 +4940,14 @@ private:
+             if (!process_token(result, slot)) {
+                 // release slot because of stop condition
+                 slot.print_timings();
++                create_checkpoint_after_generation(slot);
+                 send_final_response(slot);
+                 slot.release();
+ 
+                 return;
+             }
+ 
++            maybe_checkpoint_during_generation(slot);
+             slot.print_timings_tg();
+         });
+ 
+@@ -5036,11 +5086,13 @@ private:
+ 
+                 if (!process_token(result, slot)) {
+                     slot.print_timings();
++                    create_checkpoint_after_generation(slot);
+                     send_final_response(slot);
+                     slot.release();
+ 
+                     return;
+                 }
++                maybe_checkpoint_during_generation(slot);
+             }
+ 
+             slot.print_timings_tg();

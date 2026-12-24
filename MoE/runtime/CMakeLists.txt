@@ -1,0 +1,107 @@
+cmake_minimum_required(VERSION 3.20)
+project(luonnotar_moe_runtime LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_library(luonnotar_quant STATIC src/quant_cpu.cpp)
+target_include_directories(luonnotar_quant PUBLIC include)
+target_compile_options(luonnotar_quant PRIVATE /O2 /W4)
+
+add_library(luonnotar_gguf STATIC src/gguf.cpp)
+target_include_directories(luonnotar_gguf PUBLIC include)
+target_compile_options(luonnotar_gguf PRIVATE /O2 /W4)
+
+add_executable(luonnotar_quant_probe tools/quant_dequant.cpp)
+target_link_libraries(luonnotar_quant_probe PRIVATE luonnotar_quant)
+
+add_executable(luonnotar_mistral_info tools/mistral_info.cpp)
+target_link_libraries(luonnotar_mistral_info PRIVATE luonnotar_gguf)
+
+add_library(luonnotar_mistral_model STATIC src/mistral_model.cpp)
+target_sources(luonnotar_mistral_model PRIVATE src/mapped_file.cpp)
+target_include_directories(luonnotar_mistral_model PUBLIC include)
+target_link_libraries(luonnotar_mistral_model PUBLIC luonnotar_gguf)
+target_compile_options(luonnotar_mistral_model PRIVATE /O2 /W4)
+
+add_executable(luonnotar_mistral_layout tools/mistral_layout.cpp)
+target_link_libraries(luonnotar_mistral_layout PRIVATE luonnotar_mistral_model)
+
+add_library(luonnotar_linalg STATIC src/linalg_cpu.cpp)
+target_include_directories(luonnotar_linalg PUBLIC include)
+target_link_libraries(luonnotar_linalg PUBLIC luonnotar_quant luonnotar_gguf)
+target_compile_options(luonnotar_linalg PRIVATE /O2 /W4)
+
+add_executable(luonnotar_linear_probe tools/linear_probe.cpp)
+target_link_libraries(luonnotar_linear_probe PRIVATE luonnotar_linalg luonnotar_mistral_model)
+
+add_executable(luonnotar_expert_probe tools/expert_probe.cpp)
+target_link_libraries(luonnotar_expert_probe PRIVATE luonnotar_linalg luonnotar_mistral_model)
+
+add_executable(luonnotar_mxfp4_cpu_probe tools/mxfp4_cpu_probe.cpp)
+target_link_libraries(luonnotar_mxfp4_cpu_probe PRIVATE luonnotar_linalg)
+
+add_executable(luonnotar_tokenizer_probe tools/tokenizer_probe.cpp)
+target_link_libraries(luonnotar_tokenizer_probe PRIVATE luonnotar_gguf)
+
+add_library(luonnotar_mistral_tokenizer STATIC src/mistral_tokenizer.cpp)
+target_include_directories(luonnotar_mistral_tokenizer PUBLIC include)
+target_link_libraries(luonnotar_mistral_tokenizer PUBLIC luonnotar_gguf)
+target_compile_options(luonnotar_mistral_tokenizer PRIVATE /O2 /W4)
+
+add_executable(luonnotar_tokenizer_encode tools/tokenizer_encode.cpp)
+target_link_libraries(luonnotar_tokenizer_encode PRIVATE luonnotar_mistral_tokenizer)
+
+add_executable(luonnotar_gdp_batch_probe tools/gdp_batch_probe.cpp)
+target_link_libraries(luonnotar_gdp_batch_probe PRIVATE luonnotar_mistral_gdp luonnotar_mistral_model luonnotar_linalg)
+
+add_executable(luonnotar_dsa_batch_probe tools/dsa_batch_probe.cpp)
+target_link_libraries(luonnotar_dsa_batch_probe PRIVATE luonnotar_mistral_dsa luonnotar_mistral_model luonnotar_linalg)
+
+add_library(luonnotar_mistral_chat STATIC src/mistral_chat.cpp)
+target_include_directories(luonnotar_mistral_chat PUBLIC include)
+target_compile_options(luonnotar_mistral_chat PRIVATE /O2 /W4)
+
+add_executable(luonnotar_chat_probe tools/chat_probe.cpp)
+target_link_libraries(luonnotar_chat_probe PRIVATE luonnotar_mistral_chat)
+
+add_library(luonnotar_mistral_frontend STATIC src/mistral_frontend.cpp)
+target_include_directories(luonnotar_mistral_frontend PUBLIC include)
+target_link_libraries(luonnotar_mistral_frontend PUBLIC luonnotar_mistral_model luonnotar_linalg)
+target_compile_options(luonnotar_mistral_frontend PRIVATE /O2 /W4)
+
+add_executable(luonnotar_frontend_probe tools/frontend_probe.cpp)
+target_link_libraries(luonnotar_frontend_probe PRIVATE luonnotar_mistral_frontend)
+
+add_library(luonnotar_mistral_moe STATIC src/mistral_moe.cpp)
+target_include_directories(luonnotar_mistral_moe PUBLIC include)
+target_link_libraries(luonnotar_mistral_moe PUBLIC luonnotar_mistral_model luonnotar_mistral_frontend luonnotar_linalg)
+target_compile_options(luonnotar_mistral_moe PRIVATE /O2 /W4)
+
+add_executable(luonnotar_moe_probe tools/moe_probe.cpp)
+target_link_libraries(luonnotar_moe_probe PRIVATE luonnotar_mistral_moe)
+
+add_library(luonnotar_mistral_gdp STATIC src/mistral_gdp.cpp)
+target_include_directories(luonnotar_mistral_gdp PUBLIC include)
+target_link_libraries(luonnotar_mistral_gdp PUBLIC luonnotar_mistral_model luonnotar_mistral_frontend luonnotar_linalg)
+target_compile_options(luonnotar_mistral_gdp PRIVATE /O2 /W4)
+
+add_executable(luonnotar_gdp_probe tools/gdp_probe.cpp)
+target_link_libraries(luonnotar_gdp_probe PRIVATE luonnotar_mistral_gdp)
+
+add_library(luonnotar_mistral_dsa STATIC src/mistral_dsa.cpp)
+target_include_directories(luonnotar_mistral_dsa PUBLIC include)
+target_link_libraries(luonnotar_mistral_dsa PUBLIC luonnotar_mistral_model luonnotar_mistral_frontend luonnotar_linalg)
+target_compile_options(luonnotar_mistral_dsa PRIVATE /O2 /W4)
+
+add_executable(luonnotar_dsa_probe tools/dsa_probe.cpp)
+target_link_libraries(luonnotar_dsa_probe PRIVATE luonnotar_mistral_dsa)
+
+add_library(luonnotar_mistral_session STATIC src/mistral_session.cpp)
+target_include_directories(luonnotar_mistral_session PUBLIC include)
+target_link_libraries(luonnotar_mistral_session PUBLIC luonnotar_mistral_gdp luonnotar_mistral_dsa luonnotar_mistral_moe luonnotar_mistral_frontend luonnotar_linalg)
+target_compile_options(luonnotar_mistral_session PRIVATE /O2 /W4)
+
+add_executable(luonnotar_session_probe tools/session_probe.cpp)
+target_link_libraries(luonnotar_session_probe PRIVATE luonnotar_mistral_session)

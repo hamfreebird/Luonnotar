@@ -1,0 +1,35 @@
+Round 100 (2026-12-25 ~00:20-00:45): 16K rerun with OpenMP routed relu
+
+Environment identical to the previous sorted 16K run:
+  OMP_NUM_THREADS=6, FORWARD_BATCH=1, LAYER_MAJOR=256, PREFILL_LIMIT=16384,
+  SESSION_TRACE=1, GDP_TRACE=1, EXPERT_PHASE_TRACE=1, MOE_TRACE=1.
+  Default code at commit 0535658 (bucket sort + OpenMP relu + relu/agg timers).
+Result: exit 0, wall 1270.15 s, batch 1265.52 s -> 12.95 tok/s prefill-only.
+  Previous sorted run: 1188.57 s / 13.78 tok/s; pre-sort: 1184.36 / 13.83.
+  Logits vs old fixture 16K baseline: byte-identical (max_abs=0.0).
+
+Compared with previous sorted run, EVERY stage was slower in this run:
+  attn 520.71 vs 497.37; ffn 699.61 vs 649.29; moe 672.09 vs 619.58;
+  dense 27.52 vs 29.72; write 34.13 vs 31.72; read 10.60 vs 9.62.
+  gdp: proj 189.96, conv 164.42, wo 17.81; gdp total 375.48 (vs 360.54).
+  So this run cannot be used to attribute the total to the OpenMP change;
+  the host/GPU state was clearly slower during this time window.
+MoE trace (1792 calls):
+  gate 79.62, proj 83.83, expert-timer 479.06, post 12.89 s
+  relu (routed, OpenMP parallel) 7.34 s
+  agg+rmsnorm timer 1.67 s
+Expert phase:
+  up   rows=4096: host 18.36, upload 29.21, kernel 137.52, total 166.73 s
+  down rows=768:  host 17.24, upload 39.36, kernel 209.23, total 248.59 s
+  total 415.32 s.
+Important: expert-timer (479.06) - expert_phase (415.32) - relu (7.34) -
+agg (1.67) = ~54.7 s still inside the expert timer BEFORE the up GEMM.
+That is CPU routing/top-k selection (per-token stable_sort over 512 ids),
+bucket packing/copying x_packed, and value-initialization of three large
+vectors (up_all 10.5M, act_all 10.5M, down_all ~1.97M floats per chunk).
+These are now the concrete next target, not relu.
+
+Implication: OpenMP relu itself is cheap (7.34 s at 16K, likely was the big
+part of the 64 s epilogue in the non-OpenMP run, but the absolute effect is
+masked by run-to-run system slowdown). To verify at 16K we need a quieter
+paired run or continue with the larger CPU routing/buffer setup target.

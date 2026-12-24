@@ -1,0 +1,8 @@
+NemoChonk GDP layer 0, corrected per-head RMSNorm, compared with llama.cpp Vulkan
+reference debug capture for the single BOS token (token id 1).
+  gdn_out vs reference attn_output-0 (view) (cont): max_abs=3.7252903e-09
+  final GDP vector (after wo) vs reference node_86: max_abs=1.4305115e-06
+  initial attn_norm-0 vs reference: max_abs=2.3841858e-07
+The earlier two-random-token Python probe used a wrong global 1536-d RMSNorm;
+after correcting to per-head 64-d RMSNorm those old numbers are superseded.
+This file records the corrected, reference-grounded result.

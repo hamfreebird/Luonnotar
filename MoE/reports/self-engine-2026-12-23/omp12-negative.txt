@@ -1,0 +1,5 @@
+Round 75: OMP_NUM_THREADS12 vs6 on random N1024 layer-major chunk256,
+default original GEMM/no tiled/no W4A8:
+   OMP12 113780.76ms vs OMP6 baseline100961.55ms (~12.7% slower).
+Likely memory/cache contention and OpenMP overhead dominate; OMP6 remains
+best measured. CPU thread-count tuning cannot close the16K 200tok/s gap.

@@ -1,0 +1,11 @@
+Round 27: multi-token MoE prefill entry.
+API: mistral::moe_forward_batch(model, il, x[N][n_embd], routed[N][n_embd],
+                              n_tokens, out[N][n_embd], err)
+Current implementation delegates each token to moe_forward in token order,
+so semantics are exactly the verified single-token path. Session::forward_tokens
+now calls moe_forward_batch instead of its own per-token loop.
+CPU and full SYCL session builds pass.
+This is wiring only: no cross-token expert batching / bucket scheduling yet, so
+no performance gain is claimed. MoE still dominates 128K prefill; next step must
+batch gate/latent/shared projections and group routed experts by (layer, expert)
+across tokens, then add a batched expert kernel and GPU routing.

@@ -1,0 +1,9 @@
+Round 53: asymptotic top-K selection improvement for long DSA indexer histories.
+ - For state.n_kv>=4096: nth_element to select K=2048 in expected O(n),
+   then sort only the selected K, instead of partial_sort O(n log K).
+ - For n_kv<4096 original partial_sort path unchanged (all measured N<=2304
+   runs use the unchanged path).
+ - CPU dsa_batch_probe N6 topk4 remains bit-exact. The n_kv>=4096 branch was
+   not run in this round (would need a >4K-token layer-major run); no measured
+   speedup claimed. At 128K this should cut selection comparison cost
+   substantially, but key-score computation remains O(N^2) CPU and dominant.

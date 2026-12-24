@@ -1,0 +1,17 @@
+Round 72: implemented XeStrata-inspired SPIR-V integer-dot expert kernel:
+MXFP4 weights decoded exactly to signed int codes {0,±1,2,3,4,6,8,12}*d,
+activations quantized per 32-value block to int8+float block scale,
+dot products via __spirv_SDotKHR (4x int8 dot). Weight block d is the exact
+MXFP4 e8m0-derived scale. Environment opt-in LUONNOTAR_EXPERT_W4A8=1 only;
+default remains FP32 expert-bucket kernel. Device compile adds
+-Xspirv-translator --spirv-ext=+SPV_KHR_integer_dot_product.
+Results:
+ - N8 repeated pattern: W4A8 batch4211.82ms vs baseline2795.36ms (~1.5x
+   slower; quantization+meta overhead dominates small buckets); top1/top10
+   same, max_abs0.21508, corr0.999626 (larger numeric deviation from int8
+   activation quantization).
+ - Random N1024 layer-major chunk256 OMP6: W4A8 98112.80ms vs baseline
+   100961.55ms (~2.8% faster only); quality not revalidated at N1024.
+ - Not enough for the 16K>=200tok/s intermediate goal; not enabled default.
+   XeStrata's XMX joint_matrix grouped tile (not merely DP4a) is needed for
+   an order-of-magnitude gain.

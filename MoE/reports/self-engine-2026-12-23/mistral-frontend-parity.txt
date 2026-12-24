@@ -1,0 +1,8 @@
+self-written Mistral frontend probe (no ggml execution)
+model = mistral-5-nano-95b-a7b-q4_K_M (read-only mmap)
+token = 12345
+embedding vector: 3072 float32
+embedding max_abs vs Python Q4_K reference = 0.0
+layer0 hc_attn_read over 3 identical streams + attn_norm RMSNorm:
+  max_abs = 2.3841858e-07, allclose = True
+Also exercised MappedFile over the full 53,016,190,400 byte GGUF.

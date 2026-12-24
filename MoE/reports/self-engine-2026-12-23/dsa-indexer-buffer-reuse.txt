@@ -1,0 +1,11 @@
+Round 48: hoisted per-token allocations/weight loads in dsa_forward_batch.
+ - qnw/qnb loaded once per batch instead of every token when n_kv>topk;
+   qn/iq/iw/allowed/probs/scores vectors reused; scores capacity grows
+   geometrically instead of exact reserve per token.
+ - Correctness CPU dsa_batch_probe layer3 ntok6 topk4: out/k/v/indexer
+   maxdiff=0 vs sequential (bit-exact).
+ - N2304 layer-major chunk256 timing: 129345.33ms after vs125639.95ms before
+   (3% slower in this run; likely noise / added pre-load at chunks that don't
+   use indexer). No speedup claimed; retained for long-context allocation
+   avoidance and to avoid per-token 131K-sized heap churn at 128K.
+Still CPU attention/indexer dominates beyond 2048; 128K not runnable.

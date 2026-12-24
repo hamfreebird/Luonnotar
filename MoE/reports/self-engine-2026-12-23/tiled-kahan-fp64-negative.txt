@@ -1,0 +1,15 @@
+Round 40: tried to recover tiled-GEMM numeric parity against gemm_raw baseline.
+1) Kahan compensated float accumulation in the 16x16 tiled GEMM kernel:
+   N128 with LUONNOTAR_TILED_GEMM=1: total8297.50ms (plain tiled 8683.95ms),
+   but logits vs baseline were bit-identical to PLAIN tiled:
+   tiled vs tiled-Kahan max_abs=0.0; vs baseline max_abs=0.17294,
+   corr0.9997905, top1 equal, top10 not equal.
+   The compiler/device evidently folded or the correction didn't change any
+   emitted result; either way it did not fix the deviation.
+2) double accumulation: the SYCL device query threw
+   "Required aspect fp64 is not supported on the device" on Arc A750.
+   Double accumulation is not an option on this hardware.
+Conclusion: tiled GEMM stays experimental and OFF by default
+(LUONNOTAR_TILED_GEMM=1 only). Its ~1.37x speedup is real but changes GDP
+projection rounding; need reference-matched reduction order or an alternative
+accuracy-preserving compute path. 128K still not runnable.

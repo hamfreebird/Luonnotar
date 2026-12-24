@@ -1,0 +1,6 @@
+NOTE: this initial layer-3 MoE probe predates two corrections:
+  - NemoChonk RELU_SQR uses the tanh soft clamp limit*tanh(x/limit), not hard clip.
+  - reference-Vulkan wide-residual mixes round F16 operands/result.
+The old allclose values from hard-clipped Python must not be used as current
+acceptance evidence. Current end-to-end evidence is in
+mistral-full-session-first-run.txt (all 40 layers, real llama.cpp reference logits).

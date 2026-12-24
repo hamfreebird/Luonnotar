@@ -1,0 +1,1 @@
+[MODEL_SETTINGS]{"reasoning_effort": "low"}[/MODEL_SETTINGS][INST]请用中文写一段约80字的自我介绍，说明你的身份和两项擅长能力。[/INST][THINK][/THINK]

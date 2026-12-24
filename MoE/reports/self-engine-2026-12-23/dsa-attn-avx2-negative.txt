@@ -1,0 +1,13 @@
+Round 32: tried to speed CPU DSA attention with AVX2/FMA.
+1) float AVX2 dot + float FMA weighted accumulation (replacing double dots):
+   8-token SYCL batch vs sequential: max_abs=0.16257, corr0.9998255,
+   top10 NOT equal. Rejected immediately on quality.
+   Timings: N8 3337.92ms, N64 10175.13ms (not even faster than baseline).
+2) double-precision AVX2 dot (float->double conversions + __m256d FMA), original
+   float weighted accumulation kept:
+   8-token max_abs=0.00584507, corr0.99999972, top10 equal (same as baseline).
+   Timings: N8 3188.22ms (baseline 3084.42ms), N64 10069.91ms
+   (baseline 9938.16ms) => 3-4% slower. Reverted; scalar double loop is already
+   well optimized/vectorized by icpx and conversion overhead loses.
+Conclusion: DSA attention dot is not easy to win with hand AVX2; focus next on
+GPU DSA attention/indexer and reducing data movement/state copies.

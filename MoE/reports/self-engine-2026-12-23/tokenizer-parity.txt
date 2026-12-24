@@ -1,0 +1,15 @@
+Self-written Mistral GPT2 byte-level BPE tokenizer parity (no ggml runtime):
+Loaded 262144 tokens, 532391 merges, tokenizer.ggml.pre=tekken-num3.
+Compared with llama.cpp Vulkan /tokenize (add_special=false).
+EXACT token-id equality on all tested strings:
+  "The capital of France is" -> [2599,9056,1398,10188,1460]
+  "#" -> [1035]
+  "Hello, world!" -> [21424,1044,7451,1033]
+  "你好，世界！" -> [93159,1756,41869,2223]
+  "如何理解机器学习中的过拟合？（第1轮）" -> [50574,89273,220276,56118,35494,6576,145947,8837,58607,3597,1049,100704,1979]
+  "2025年12月24日，1234567890" -> [1050,3327,2523,1690,3243,2147,3525,1756,1049,16557,28299,22756]
+  "请给出 3 个建议，不要超过 50 字。" -> [18865,238911,1032,1051,9184,99783,1756,46124,67258,1032,2057,28089,1362]
+  "line1\nline2  spaces  end" -> [2585,1049,1010,2585,1050,1032,32052,1032,3208]
+Implementation: runtime/src/mistral_tokenizer.cpp: GPT2 bytes_to_unicode,
+exact merges, tekken-num3 regex-compatible pretokenization for Latin/CJK/
+digits/punctuation/whitespace, special-token splitting.

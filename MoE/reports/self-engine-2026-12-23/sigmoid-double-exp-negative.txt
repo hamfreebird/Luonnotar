@@ -1,0 +1,11 @@
+Round 45: tried a high-precision double AVX2 exp (degree-13 Taylor on r in
+[-ln2/2,ln2/2], 2^n via double exponent bits) to compute float sigmoid in the
+batch GDP path, hoping to match scalar std::exp bit-for-bit.
+Result N=8 batch forward: batch_forward2148.52ms, but final logits vs baseline
+max_abs=12.6518, corr=-0.00767, top10 NOT equal.
+ => Even double-accuracy exp -> float rounding does not bit-match the scalar
+ libm std::exp path across all 16896 values; tiny 1ulp differences are again
+ amplified through the GDP recurrence into complete divergence.
+Conclusion: no approximate/alternative exp is acceptable unless it is proven
+bit-exact to std::exp(float) over the full input range. The scalar std::exp
+path must remain. Reverted; default code unchanged.

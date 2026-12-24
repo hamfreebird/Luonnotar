@@ -1,0 +1,26 @@
+SYCL self-written Session performance after per-layer multi-projection fusion and
+batched asynchronous H2D copies (still no ggml runtime; CPU fallback is self):
+
+New gemv_slices kernel: multiple slices with differing types/rows/cols/input
+pointers in ONE device launch and ONE reduction grid.
+  GDP per layer: wq + wk + wv + ssm_alpha + ssm_beta + wgate -> one launch
+  DSA per layer: wq + wk + wv + indexer_k -> one launch
+  MoE expert up/down remain one multi-slice launch each.
+SYCL GEMV launch count/token: 441 -> 257 (token1 stats).
+
+token 1 logits (after fusion): top10 exactly equal to llama.cpp Vulkan
+  max_abs=0.00965261, corr=0.9999993019, top1=1035.
+
+After removing per-slice q.memcpy(...).wait() (in-order queue, one wait before
+use), three tokens [1,1035,1032]:
+  total elapsed 4.13 s (was 4.73 s before async copies)
+  sycl_stats calls=771 hits=1138 misses=1697 upload_mb=4637.1 gemv_ms=2195.1
+  first token alone: elapsed 3.24 s (init/JIT included), gemv_ms=1467.7
+  => steady tokens 2+3: gemv about 363 ms/token, total around 445 ms/token.
+Output for seq step3 is bit-exact vs the pre-async build.
+
+Remaining major costs (from LUONNOTAR_SYCL_TRACE): in steady token, the two
+batched expert-projection launches per MoE layer still dominate because many
+expert slices are cache misses and must be uploaded from the mmap/file. VRAM
+cache is only 5000MB naive LRU and not an SSD/RAM hierarchical scheduler.
+15 tok/s needs 66.7 ms/token; still about 6.7x faster required.

@@ -1,0 +1,18 @@
+Round 42: large-batch scaling and enabling tiled GEMM only at N>=256.
+ - Correct baseline N=512 repeated pattern: total45365.78ms => 11.29 tok/s
+   prefill-only (per-token0.0886s), worse per token than N256 (0.0827s);
+   attn21216ms(gdp19049,dsa2167), ffn22879(moe20290,dense2589), write966.
+   DSA 2.5x and GDP 2.1x from N256->N512; O(N^2) attention makes larger
+   chunks not free. N256 remains the best chunk size measured.
+ - Tiled GEMM at N=256 was checked against baseline final logits:
+   top1 equal (1032), top10 equal, max_abs0.07161, corr0.9999566.
+   batch_forward 14185.13ms =>18.05 tok/s prefill-only.
+ - Therefore dispatch now auto-enables tiled only for n_tokens>=256
+   (LUONNOTAR_TILED_GEMM still forces experiment at >=32). HTTP prefill
+   default chunk changed 32 ->256 to actually use it on long prompts.
+   Default no-env N256 test: 14313.96ms =>17.88 tok/s prefill-only;
+   top1/top10 equal baseline.
+ - N128 and smaller still use original reduction order (N128 tiled had top10
+   mismatch). This is a pragmatic perf choice backed only by final-token checks
+   at N256, not a full fixed-128K top1>=99% validation. 128K indexer/attention
+   and decode are still unsolved.

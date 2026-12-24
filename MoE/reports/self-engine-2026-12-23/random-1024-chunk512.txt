@@ -1,0 +1,8 @@
+Round 57: random-token N1024 layer-major chunk-size tuning.
+Same seed20261224 [1]+1023 random tokens, OMP6, original GEMM (no tiled env):
+  chunk256 (round56): 100961.55ms =>10.14 tok/s prefill-only.
+  chunk512:          116318.73ms => 8.80 tok/s prefill-only.
+=> chunk512 is ~15% slower; larger per-chunk MoE scratch/batch and attention
+work outweigh fewer chunk transitions; layer-major expert weights already stay
+resident at both chunk sizes. Keep default chunk256 for now. Chunk1024 not run.
+Real random prefill remains ~10tok/s at best measured; 128K not run.

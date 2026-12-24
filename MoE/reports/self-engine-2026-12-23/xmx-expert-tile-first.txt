@@ -1,0 +1,13 @@
+Round 88: first actual XeStrata/XMX expert integration (env opt-in).
+New gemm_expert_buckets_xmx (LUONNOTAR_EXPERT_XMX=1):
+ - per expert bucket, tile TM8 rows x TN8 tokens, WG8/subgroup8.
+ - MXFP4 weights decoded in-tile to FP16; FP32 activations converted to FP16;
+   joint_matrix FP16 8x8x16, FP32 accumulator, K loop cols/16; scatter output.
+ - N8 repeated pattern: batch5201.42ms (baseline2795.36ms; slower at tiny
+   buckets), top1/top10 equal, max_abs0.006402, corr0.999999686 (small error,
+   much better than int8 W4A8).
+ - Random N1024 layer-major chunk256 OMP6: 98997.86ms vs baseline100961.55ms,
+   only ~1.9% faster; no N1024 quality rerun.
+ - Main reason likely WG8 low occupancy/8-thread teams and per-K barriers;
+   needs multi-subgroup workgroup tile / fewer barriers. Default still original
+   FP32 bucket kernel; this is opt-in and does not approach16K200tok/s.

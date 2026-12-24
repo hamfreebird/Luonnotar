@@ -1,0 +1,9 @@
+Round 60: try OpenMP over tokens for the MoE CPU gate logits loop.
+ - Gate loop computes 512 sigmoid logits/token (3072-dim double dot).
+   Added parallel for over tokens if nt>=64 (6 threads), distinct outputs.
+ - Random N1024 layer-major chunk256 OMP_NUM_THREADS=6:
+   110827.54ms with gate OpenMP vs baseline100961.55ms (~9.8% slower).
+ - Likely 6 threads concurrently thrashing the 6MB gate_w across cores and
+   adding per-call parallel overhead; quality math unchanged (each token same
+   double dot). Reverted; default serial gate restored. No speedup claimed.
+   Remaining 128K bottlenecks unchanged (MoE compute/upload + CPU attention).

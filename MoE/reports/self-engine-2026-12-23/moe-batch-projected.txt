@@ -1,0 +1,18 @@
+Round 28: real batched projections inside multi-token MoE prefill.
+Changes:
+ - ffn_latent_down, ffn_up_shexp/activation/ffn_down_shexp, ffn_latent_up are
+   now batched over n_tokens via linear_mapped (SYCL gemm_raw n>1).
+ - router gate logits stay on the original CPU double-dot path. A first attempt
+   used GPU F32 GEMM for gate: 8-token SYCL batch logits diverged (max_abs
+   0.1622, corr0.9998229, top10 NOT equal vs sequential) so it was reverted
+   to preserve routing/quality.
+ - routed experts remain per-token gemv_multi (no expert-bucket batching yet).
+Validation:
+ - CPU batch [1,1035] vs sequential: max_abs=0.005663, top10 equal.
+ - SYCL batch 8 tokens [1,1035,1032,1035,1032,1035,1032,1035] vs sequential:
+   max_abs=0.014381, corr=0.99999904, top10 equal.
+ - SYCL batch_forward 8 tokens = 3055.78ms, whole-process wall 4.30s;
+   previous wiring-only batch was 4471.7ms / wall5.93s; sequential wall6.24s
+   => about 1.46x faster batch step at 8 tokens, mainly batched MoE projections.
+Remaining: routed experts still dominate; need expert-bucket cross-token GEMM,
+GPU gate/top-k and GPU DSA/GDP state kernels; 128K prefill still not feasible.

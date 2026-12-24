@@ -1,0 +1,13 @@
+Round 56: random-token long batch with layer-major (real expert spread).
+Random tokens seed20261224, [1]+1023 random ids1000..99999.
+Command: FORWARD_BATCH=1, LAYER_MAJOR=256, OMP_NUM_THREADS=6; no tiled env
+(default original GEMM).
+  N=1024 layer-major chunk256: batch_forward100961.55ms =>10.14 tok/s
+  prefill-only; whole process wall105s.
+Compare random N256 baseline (round55) 8.72tok/s; per-token improved from
+0.1147s to0.0986s (~1.16x). Reason: layer-major keeps the layer's ~all-512
+active experts in VRAM across the four chunks instead of re-uploading them.
+Still far below15 tok/s; estimate after subtracting rough one-time ~49GB
+upload at ~10GB/s leaves ~93ms/token compute/attention/indexer overhead.
+No code change this round; this is an honest random-input scaling measurement.
+128K not run.

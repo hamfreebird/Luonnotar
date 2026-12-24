@@ -1,0 +1,52 @@
+0.00.003.717 I llama_completion: llama backend init
+0.00.082.341 I llama_completion: load the model and apply lora adapter, if any
+0.06.977.309 W llama_model_loader: tensor overrides to CPU are used with mmap enabled - consider using --load-mode none for better performance
+0.07.058.455 W model has unused tensor blk.40.attn_norm.weight (size = 12288 bytes) -- ignoring
+0.07.058.469 W model has unused tensor blk.40.nextn.eh_proj.weight (size = 10616832 bytes) -- ignoring
+0.07.058.496 W model has unused tensor blk.40.nextn.enorm.weight (size = 12288 bytes) -- ignoring
+0.07.058.504 W model has unused tensor blk.40.nextn.hnorm.weight (size = 12288 bytes) -- ignoring
+0.07.058.513 W model has unused tensor blk.40.nextn.shared_head_norm.weight (size = 12288 bytes) -- ignoring
+0.07.058.520 W model has unused tensor blk.40.attn_q.weight (size = 7077888 bytes) -- ignoring
+0.07.058.544 W model has unused tensor blk.40.attn_k.weight (size = 442368 bytes) -- ignoring
+0.07.058.569 W model has unused tensor blk.40.attn_v.weight (size = 645120 bytes) -- ignoring
+0.07.058.592 W model has unused tensor blk.40.attn_output.weight (size = 7077888 bytes) -- ignoring
+0.07.058.620 W model has unused tensor blk.40.indexer.q_norm.weight (size = 12288 bytes) -- ignoring
+0.07.058.629 W model has unused tensor blk.40.indexer.q_norm.bias (size = 12288 bytes) -- ignoring
+0.07.058.637 W model has unused tensor blk.40.indexer.k_norm.weight (size = 512 bytes) -- ignoring
+0.07.058.645 W model has unused tensor blk.40.indexer.k_norm.bias (size = 512 bytes) -- ignoring
+0.07.058.658 W model has unused tensor blk.40.indexer.attn_q_b.weight (size = 884736 bytes) -- ignoring
+0.07.058.697 W model has unused tensor blk.40.indexer.attn_k.weight (size = 221184 bytes) -- ignoring
+0.07.058.739 W model has unused tensor blk.40.indexer.proj.weight (size = 6912 bytes) -- ignoring
+0.07.058.780 W model has unused tensor blk.40.ffn_norm.weight (size = 12288 bytes) -- ignoring
+0.07.058.794 W model has unused tensor blk.40.ffn_pre_exp_norm.weight (size = 12288 bytes) -- ignoring
+0.07.058.806 W model has unused tensor blk.40.ffn_gate_inp.weight (size = 6291456 bytes) -- ignoring
+0.07.058.848 W model has unused tensor blk.40.exp_probs_b.bias (size = 2048 bytes) -- ignoring
+0.07.058.862 W model has unused tensor blk.40.ffn_latent_down.weight (size = 1327104 bytes) -- ignoring
+0.07.058.904 W model has unused tensor blk.40.ffn_latent_up.weight (size = 1327104 bytes) -- ignoring
+0.07.058.951 W model has unused tensor blk.40.ffn_routed_norm.weight (size = 3072 bytes) -- ignoring
+0.07.058.964 W model has unused tensor blk.40.ffn_up_exps.weight (size = 855638016 bytes) -- ignoring
+0.07.059.007 W model has unused tensor blk.40.ffn_down_exps.weight (size = 855638016 bytes) -- ignoring
+0.07.059.052 W model has unused tensor blk.40.ffn_up_shexp.weight (size = 7077888 bytes) -- ignoring
+0.07.059.100 W model has unused tensor blk.40.ffn_down_shexp.weight (size = 10321920 bytes) -- ignoring
+0.21.635.946 I cmn          init: llama threadpool init, n_threads = 8
+0.22.899.202 I 
+0.22.899.249 I system_info: n_threads = 8 (n_threads_batch = 8) / 12 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 | 
+0.22.899.251 I 
+0.22.900.958 I sampler seed: 4294967295
+0.22.901.114 I sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 40, top_p = 1.000, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.22.901.138 I sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> ?top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.22.901.139 I generate: n_ctx = 4096, n_batch = 2048, n_predict = 64, n_keep = 1
+0.22.901.140 I 
+0.46.899.253 I common_perf_print:    sampling time =      23.79 ms
+0.46.899.257 I common_perf_print:    samplers time =       9.82 ms /    82 tokens
+0.46.899.258 I common_perf_print:        load time =   16238.74 ms
+0.46.899.283 I common_perf_print: prompt eval time =   12548.06 ms /    40 tokens (  313.70 ms per token,     3.19 tokens per second)
+0.46.899.298 I common_perf_print:        eval time =   11423.41 ms /    41 runs   (  278.62 ms per token,     3.59 tokens per second)
+0.46.899.301 I common_perf_print:       total time =   24000.06 ms /    81 tokens
+0.46.899.303 I common_perf_print: unaccounted time =       4.80 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)
+0.46.899.303 I common_perf_print:    graphs reused =         40
+0.46.899.304 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)

@@ -1,0 +1,10 @@
+Round 18: persistent SYCL scratch buffers (dx/dy/dptrs/dprops) in Runtime,
+reused across all GEMV calls instead of sycl::malloc_device/free per call.
+Three tokens [1,1035,1032], 6500MB VRAM cache:
+  total elapsed 4.06s (previous default 3.89-4.13s, run-to-run noise)
+  sycl_stats calls=771 hits=1136 misses=1699 upload_mb=4640.3 gemv_ms=2246.5
+  (previous default 2191.3ms)
+  seq step3 logits vs previous default: max_abs=0.0, corr=1.0 (bit exact).
+Conclusion: allocation/free was not the dominant bottleneck; kernel launches,
+waits, H2D and descriptor-heavy kernels remain. Scratch reuse retained as a
+clean low-risk change. Still ~6x away from 66.7ms/token.

@@ -1,0 +1,28 @@
+Round 17 negative/positive measurements for the self-written SYCL engine:
+
+1) Explicit 8GB host RAM expert cache (malloc copy of small slices on GPU miss):
+   8 tokens [1,1035,1032,...] total 8.70s, gemv_ms=5910.4, upload=5835.6MB.
+   Previous default without extra host cache (6500MB VRAM): 6.30s, gemv=3610.5s.
+   => extra mmap->RAM memcpy + later H2D is slower than direct q.memcpy(mmap).
+   Reverted; no code change retained.
+
+2) H2D microbenchmark (sycl_h2d_probe, 20 iterations, resident source):
+   16MB normal malloc:  1.9808 ms  -> 8.47 GB/s
+   16MB host USM pinned:0.8082 ms  ->20.76 GB/s
+   64MB normal malloc:  8.3533 ms  -> 8.03 GB/s
+   64MB host USM pinned:3.3637 ms  ->19.95 GB/s
+   Pinned USM is ~2.5x faster when source already resident, but prior per-call
+   malloc_host staging in gemv was slower because CPU memcpy + allocation +
+   serialization outweighed transfer savings. A persistent double-buffered
+   pinned pipeline is possible future work.
+
+3) Fused MoE pre/post projection batch (gate+latent+shared_up, latent_up+shared_down):
+   calls decreased 257 ->201 per token, but 3-token elapsed became 4.25s vs
+   default 3.89-4.13s, gemv 2478.4ms vs 2191.3ms. Generic gemv_slices kernel
+   overhead was larger than saved waits for these smaller/fused batches.
+   Reverted to the faster default.
+
+Conclusion: current default remains ff0497f. Bottleneck is not simply call
+count or RAM copy; requires faster generic SYCL kernels (fewer per-thread
+descriptor indirections), asymmetric expert cache admission/prefetch, and
+perhaps device-side fusion to remove host sync points. Still ~6x from target.

@@ -1,0 +1,14 @@
+Round 58: phase timing for layer-major random N=1024 chunk256 (OMP6, default
+original GEMM, no tiled env).
+  embed=5.97 read=580.87
+  attn=40110.83 (GDP/DSA split in this mode not printed; attention is large)
+  ffn=62923.02 (moe=58863.04 dense=4059.97)
+  write=1882.60
+  total=105522.83ms (trace run; earlier untraced100961.55ms).
+=> Real random-token prefill is dominated by MoE 55.8% and
+   attention/GDP+DSA 38.0%; read/write/embed only ~2.4%.
+   At N1024 DSA is still below topK=2048 but attention over up to1024 keys
+   already costs ~40s; >2048 top-K/indexer makes it far worse.
+   MoE with all ~512 experts and 10 assignments/token is 59s; expert compute/
+    upload remain huge. 128K requires GPU MoE/attention/indexer, not more
+   small CPU tweaks.
