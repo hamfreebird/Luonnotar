@@ -1,0 +1,13 @@
+Round 81: first working Intel XMX joint_matrix arithmetic probe.
+Probe: MoE/runtime/tools/xmx_fp16_probe.cpp
+ - sycl::ext::oneapi::experimental::matrix joint_matrix on Arc A750
+ - A: sub_group FP16 use::a 8x16 row_major
+ - B: sub_group FP16 use::b 16x8 row_major
+ - C: sub_group FP32 accumulator 8x8
+ - nd_range(8,8), [[reqd_work_group_size(8), reqd_sub_group_size(8)]]
+ - global FP16 matrices loaded, joint_matrix_mad, float accumulator stored
+ - reference CPU float dot comparison: maxerr=0 c0=-1
+ - Build with icpx -fsycl -O2 -std=c++20; run needs oneAPI compiler/tbb on PATH.
+=> A750 joint_matrix FP16 8x8x16 works through our compiler/toolchain and
+   matches the CPU result exactly on this probe. Next: int8 8x8x32 with
+   XeStrata's ext_intel_packed B layout for MXFP4/int8-code grouped MoE.

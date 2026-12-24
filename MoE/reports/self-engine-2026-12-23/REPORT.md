@@ -1045,6 +1045,16 @@ indexer top2048 等）一致。
 - 尚未实现tile内核；16K prefill基线仍11.98tok/s、>=200未达。
 - 证据：[xmx-combinations-a750.txt](xmx-combinations-a750.txt)。
 
+### 81. 首个可运行Intel XMX joint_matrix探针（第81轮）
+
+- 新增`xmx_fp16_probe.cpp`：A=FP16 8x16 row_major，B=FP16 16x8
+  row_major，C=FP32 8x8，nd_range(8,8)+reqd_sub_group_size(8)。
+- 在Arc A750实际编译运行成功：相对CPU float点积参考 **maxerr=0，c0=-1**。
+  证明我们自己的编译链可运行joint_matrix FP32累加XMX内核并结果正确。
+- 下一步：按XeStrata实现int8 8x8x32（B用ext_intel_packed）与grouped专家
+  tile；目前仍只是探针，不能提升完整前向；16K prefill基线仍11.98tok/s。
+- 证据：[xmx-fp16-probe.txt](xmx-fp16-probe.txt)。
+
 ### 78-79. XeStrata源码正式纳入third_party（第78-79轮）
 
 - 按用户授权，将XeStrata xe0.2.23-4的COPYING、LGPL/MIT许可、完整
