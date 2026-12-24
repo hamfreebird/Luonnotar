@@ -3,6 +3,10 @@
 #include "luonnotar/linalg.hpp"
 #include "luonnotar/quant.hpp"
 
+#ifdef LUONNOTAR_USE_SYCL
+#include "luonnotar/sycl_gemv.hpp"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -168,10 +172,24 @@ void hc_combine(float* residual, const float* block_out, const std::array<float,
 bool gdn_forward(const Model& m, const LayerTensors& l, const float* x,
                  std::vector<float>& conv_state, std::vector<float>& ssm_state,
                  float* out, std::string& err) {
-    std::vector<float> qkvz(kGDNConvDim + kGDNVHeads * kGDNState);
-    if (!linear_full(m, l.wqkv_z, x, qkvz.data(), err)) return false;
+    constexpr int kQkvZRows = kGDNConvDim + kGDNVHeads * kGDNState;
+    std::vector<float> qkvz(kQkvZRows);
     std::vector<float> ba(2 * kGDNVHeads);
+#ifdef LUONNOTAR_USE_SYCL
+    {
+        std::array<sycl_backend::SliceDesc, 2> slices{{
+            {l.wqkv_z->type_id, m.ptr(*l.wqkv_z), kQkvZRows, kE, x},
+            {l.ssm_beta_alpha->type_id, m.ptr(*l.ssm_beta_alpha), 2 * kGDNVHeads, kE, x},
+        }};
+        std::vector<float> both(kQkvZRows + 2 * kGDNVHeads);
+        if (!sycl_backend::gemv_slices(slices.data(), 2, both.data(), err)) return false;
+        std::memcpy(qkvz.data(), both.data(), qkvz.size() * sizeof(float));
+        std::memcpy(ba.data(), both.data() + kQkvZRows, ba.size() * sizeof(float));
+    }
+#else
+    if (!linear_full(m, l.wqkv_z, x, qkvz.data(), err)) return false;
     if (!linear_full(m, l.ssm_beta_alpha, x, ba.data(), err)) return false;
+#endif
 
     const float* conv_w = reinterpret_cast<const float*>(m.ptr(*l.ssm_conv1d));
     if (!conv_w) {
@@ -255,9 +273,26 @@ bool qsa_forward(const Model& m, const LayerTensors& l, const float* x, int pos,
     std::vector<float> qfull(kHeads * kHeadDim * 2);
     std::vector<float> kraw(kKV * kHeadDim);
     std::vector<float> vraw(kKV * kHeadDim);
+#ifdef LUONNOTAR_USE_SYCL
+    {
+        constexpr int kQRows = kHeads * kHeadDim * 2;
+        constexpr int kKRows = kKV * kHeadDim;
+        std::array<sycl_backend::SliceDesc, 3> slices{{
+            {l.wq->type_id, m.ptr(*l.wq), kQRows, kE, x},
+            {l.wk->type_id, m.ptr(*l.wk), kKRows, kE, x},
+            {l.wv->type_id, m.ptr(*l.wv), kKRows, kE, x},
+        }};
+        std::vector<float> both(kQRows + 2 * kKRows);
+        if (!sycl_backend::gemv_slices(slices.data(), 3, both.data(), err)) return false;
+        std::memcpy(qfull.data(), both.data(), qfull.size() * sizeof(float));
+        std::memcpy(kraw.data(), both.data() + kQRows, kraw.size() * sizeof(float));
+        std::memcpy(vraw.data(), both.data() + kQRows + kKRows, vraw.size() * sizeof(float));
+    }
+#else
     if (!linear_full(m, l.wq, x, qfull.data(), err) ||
         !linear_full(m, l.wk, x, kraw.data(), err) ||
         !linear_full(m, l.wv, x, vraw.data(), err)) return false;
+#endif
 
     std::vector<float> q(kHeads * kHeadDim);
     std::vector<float> gate(kHeads * kHeadDim);
@@ -407,8 +442,123 @@ bool qsa_forward(const Model& m, const LayerTensors& l, const float* x, int pos,
     return linear_full(m, l.wo, attn.data(), out, err);
 }
 
+#ifdef LUONNOTAR_USE_SYCL
+const uint8_t* expert_slice_ptr(const Model& m, const gguf::TensorInfo* w,
+                                uint64_t expert, int64_t rows_per_expert) {
+    quant::Type type;
+    if (!w || !linalg::type_from_gguf(w->type_id, type)) return nullptr;
+    const size_t rb = quant::row_bytes(type, static_cast<int64_t>(w->dims[0]));
+    const uint8_t* base = m.ptr(*w);
+    if (!base || rb == 0) return nullptr;
+    uint64_t total_rows = 1;
+    for (size_t i = 1; i < w->dims.size(); ++i) total_rows *= w->dims[i];
+    if ((expert + 1) * static_cast<uint64_t>(rows_per_expert) > total_rows) return nullptr;
+    return base + static_cast<size_t>(expert * static_cast<uint64_t>(rows_per_expert)) * rb;
+}
+
+bool moe_forward_sycl(const Model& m, const LayerTensors& l, const float* x,
+                      float* out, std::string& err) {
+    // One fused launch for router logits + shared-expert gate/up + shared gate.
+    std::vector<float> part0(kExperts + 1 + kFF + kFF);
+    std::vector<sycl_backend::SliceDesc> s0(4);
+    s0[0] = {l.ffn_gate_inp->type_id, m.ptr(*l.ffn_gate_inp), 256, kE, x};
+    s0[1] = {l.ffn_gate_inp_shexp->type_id, m.ptr(*l.ffn_gate_inp_shexp), 1, kE, x};
+    s0[2] = {l.ffn_gate_shexp->type_id, m.ptr(*l.ffn_gate_shexp), kFF, kE, x};
+    s0[3] = {l.ffn_up_shexp->type_id, m.ptr(*l.ffn_up_shexp), kFF, kE, x};
+    if (!sycl_backend::gemv_slices(s0.data(), static_cast<int>(s0.size()), part0.data(), err))
+        return false;
+    const float* logits = part0.data();
+    const float shared_logit = part0[kExperts];
+    const float* shared_gate = part0.data() + kExperts + 1;
+    const float* shared_up = shared_gate + kFF;
+
+    float max_logit = *std::max_element(logits, logits + kExperts);
+    std::array<float, kExperts> probs{};
+    double psum = 0.0;
+    for (int e = 0; e < kExperts; ++e) {
+        probs[e] = std::exp(logits[e] - max_logit);
+        psum += probs[e];
+    }
+    for (float& p : probs) p /= static_cast<float>(psum);
+    std::array<int, kExperts> ids{};
+    std::iota(ids.begin(), ids.end(), 0);
+    std::partial_sort(ids.begin(), ids.begin() + kTopK, ids.end(),
+                      [&](int a, int b) {
+                          if (probs[a] != probs[b]) return probs[a] > probs[b];
+                          return a < b;
+                      });
+    std::array<int, kTopK> top{};
+    std::array<float, kTopK> weight{};
+    float wsum = 0.0f;
+    for (int k = 0; k < kTopK; ++k) {
+        top[k] = ids[k];
+        weight[k] = probs[top[k]];
+        wsum += weight[k];
+    }
+    wsum = std::max(wsum, 6.103515625e-5f);
+    for (float& w : weight) w /= wsum;
+
+    // Expert gate+up projections share x, so fuse all 16 slices.
+    std::vector<sycl_backend::SliceDesc> s1(kTopK * 2);
+    std::vector<float> part1(static_cast<size_t>(kTopK) * 2 * kFF);
+    for (int k = 0; k < kTopK; ++k) {
+        const uint64_t e = static_cast<uint64_t>(top[k]);
+        const uint8_t* gw = expert_slice_ptr(m, l.ffn_gate_exps, e, kFF);
+        const uint8_t* uw = expert_slice_ptr(m, l.ffn_up_exps, e, kFF);
+        if (!gw || !uw) {
+            err = "qwen4 sycl MoE: expert slice outside mapping";
+            return false;
+        }
+        s1[static_cast<size_t>(k) * 2] = {l.ffn_gate_exps->type_id, gw, kFF, kE, x};
+        s1[static_cast<size_t>(k) * 2 + 1] = {l.ffn_up_exps->type_id, uw, kFF, kE, x};
+    }
+    if (!sycl_backend::gemv_slices(s1.data(), static_cast<int>(s1.size()), part1.data(), err))
+        return false;
+    std::vector<float> acts(static_cast<size_t>(kTopK) * kFF);
+    for (int k = 0; k < kTopK; ++k) {
+        const float* g = part1.data() + static_cast<size_t>(k) * 2 * kFF;
+        const float* u = g + kFF;
+        float* a = acts.data() + static_cast<size_t>(k) * kFF;
+        for (int i = 0; i < kFF; ++i) a[i] = silu_f(g[i]) * u[i];
+    }
+
+    // Down projections use different per-expert activations; gemv_slices
+    // accepts a separate x pointer for each slice.
+    std::vector<float> shared_act(kFF);
+    for (int i = 0; i < kFF; ++i) shared_act[i] = silu_f(shared_gate[i]) * shared_up[i];
+    std::vector<sycl_backend::SliceDesc> s2(kTopK + 1);
+    for (int k = 0; k < kTopK; ++k) {
+        const uint8_t* dw = expert_slice_ptr(m, l.ffn_down_exps, static_cast<uint64_t>(top[k]), kE);
+        if (!dw) {
+            err = "qwen4 sycl MoE: down expert slice outside mapping";
+            return false;
+        }
+        s2[k] = {l.ffn_down_exps->type_id, dw, kE, kFF,
+                 acts.data() + static_cast<size_t>(k) * kFF};
+    }
+    s2[kTopK] = {l.ffn_down_shexp->type_id, m.ptr(*l.ffn_down_shexp), kE, kFF,
+                 shared_act.data()};
+    std::vector<float> part2(static_cast<size_t>(kTopK + 1) * kE);
+    if (!sycl_backend::gemv_slices(s2.data(), static_cast<int>(s2.size()), part2.data(), err))
+        return false;
+
+    std::fill(out, out + kE, 0.0f);
+    for (int k = 0; k < kTopK; ++k) {
+        const float* d = part2.data() + static_cast<size_t>(k) * kE;
+        for (int c = 0; c < kE; ++c) out[c] += weight[k] * d[c];
+    }
+    const float shared_scale = sigmoid_f(shared_logit);
+    const float* sd = part2.data() + static_cast<size_t>(kTopK) * kE;
+    for (int c = 0; c < kE; ++c) out[c] += shared_scale * sd[c];
+    return true;
+}
+#endif
+
 bool moe_forward(const Model& m, const LayerTensors& l, const float* x, float* out,
                  std::string& err) {
+#ifdef LUONNOTAR_USE_SYCL
+    return moe_forward_sycl(m, l, x, out, err);
+#else
     std::vector<float> logits(kExperts);
     if (!linear_full(m, l.ffn_gate_inp, x, logits.data(), err)) return false;
     float max_logit = *std::max_element(logits.begin(), logits.end());
@@ -457,6 +607,7 @@ bool moe_forward(const Model& m, const LayerTensors& l, const float* x, float* o
     const float shared_scale = sigmoid_f(shared_logit);
     for (int c = 0; c < kE; ++c) out[c] += shared_scale * down[c];
     return true;
+#endif
 }
 
 void compute_ple_rows(const Model& m, const std::vector<int>& tokens, size_t pos,
