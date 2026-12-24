@@ -407,7 +407,12 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
     } else {
         const bool expert_tiled = std::getenv("LUONNOTAR_EXPERT_TILED") != nullptr;
         const bool expert_w4a8 = std::getenv("LUONNOTAR_EXPERT_W4A8") != nullptr;
-        if (expert_w4a8) {
+        const bool expert_xmx = std::getenv("LUONNOTAR_EXPERT_XMX") != nullptr;
+        if (expert_xmx) {
+            if (!sycl_backend::gemm_expert_buckets_xmx(up_buckets.data(), starts.data(), counts.data(),
+                                                       static_cast<int>(starts.size()), ff_exp, latent_dim,
+                                                       x_packed.data(), up_all.data(), err)) return false;
+        } else if (expert_w4a8) {
             if (!sycl_backend::gemm_expert_buckets_w4a8(up_buckets.data(), starts.data(), counts.data(),
                                                         static_cast<int>(starts.size()), ff_exp, latent_dim,
                                                         x_packed.data(), up_all.data(), err)) return false;
@@ -419,7 +424,11 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
                                                       static_cast<int>(starts.size()), ff_exp, latent_dim,
                                                       x_packed.data(), up_all.data(), err)) return false;
         linalg::relu_square_clamped_f32(up_all.data(), act_all.data(), M * static_cast<size_t>(ff_exp), 16.0f);
-        if (expert_w4a8) {
+        if (expert_xmx) {
+            if (!sycl_backend::gemm_expert_buckets_xmx(down_buckets.data(), starts.data(), counts.data(),
+                                                       static_cast<int>(starts.size()), latent_dim, ff_exp,
+                                                       act_all.data(), down_all.data(), err)) return false;
+        } else if (expert_w4a8) {
             if (!sycl_backend::gemm_expert_buckets_w4a8(down_buckets.data(), starts.data(), counts.data(),
                                                         static_cast<int>(starts.size()), latent_dim, ff_exp,
                                                         act_all.data(), down_all.data(), err)) return false;

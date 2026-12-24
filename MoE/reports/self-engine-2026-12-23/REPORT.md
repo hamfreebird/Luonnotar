@@ -1075,6 +1075,20 @@ indexer top2048 等）一致。
 - 尚未实现MXFP4→FP16 tile或接入MoE；16K prefill基线仍11.98tok/s。
 - 证据：[xmx-fp16-kloop-probe.txt](xmx-fp16-kloop-probe.txt)。
 
+### 86-88. 首个XMX FP16专家桶集成与实测（第86-88轮）
+
+- 新增`gemm_expert_buckets_xmx`（仅`LUONNOTAR_EXPERT_XMX=1`）：每桶TM8行×
+  TN8token、WG8/subgroup8；MXFP4权重tile内解码FP16，激活F32→FP16；
+  joint_matrix FP16 8x8x16、FP32累加、K循环、结果scatter。
+- N8重复pattern：5201.42ms（原FP32基线2795.36ms，小桶更慢）；top1/top10
+  一致，max_abs0.006402/corr0.999999686（FP16激活误差很小）。
+- 随机N1024 layer-major chunk256 OMP6：98997.86ms vs基线100961.55ms，
+  仅约1.9%快（N1024质量未复验）。WG8低占用/每K块barrier很可能是瓶颈；
+  需要多subgroup工作组tile与更少barrier。
+- 默认仍原FP32专家桶，XMX仅opt-in；16K200tok/s仍远未达到。这是首次把
+  XMX真正接入前向路径（虽无数量级收益）。
+- 证据：[xmx-expert-tile-first.txt](xmx-expert-tile-first.txt)。
+
 ### 78-79. XeStrata源码正式纳入third_party（第78-79轮）
 
 - 按用户授权，将XeStrata xe0.2.23-4的COPYING、LGPL/MIT许可、完整
