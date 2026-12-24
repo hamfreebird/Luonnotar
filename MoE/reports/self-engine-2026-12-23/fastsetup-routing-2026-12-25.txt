@@ -1,0 +1,41 @@
+Round 101 (2026-12-25 ~01:00): cut the ~55 s MoE CPU setup before the up GEMM
+
+Changes (mistral_moe.cpp, SYCL moe_forward_batch)
+--------------------------------------------------
+1. Per-token top-10: replaced stable_sort over all 512 expert ids with a
+   stable 10-entry insertion selection (descending logits+bias, ties by
+   ascending expert id). Same routing order as before; no full sort.
+2. Assignment packing: replaced stable_sort over M=2560 (token,expert)
+   assignments with a counting sort per expert (counts -> prefix positions ->
+   stable placement by token/j order). Identical packed order to the old
+   stable_sort by expert.
+3. Bucket metadata now built directly from the per-expert counts/positions.
+4. x_packed, up_all, act_all, down_all now use an uninitialized float buffer
+   (UninitF32, new float[n]) instead of std::vector<float>(n), which zero-filled
+   ~100 MB per 256-token chunk. All entries are written before any read
+   (x_packed copy, GEMM outputs, relu outputs).
+5. Added `setup=` to LUONNOTAR_MOE_TRACE: time from after shared/latent
+   projections (mp2) through routing, packing, x_packed copy and the three
+   buffer allocations, ending just before the up-GEMM dispatch.
+
+Correctness
+-----------
+N=1024 random, layer-major chunk256, OMP6:
+  final logits vs rand1024-layermajor-0.bin: byte-identical (max_abs=0.0).
+
+N=1024 timing after change (higher-load window):
+  total 90.96 s; MoE 57.72 s
+  gate 5.65, proj 5.67, expert-timer 44.26, post 0.87 s
+  setup 0.386 s, relu 0.870 s, agg 0.126 s (sums over 112 MoE calls)
+  Previous (round 99) N=1024 run in a similar heavier-load window:
+  total 95.57 s, expert-timer 47.89 s, relu 0.554 s, agg 0.124 s (setup not
+  yet instrumented). The 16K run before this change implied ~54.7 s in
+  everything outside expert_phase/relu/agg; linear N1024 expectation ~3.4 s.
+  New direct setup measurement is only 0.386 s at N1024 -> strong reduction.
+
+Next step
+---------
+Run N=16384 to verify the end-to-end gain (expected roughly 40-55 s saved from
+the setup block alone, plus whatever the OpenMP relu saves in a like-for-like
+machine window). Then commit the new baseline and address the next largest
+item (expert kernel 340+ s, GDP conv/proj, DSA).

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <vector>
 
 #ifdef LUONNOTAR_USE_SYCL
@@ -15,6 +16,17 @@
 #endif
 
 namespace luonnotar::mistral {
+
+namespace {
+// Large scratch arrays are fully written before every read. std::vector
+// value-initializes them (zero-fills ~100 MB per chunk); this only allocates.
+struct UninitF32 {
+    std::unique_ptr<float[]> p;
+    explicit UninitF32(size_t n) : p(new float[n]) {}
+    float* data() { return p.get(); }
+    const float* data() const { return p.get(); }
+};
+} // namespace
 
 bool moe_forward(const Model& m, int il, const float* x, const float* routed,
                  float* out, std::string& err, MoeTrace* trace) {
@@ -336,18 +348,36 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
     const double t_proj = msec(mp1, std::chrono::steady_clock::now());
     auto mp2 = std::chrono::steady_clock::now();
 
-    std::vector<int> sel_all(M), ids(static_cast<size_t>(n_exp));
+    std::vector<int> sel_all(M);
     std::vector<float> weights_all(M);
     for (size_t t = 0; t < nt; ++t) {
         const float* logits = logits_all.data() + t * static_cast<size_t>(n_exp);
-        for (int e = 0; e < n_exp; ++e) ids[static_cast<size_t>(e)] = e;
-        std::stable_sort(ids.begin(), ids.end(), [&](int a, int b) {
-            return logits[a] + bias[static_cast<size_t>(a)] > logits[b] + bias[static_cast<size_t>(b)];
-        });
+        // Stable top-10 insertion: descending score, ties by ascending expert
+        // id (same ordering as the previous stable_sort of all 512 ids).
+        int top_idx[TOPK];
+        float top_score[TOPK];
+        int used = 0;
+        for (int e = 0; e < n_exp; ++e) {
+            const float sc = logits[e] + bias[static_cast<size_t>(e)];
+            int pos = 0;
+            while (pos < used) {
+                if (sc > top_score[pos] || (sc == top_score[pos] && e < top_idx[pos])) break;
+                ++pos;
+            }
+            if (pos < TOPK) {
+                if (used < TOPK) ++used;
+                for (int j = used - 1; j > pos; --j) {
+                    top_idx[j] = top_idx[j - 1];
+                    top_score[j] = top_score[j - 1];
+                }
+                top_idx[pos] = e;
+                top_score[pos] = sc;
+            }
+        }
         float sum = 0.0f;
         for (int j = 0; j < TOPK; ++j) {
-            sel_all[t * TOPK + j] = ids[static_cast<size_t>(j)];
-            weights_all[t * TOPK + j] = logits[sel_all[t * TOPK + j]];
+            sel_all[t * TOPK + j] = top_idx[j];
+            weights_all[t * TOPK + j] = logits[top_idx[j]];
             sum += weights_all[t * TOPK + j];
         }
         const float denom = std::max(sum, 6.103515625e-5f);
@@ -359,34 +389,43 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
     if (!pu || !pd) { err = "moe_forward_batch: expert not mapped"; return false; }
     struct BucketAssign { int token; int expert; float weight; };
     std::vector<BucketAssign> packed(M);
-    for (size_t t = 0; t < nt; ++t) {
-        for (int j = 0; j < TOPK; ++j) {
-            const size_t i = t * TOPK + j;
-            packed[i] = {static_cast<int>(t), sel_all[i], weights_all[i]};
+    std::vector<int> exp_counts(static_cast<size_t>(n_exp), 0);
+    for (size_t i = 0; i < M; ++i) ++exp_counts[static_cast<size_t>(sel_all[i])];
+    std::vector<int> exp_pos(static_cast<size_t>(n_exp) + 1, 0);
+    for (int e = 0; e < n_exp; ++e) exp_pos[static_cast<size_t>(e) + 1] = exp_pos[static_cast<size_t>(e)] + exp_counts[static_cast<size_t>(e)];
+    {
+        std::vector<int> cursor(exp_pos.begin(), exp_pos.end() - 1);
+        for (size_t t = 0; t < nt; ++t) {
+            for (int j = 0; j < TOPK; ++j) {
+                const size_t i = t * TOPK + j;
+                const int e = sel_all[i];
+                const int at = cursor[static_cast<size_t>(e)]++;
+                packed[static_cast<size_t>(at)] = {static_cast<int>(t), e, weights_all[i]};
+            }
         }
     }
-    std::stable_sort(packed.begin(), packed.end(), [](const BucketAssign& a, const BucketAssign& b) { return a.expert < b.expert; });
     std::vector<const uint8_t*> up_buckets, down_buckets;
     std::vector<int> starts, counts;
-    std::vector<float> x_packed(M * static_cast<size_t>(latent_dim));
+    for (int e = 0; e < n_exp; ++e) {
+        if (exp_counts[static_cast<size_t>(e)] <= 0) continue;
+        starts.push_back(exp_pos[static_cast<size_t>(e)]);
+        counts.push_back(exp_counts[static_cast<size_t>(e)]);
+        up_buckets.push_back(pu + static_cast<size_t>(e) * ex.up_bytes_per_expert);
+        down_buckets.push_back(pd + static_cast<size_t>(e) * ex.down_bytes_per_expert);
+    }
+    UninitF32 x_packed(M * static_cast<size_t>(latent_dim));
     for (size_t i = 0; i < M; ++i) {
         const auto& a = packed[i];
-        if (i == 0 || a.expert != packed[i - 1].expert) {
-            starts.push_back(static_cast<int>(i));
-            counts.push_back(0);
-            up_buckets.push_back(pu + static_cast<size_t>(a.expert) * ex.up_bytes_per_expert);
-            down_buckets.push_back(pd + static_cast<size_t>(a.expert) * ex.down_bytes_per_expert);
-        }
-        counts.back() += 1;
         std::copy(latent_all.begin() + static_cast<size_t>(a.token) * latent_dim,
                   latent_all.begin() + (static_cast<size_t>(a.token) + 1) * latent_dim,
-                  x_packed.begin() + i * static_cast<size_t>(latent_dim));
+                  x_packed.data() + i * static_cast<size_t>(latent_dim));
     }
-    std::vector<float> up_all(M * static_cast<size_t>(ff_exp));
-    std::vector<float> act_all(M * static_cast<size_t>(ff_exp));
-    std::vector<float> down_all(M * static_cast<size_t>(latent_dim));
+    UninitF32 up_all(M * static_cast<size_t>(ff_exp));
+    UninitF32 act_all(M * static_cast<size_t>(ff_exp));
+    UninitF32 down_all(M * static_cast<size_t>(latent_dim));
     const bool cpu_experts = std::getenv("LUONNOTAR_EXPERT_CPU") != nullptr;
     double t_relu = 0.0;
+    double t_setup = 0.0;
     if (cpu_experts) {
         for (size_t b = 0; b < starts.size(); ++b) {
             for (int z = 0; z < counts[b]; ++z) {
@@ -425,6 +464,7 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
             starts.swap(s2); counts.swap(c2);
             up_buckets.swap(u2); down_buckets.swap(d2);
         }
+        t_setup = msec(mp2, std::chrono::steady_clock::now());
         const bool expert_tiled = std::getenv("LUONNOTAR_EXPERT_TILED") != nullptr;
         const bool expert_w4a8 = std::getenv("LUONNOTAR_EXPERT_W4A8") != nullptr;
         const bool expert_xmx = std::getenv("LUONNOTAR_EXPERT_XMX") != nullptr;
@@ -498,8 +538,8 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
     if (!linear_mapped(m, *l.ffn_latent_up, normalized_all.data(), routed_out.data(), n_tokens, err)) return false;
     for (size_t i = 0; i < routed_out.size(); ++i) out[i] += routed_out[i];
     if (std::getenv("LUONNOTAR_MOE_TRACE")) {
-        std::fprintf(stderr, "moe_batch layer=%d N=%d gate=%.2f proj=%.2f expert=%.2f post=%.2f relu=%.2f agg=%.2f ms\n",
-                     il, n_tokens, t_gate, t_proj, t_expert, msec(mp3, std::chrono::steady_clock::now()), t_relu, t_agg);
+        std::fprintf(stderr, "moe_batch layer=%d N=%d gate=%.2f proj=%.2f expert=%.2f post=%.2f setup=%.2f relu=%.2f agg=%.2f ms\n",
+                     il, n_tokens, t_gate, t_proj, t_expert, msec(mp3, std::chrono::steady_clock::now()), t_setup, t_relu, t_agg);
     }
     return true;
 #endif

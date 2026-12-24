@@ -1356,3 +1356,17 @@ indexer top2048 等）一致。
   CPU 路由/bucket 准备：每 token 对 512 ids 的 stable_sort、2560 条 packed
   排序、x_packed 拷贝，以及 up_all/act_all（各10.5M float）/down_all 的
   零初始化。→ 下一轮优化；证据 [round100-16k-omprelu.txt](round100-16k-omprelu.txt)。
+
+## 第101轮：削减 up GEMM 前的 ~55s CPU setup
+
+- `moe_forward_batch` SYCL 路径优化：
+  1) 每 token 的 top-10 从 512-id `stable_sort` 改为 10 项稳定插入选择
+     （分数降序，平分按 id 升序）；2) 2560 条 assignment 的 `stable_sort`
+     改为按专家的计数排序（计数→前缀→按原 token/j 稳定放置），bucket 直接
+     由计数/前缀构造；3) `x_packed/up_all/act_all/down_all` 改用未初始化
+     `UninitF32`，省掉每 chunk ~100MB 零初始化；4) MOE_TRACE 新增 setup。
+- 正确性：N=1024 logits 仍逐位一致 max_abs=0。
+- N=1024（高负载窗口）总 90.96s、expert-timer 44.26s；setup 合计 0.386s、
+  relu 0.870s、agg 0.126s。此前 16K 推算 setup ~54.7s（N1024 线性约3.4s），
+  现在 N1024 setup 0.386s。下一轮跑 N=16384 验证端到端收益。
+  证据：[fastsetup-routing-2026-12-25.txt](fastsetup-routing-2026-12-25.txt)。

@@ -239,3 +239,22 @@
   （up_all/act_all 各 10.5M 个 float、down_all 1.97M）。
   → 这是下一项明确优化目标（不是 relu）。
 - 证据：[round100-16k-omprelu.txt](round100-16k-omprelu.txt)。
+
+## 2026-12-25 第101轮：削减 up GEMM 前的 ~55s CPU setup
+
+- `moe_forward_batch`（SYCL）：
+  - 每 token top-10 由 512 id 的 `stable_sort` 改为 10 项稳定插入选择
+    （分数降序，平分按专家 id 升序），路由顺序不变；
+  - 2560 条 assignment 的 `stable_sort` 改为按专家的计数排序（计数→前缀→
+    按 token/j 原顺序稳定放置），packed 顺序与旧结果相同；bucket 元数据
+    直接由计数/前缀构造；
+  - `x_packed`、`up_all`、`act_all`、`down_all` 改用未初始化的 `UninitF32`
+    （每 chunk 省掉约 100MB 的零初始化；所有元素读前必写）；
+  - `LUONNOTAR_MOE_TRACE` 新增 `setup=`，覆盖路由/打包/copy/分配。
+- 正确性：N=1024 random logits 对旧基线**逐位一致 max_abs=0**。
+- N=1024 新测量（负载偏高的窗口）：总 90.96s、expert-timer 44.26s；
+  **setup 合计 0.386s**、relu 0.870s、agg 0.126s。之前 16K 推算 setup ~54.7s
+  （N1024 线性约3.4s），现在 N1024 setup 仅 0.386s，方向明确；上一轮同期
+  N=1024 总 95.57s / expert 47.89s → 本轮 90.96 / 44.26s（非严格同窗口）。
+- 待下一轮 N=16384 验证端到端收益（预期 setup 省数十秒）。证据：
+  [fastsetup-routing-2026-12-25.txt](fastsetup-routing-2026-12-25.txt)。
