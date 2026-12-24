@@ -1,0 +1,69 @@
+0.00.002.772 I llama_completion: llama backend init
+0.00.120.431 I llama_completion: load the model and apply lora adapter, if any
+0.07.519.496 W llama_model_loader: tensor overrides to CPU are used with mmap enabled - consider using --load-mode none for better performance
+0.07.726.665 W model has unused tensor blk.40.attn_norm.weight (size = 12288 bytes) -- ignoring
+0.07.726.685 W model has unused tensor blk.40.nextn.eh_proj.weight (size = 10616832 bytes) -- ignoring
+0.07.726.734 W model has unused tensor blk.40.nextn.enorm.weight (size = 12288 bytes) -- ignoring
+0.07.726.748 W model has unused tensor blk.40.nextn.hnorm.weight (size = 12288 bytes) -- ignoring
+0.07.726.764 W model has unused tensor blk.40.nextn.shared_head_norm.weight (size = 12288 bytes) -- ignoring
+0.07.726.776 W model has unused tensor blk.40.attn_q.weight (size = 7077888 bytes) -- ignoring
+0.07.726.816 W model has unused tensor blk.40.attn_k.weight (size = 442368 bytes) -- ignoring
+0.07.726.858 W model has unused tensor blk.40.attn_v.weight (size = 645120 bytes) -- ignoring
+0.07.726.898 W model has unused tensor blk.40.attn_output.weight (size = 7077888 bytes) -- ignoring
+0.07.726.943 W model has unused tensor blk.40.indexer.q_norm.weight (size = 12288 bytes) -- ignoring
+0.07.726.956 W model has unused tensor blk.40.indexer.q_norm.bias (size = 12288 bytes) -- ignoring
+0.07.726.969 W model has unused tensor blk.40.indexer.k_norm.weight (size = 512 bytes) -- ignoring
+0.07.726.982 W model has unused tensor blk.40.indexer.k_norm.bias (size = 512 bytes) -- ignoring
+0.07.726.999 W model has unused tensor blk.40.indexer.attn_q_b.weight (size = 884736 bytes) -- ignoring
+0.07.727.042 W model has unused tensor blk.40.indexer.attn_k.weight (size = 221184 bytes) -- ignoring
+0.07.727.088 W model has unused tensor blk.40.indexer.proj.weight (size = 6912 bytes) -- ignoring
+0.07.727.130 W model has unused tensor blk.40.ffn_norm.weight (size = 12288 bytes) -- ignoring
+0.07.727.145 W model has unused tensor blk.40.ffn_pre_exp_norm.weight (size = 12288 bytes) -- ignoring
+0.07.727.160 W model has unused tensor blk.40.ffn_gate_inp.weight (size = 6291456 bytes) -- ignoring
+0.07.727.201 W model has unused tensor blk.40.exp_probs_b.bias (size = 2048 bytes) -- ignoring
+0.07.727.217 W model has unused tensor blk.40.ffn_latent_down.weight (size = 1327104 bytes) -- ignoring
+0.07.727.260 W model has unused tensor blk.40.ffn_latent_up.weight (size = 1327104 bytes) -- ignoring
+0.07.727.304 W model has unused tensor blk.40.ffn_routed_norm.weight (size = 3072 bytes) -- ignoring
+0.07.727.318 W model has unused tensor blk.40.ffn_up_exps.weight (size = 855638016 bytes) -- ignoring
+0.07.727.368 W model has unused tensor blk.40.ffn_down_exps.weight (size = 855638016 bytes) -- ignoring
+0.07.727.424 W model has unused tensor blk.40.ffn_up_shexp.weight (size = 7077888 bytes) -- ignoring
+0.07.727.480 W model has unused tensor blk.40.ffn_down_shexp.weight (size = 10321920 bytes) -- ignoring
+0.13.722.094 I cmn          init: llama threadpool init, n_threads = 6
+0.16.995.223 I 
+0.16.995.248 I system_info: n_threads = 6 (n_threads_batch = 6) / 12 | Vulkan : CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX_VNNI = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | LLAMAFILE = 1 | REPACK = 1 | 
+0.16.995.248 I 
+0.16.996.670 I sampler seed: 3428333716
+0.16.996.689 I sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 40, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.800
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.16.996.696 I sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> dist 
+0.16.996.696 I generate: n_ctx = 4096, n_batch = 2048, n_predict = 1, n_keep = 1
+0.16.996.696 I 
+{"reasoning_effort": "low"}下面是一份固定的中文技术参考资料汇编。请将其作为本次会话的背景资料阅读，并在后续回答中保持上下文一致。
+
+<!-- SOURCE: docs/ARCHITECTURE.md -->
+
+# 架构
+
+本文描述 Luonnotar `0.1.0a0` 的已实现架构。项目是 Windows 原生、硬件特化的 Muse Glimmer 1.5 30B INT4 推理运行时：C++20/SYCL 核心负责模型计算和内存管理，Python 前端负责 tokenizer、聊天模板、采样、流式解析、CLI、HTTP 和辅助模型（DFlash/视觉）编排。
+
+## 1. 分层与代码布局
+
+```text
+core/
+  include/luonnotar.h        C ABI
+  src/gguf_reader.*          GGUF v3 读取与元数据/张量定位
+  src/prepare.cpp            GGUF → LNF1 无损预打包
+0.47.336.168 I common_perf_print:    sampling time =       2.83 ms
+0.47.336.171 I common_perf_print:    samplers time =       0.40 ms /   233 tokens
+0.47.336.173 I common_perf_print:        load time =    9850.01 ms
+0.47.336.175 I common_perf_print: prompt eval time =   30336.41 ms /   232 tokens (  130.76 ms per token,     7.65 tokens per second)
+0.47.336.179 I common_perf_print:        eval time =       0.00 ms /     1 runs   (    0.00 ms per token,      inf tokens per second)
+0.47.336.180 I common_perf_print:       total time =   30340.95 ms /   233 tokens
+0.47.336.182 I common_perf_print: unaccounted time =       1.71 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)
+0.47.336.183 I common_perf_print:    graphs reused =          0
+0.47.336.184 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)
+  src/lnf1
+

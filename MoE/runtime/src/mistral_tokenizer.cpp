@@ -264,6 +264,19 @@ std::string Tokenizer::decode(const std::vector<int>& ids) const {
     return out;
 }
 
+std::string Tokenizer::decode_with_special(const std::vector<int>& ids) const {
+    std::string out;
+    for (int id : ids) {
+        if (id >= 0 && id < static_cast<int>(token_types_.size()) &&
+            token_types_[static_cast<size_t>(id)] == 3) {
+            out += tokens_[static_cast<size_t>(id)];
+        } else {
+            out += decode_token(id);
+        }
+    }
+    return out;
+}
+
 bool Tokenizer::encode(const std::string& text, bool add_bos, std::vector<int>& ids, std::string& err) const {
     if (tokens_.empty()) { err = "tokenizer: not loaded"; return false; }
     ids.clear();

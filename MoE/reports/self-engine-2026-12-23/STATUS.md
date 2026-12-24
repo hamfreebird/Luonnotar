@@ -258,3 +258,19 @@
   N=1024 总 95.57s / expert 47.89s → 本轮 90.96 / 44.26s（非严格同窗口）。
 - 待下一轮 N=16384 验证端到端收益（预期 setup 省数十秒）。证据：
   [fastsetup-routing-2026-12-25.txt](fastsetup-routing-2026-12-25.txt)。
+
+## 2026-12-25：对照系统路径 llama.cpp（用户要求）
+
+- 系统 `C:\Users\freebird\AppData\Local\Microsoft\WindowsApps\llama.exe`
+  = `1.2.0-dev build 13499 commit 79513e8fb`（最新版），Vulkan A750。
+- 同一份 4K 前缀文本（我们 tokenizer 4096 tokens；llama 对同文本数成 3834）：
+  默认配置 prefill 10.45–10.72 tok/s、decode 2.91 tok/s；
+  `-cmoe` prefill 12.21–12.36 tok/s、decode 7.47 tok/s。
+- 我们的 4K 基线 318.27s /12.87 tok/s（快照 88df5fd，早于后续 setup 优化）；
+  与 llama 最快已测 `-cmoe`（310.3–313.9s）相差约 1–3%，比默认快约 11–13%。
+  结论：4K prefill 两边同量级，慢主要是模型/硬件，并非我们算法独有。
+- 16K 系统 llama.cpp（默认和 -cmoe）都在
+  `llama-context.cpp:3528 GGML_ASSERT(id >= 0 && id < n_expert)` 崩溃；
+  按用户指示只做 4K 对比，16K 无 llama 速度数据。
+- 注意 tokenizer 计数不一致（4096 vs3834）尚未定位。
+  完整报告：[llama-sys-comparison-2026-12-25.md](../llama-sys-comparison-2026-12-25.md)。

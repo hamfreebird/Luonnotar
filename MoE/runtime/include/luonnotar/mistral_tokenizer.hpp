@@ -19,6 +19,9 @@ public:
     bool encode(const std::string& text, bool add_bos, std::vector<int>& ids, std::string& err) const;
     std::string decode_token(int id) const;
     std::string decode(const std::vector<int>& ids) const;
+    // Like decode(), but keeps registered special-token strings instead of
+    // dropping them (round-trip of a full prompt token sequence).
+    std::string decode_with_special(const std::vector<int>& ids) const;
     int token_count() const { return static_cast<int>(tokens_.size()); }
     std::vector<std::string> split_pieces(const std::string& text) const { return pretokenize(text); }
 
