@@ -1296,3 +1296,20 @@ indexer top2048 等）一致。
   (GDP 22.13s + DSA 2.34s)；GDP trace 的 proj/conv/wo ≈13.14/10.33/1.12s。
 - 下一个里程碑：用新计时跑一次真实 N=16384 更新 16K 基线和构成，再选
   I/O 预取重叠或 GPU DSA attention/indexer。
+
+## 第97轮（2026-12-24 晚）：真实 N=16384 新默认基线
+
+- 当前默认（exact-tile + 4.5GB ExpertPool，full-layer 关闭）真实 fixture
+  N=16384：**1184.36s → 13.83 tok/s prefill-only**（旧 1367.54s / 11.98，
+  1.155×）；exit 0，logits 对旧 16K logits `max_abs=0`。
+- 拆分：attn 483.28s = GDP 350.94s + DSA 132.34s；ffn 661.63s =
+  MoE 635.93s + dense 25.70s；embed 0.33 + read 8.86 + write 30.04s。
+  GDP：proj 172.55s、conv/state 156.74s、wo 19.49s。
+- expert bucket 3584 次：host 31.38s + 上传等待 27.14s + kernel 340.32s =
+  398.85s。16K 时 kernel 成为 expert 的主要部分（85%）；down 投影
+  (rows=768) kernel 211.41s，是 up (rows=4096) 128.91s 的 1.64×，而 N=1024
+  时两者几乎相等（7.05 vs 6.72s）；原因待查。每 chunk 平均 279.9 个
+  distinct buckets（N=1024 random 为 210.9）。
+- MoE 其余约 237s（gate/proj/post，尚未在 16K 拆分）。距 200 tok/s 仍约
+  14.5×；未做 decode/strict HTTP Q1。证据：
+  [fixture-16384-exacttile-2026-12-24.txt](fixture-16384-exacttile-2026-12-24.txt)。

@@ -173,3 +173,21 @@
 - 构建通过，工作区已提交。下一步：用新计时跑真实 N=16384 更新 16K 基线，
   再决定 expert I/O 预取重叠 / GPU DSA attention-indexer / GDP 优化。
   证据：[expert-upload-phase-2026-12-24.txt](expert-upload-phase-2026-12-24.txt)。
+
+## 2026-12-24 第97轮：真实 N=16384 新默认基线
+
+- 用当前默认（exact-tile + ExpertPool 4.5GB 槽，full-layer 关闭）跑完真实
+  fixture N=16384：**1184.36s → 13.83 tok/s prefill-only**（旧基线
+  1367.54s / 11.98，1.155×）；exit 0，logits 对旧 16K logits **max_abs=0**。
+- 阶段拆分（含计时开销）：embed 0.33、read 8.86、attn 483.28
+  （GDP 350.94 + DSA 132.34）、ffn 661.63（MoE 635.93 + dense 25.70）、
+  write 30.04s。GDP：proj 172.55、conv/state 156.74、wo 19.49s。
+- expert bucket（3584 次调用）：host 31.38 + 上传等待 27.14 + kernel
+  340.32 = 398.85s。注意：16K 下 expert 已变成 **kernel 主导**（85%）。
+  其中 down 投影（rows=768）kernel 211.41s，是 up（rows=4096）128.91s 的
+  1.64×；N=1024 时两者几乎相等（约 7s）。原因待查（负载不均/eviction/
+  时钟）。每 chunk 平均 279.9 个 distinct buckets（N=1024 random 为 210.9）。
+- 当前 13.83 tok/s 距 16K≥200 tok/s 约 14.5×；未做 decode/strict HTTP Q1。
+  下一步：16K 下拆分 MoE 其余 ~237s、调查 down 投影变慢、继续 GDP conv /
+  DSA / 投影优化。证据：
+  [fixture-16384-exacttile-2026-12-24.txt](fixture-16384-exacttile-2026-12-24.txt)。
