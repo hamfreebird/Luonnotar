@@ -237,6 +237,9 @@ void silu_f32(const float* x, float* y, int64_t n) {
 }
 
 void relu_square_clamped_f32(const float* x, float* y, int64_t n, float clamp) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(n >= 65536)
+#endif
     for (int64_t i = 0; i < n; ++i) {
         // NemoChonk "clamp" is the reference ggml tanh soft clamp:
         // limit * tanh(x / limit), then ReLU, then square.

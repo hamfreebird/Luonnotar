@@ -206,3 +206,20 @@
 - **注意**：第97轮 16K 1184.36s 基线是在本排序改动之前测的；16K 按排序后
   尚未重跑。下一步优先重跑 N=16384（可加 no-sort 对照）确认尾部问题。
   证据：[bucket-sort-2026-12-24.txt](bucket-sort-2026-12-24.txt)。
+
+## 2026-12-25 凌晨 第99轮：排序后 16K 重跑 + OpenMP 激活
+
+- 排序后 N=16384：batch 1188.57s（13.78 tok/s），总时间与排序前 1184.36s
+  基本持平（噪声）；logits 仍逐位一致 `max_abs=0`。MoE 619.58s
+  （排序前 635.93s），expert_phase 373.54s（排序前 398.85s）；**down kernel
+  186.90s（排序前 211.41s，-11.6%），up 128.40s**——排序确实缓解了
+  down 投影尾部慢，但该次运行 attn/dense/write 偏慢抵消总收益。
+- 新 16K MoE 拆分：gate 79.55、proj 78.48、expert-timer 437.57、post 11.31s；
+  expert-timer 与 expert_phase 相差 **64.03s** 的非 GEMM 开销（routed 激活/
+  聚合/rmsnorm 等）→ 新优化目标。
+- `relu_square_clamped_f32` 加 `#pragma omp parallel for schedule(static)
+  if(n>=65536)`（同一 std::tanh 逐元素语义，数值不变）。N=1024 加计时后：
+  relu 112 次合计 0.554s、agg/rmsnorm 0.124s；logits 逐位一致。本次 N=1024
+  总时间 95.57s（机器负载更高，不可与安静时 75.7s 直接对比）。
+- 已提交待下一轮在 16K 验证 OpenMP 激活的实际总收益。证据：
+  [round99-16k-sort-omp.txt](round99-16k-sort-omp.txt)。

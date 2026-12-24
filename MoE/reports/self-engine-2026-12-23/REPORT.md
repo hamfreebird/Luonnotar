@@ -1326,3 +1326,20 @@ indexer top2048 等）一致。
   kernel 为 30.39/34.09s（1.12×），而 16K 未排序时为 128.91/211.41s
   （1.64×）→ 尾部不均或时钟漂移假说仍需 16K 重跑确认。
   证据：[bucket-sort-2026-12-24.txt](bucket-sort-2026-12-24.txt)。
+
+## 第99轮（2026-12-25 凌晨）：排序后 16K 复测，OpenMP routed 激活
+
+- 排序后 N=16384：1188.57s（13.78 tok/s）vs 排序前 1184.36s（13.83），
+  总时间在噪声内持平；logits `max_abs=0`。MoE 619.58s（前 635.93s），
+  expert_phase 373.54s（前 398.85s）：down kernel 186.90s（前 211.41s，
+  -11.6%），up 128.40s 基本不变 → 排序确实缓解了 down 投影尾部慢。
+  该次 attn（497.37s）/dense/write 偏慢抵消了总收益。
+- 16K MoE 新拆分：gate 79.55、proj 78.48、expert-timer 437.57、post 11.31s；
+  expert-timer 比 expert_phase 多 64.03s 非 GEMM 开销（routed 激活/聚合/
+  rmsnorm 等）。`relu_square_clamped_f32` 加 OpenMP parallel for
+  （`if(n>=65536)`，逐元素 std::tanh 语义不变）。
+  N=1024 加 relu/agg 计时后：relu 112 次合计 0.554s、agg 0.124s；
+  logits 逐位一致；本次总时间 95.57s（负载高，不可与安静时直接比）。
+- 下一步：16K 验证 OpenMP 激活实际收益；可继续把 aggregation 并行化，
+  再考虑 GPU DSA/GDP 等大项。证据：
+  [round99-16k-sort-omp.txt](round99-16k-sort-omp.txt)。

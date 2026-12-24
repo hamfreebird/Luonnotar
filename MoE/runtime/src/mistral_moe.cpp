@@ -386,6 +386,7 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
     std::vector<float> act_all(M * static_cast<size_t>(ff_exp));
     std::vector<float> down_all(M * static_cast<size_t>(latent_dim));
     const bool cpu_experts = std::getenv("LUONNOTAR_EXPERT_CPU") != nullptr;
+    double t_relu = 0.0;
     if (cpu_experts) {
         for (size_t b = 0; b < starts.size(); ++b) {
             for (int z = 0; z < counts[b]; ++z) {
@@ -450,7 +451,9 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
                                                       x_packed.data(), up_all.data(), err,
                                                       expert_full ? pu : nullptr,
                                                       expert_full ? n_exp : 0)) return false;
+        auto tr0 = std::chrono::steady_clock::now();
         linalg::relu_square_clamped_f32(up_all.data(), act_all.data(), M * static_cast<size_t>(ff_exp), 16.0f);
+        t_relu = msec(tr0, std::chrono::steady_clock::now());
         if (expert_xmx16) {
             if (!sycl_backend::gemm_expert_buckets_xmx16(down_buckets.data(), starts.data(), counts.data(),
                                                          static_cast<int>(starts.size()), latent_dim, ff_exp,
@@ -473,6 +476,7 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
                                                       expert_full ? pd : nullptr,
                                                       expert_full ? n_exp : 0)) return false;
     }
+    auto ta0 = std::chrono::steady_clock::now();
     std::vector<float> normalized_all(nt * static_cast<size_t>(latent_dim));
     std::vector<float> agg_all(nt * static_cast<size_t>(latent_dim), 0.0f);
     for (size_t i = 0; i < M; ++i) {
@@ -487,14 +491,15 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
         linalg::rmsnorm_f32(agg, rnorm.data(), latent_dim, m.hp.f_norm_rms_eps,
                             normalized_all.data() + t * static_cast<size_t>(latent_dim));
     }
+    const double t_agg = msec(ta0, std::chrono::steady_clock::now());
     const double t_expert = msec(mp2, std::chrono::steady_clock::now());
     auto mp3 = std::chrono::steady_clock::now();
     std::vector<float> routed_out(nt * static_cast<size_t>(n_embd));
     if (!linear_mapped(m, *l.ffn_latent_up, normalized_all.data(), routed_out.data(), n_tokens, err)) return false;
     for (size_t i = 0; i < routed_out.size(); ++i) out[i] += routed_out[i];
     if (std::getenv("LUONNOTAR_MOE_TRACE")) {
-        std::fprintf(stderr, "moe_batch layer=%d N=%d gate=%.2f proj=%.2f expert=%.2f post=%.2f ms\n",
-                     il, n_tokens, t_gate, t_proj, t_expert, msec(mp3, std::chrono::steady_clock::now()));
+        std::fprintf(stderr, "moe_batch layer=%d N=%d gate=%.2f proj=%.2f expert=%.2f post=%.2f relu=%.2f agg=%.2f ms\n",
+                     il, n_tokens, t_gate, t_proj, t_expert, msec(mp3, std::chrono::steady_clock::now()), t_relu, t_agg);
     }
     return true;
 #endif

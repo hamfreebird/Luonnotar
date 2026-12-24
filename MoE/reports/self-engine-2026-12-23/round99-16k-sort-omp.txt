@@ -1,0 +1,46 @@
+Round 99 (2026-12-25 early): sorted 16K rerun and OpenMP routed activation
+
+Sorted N=16384 rerun (default bucket sort, all timers on)
+----------------------------------------------------------
+Command env: OMP_NUM_THREADS=6, FORWARD_BATCH=1, LAYER_MAJOR=256,
+PREFILL_LIMIT=16384, SESSION_TRACE=1, GDP_TRACE=1,
+EXPERT_PHASE_TRACE=1, MOE_TRACE=1.
+Result: exit 0, wall 1193.44 s, batch 1188.57 s -> 13.78 tok/s prefill-only.
+  pre-sort baseline (fa1b872): batch 1184.36 s -> 13.83 tok/s.
+  Total is flat within run-to-run noise; logits vs old fixture baseline:
+  byte-identical (max_abs=0.0).
+Stages:
+  attn 497.37 s = GDP 360.54 + DSA 136.83
+  ffn 649.29 s = MoE 619.58 + dense 29.72
+  embed 0.32, read 9.62, write 31.72
+  GDP: proj 178.25, conv 161.83, wo 18.22 s
+  MoE split (new): gate 79.55, proj 78.48, expert-timer 437.57, post 11.31 s
+Expert phase (3584 calls):
+  up   rows=4096: host 15.90 + wait 7.86 + kernel 128.40 = 152.16 s
+  down rows=768:  host 16.43 + wait 18.05 + kernel 186.90 = 221.38 s
+  total 373.54 s vs pre-sort 398.85 s (-25.3 s, -6.3%).
+  Down kernel 186.90 vs pre-sort 211.41 (-24.5 s, -11.6%); up unchanged.
+  -> bucket sorting did fix part of the down-projection tail slowdown, but
+  other stages in this run were slower (attn/dense/write), so total flat.
+  expert-timer (437.57) minus expert_phase total (373.54) = 64.03 s of
+  non-GEMM work inside the expert timer (routed activation/aggregation/
+  rmsnorm/overheads). This prompted the OpenMP activation change below.
+
+OpenMP routed activation (committed default)
+--------------------------------------------
+linalg_cpu.cpp relu_square_clamped_f32 now:
+  #ifdef _OPENMP
+  #pragma omp parallel for schedule(static) if(n >= 65536)
+  #endif
+  same std::tanh formula per element, no reassociation; values are unchanged.
+Also MOE_TRACE now prints relu= and agg= timings around the routed activation
+and the per-token aggregation/rmsnorm loop.
+
+N=1024 check after change (machine under higher load than quiet baseline):
+  total 95.57 s, MoE expert-timer 47.89 s; gate 6.19, proj 5.98, post 0.83 s.
+  relu sum over 112 calls = 0.554 s; agg/rmsnorm sum = 0.124 s.
+  logits vs rand1024-layermajor-0.bin: byte-identical.
+  (Do not compare this absolute total directly with the quiet 75.7 s run;
+  CPU load was visibly higher. The relu/agg timings show the parallelized
+  relu is now cheap; a 16K rerun is needed to confirm the actual end-to-end
+  saving from the ~64 s epilogue.)
