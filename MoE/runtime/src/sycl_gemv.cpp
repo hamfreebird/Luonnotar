@@ -604,32 +604,27 @@ bool gemm_raw_token_tiled(uint32_t type_id, const uint8_t* w, int64_t rows, int6
             const int64_t row = g / tok_tiles;
             const int64_t t0 = (g % tok_tiles) * tn;
             const int tid = static_cast<int>(it.get_local_linear_id());
+            const int tlim = static_cast<int>((n_tokens - t0 < tn) ? (n_tokens - t0) : tn);
             const uint8_t* wr = dw + static_cast<size_t>(row) * row_bytes;
             float acc[MAXTN] = {};
             if (type_id == 39) {
                 for (int64_t col = tid; col < cols; col += WG) {
                     const float we = mxfp4_elem(wr + static_cast<size_t>(col / 32) * bb, static_cast<int>(col & 31));
-                    for (int tt = 0; tt < tn; ++tt) {
-                        const int64_t tok = t0 + tt;
-                        if (tok < n_tokens) acc[tt] += we * dx[static_cast<size_t>(tok) * cols + col];
-                    }
+                    for (int tt = 0; tt < tlim; ++tt)
+                        acc[tt] += we * dx[static_cast<size_t>(t0 + tt) * cols + col];
                 }
             } else if (type_id == 0) {
                 const float* wf = reinterpret_cast<const float*>(wr);
                 for (int64_t col = tid; col < cols; col += WG) {
                     const float we = wf[col];
-                    for (int tt = 0; tt < tn; ++tt) {
-                        const int64_t tok = t0 + tt;
-                        if (tok < n_tokens) acc[tt] += we * dx[static_cast<size_t>(tok) * cols + col];
-                    }
+                    for (int tt = 0; tt < tlim; ++tt)
+                        acc[tt] += we * dx[static_cast<size_t>(t0 + tt) * cols + col];
                 }
             } else if (type_id == 1) {
                 for (int64_t col = tid; col < cols; col += WG) {
                     const float we = f16val(wr + static_cast<size_t>(col) * 2);
-                    for (int tt = 0; tt < tn; ++tt) {
-                        const int64_t tok = t0 + tt;
-                        if (tok < n_tokens) acc[tt] += we * dx[static_cast<size_t>(tok) * cols + col];
-                    }
+                    for (int tt = 0; tt < tlim; ++tt)
+                        acc[tt] += we * dx[static_cast<size_t>(t0 + tt) * cols + col];
                 }
             } else {
                 const int nblocks = static_cast<int>(cols / be);
@@ -638,18 +633,14 @@ bool gemm_raw_token_tiled(uint32_t type_id, const uint8_t* w, int64_t rows, int6
                     for (int j = tid; j < be; j += WG) {
                         const float we = type_id == 12 ? q4k_elem(b, j) : q6k_elem(b, j);
                         const int64_t col = static_cast<int64_t>(blk) * be + j;
-                        for (int tt = 0; tt < tn; ++tt) {
-                            const int64_t tok = t0 + tt;
-                            if (tok < n_tokens) acc[tt] += we * dx[static_cast<size_t>(tok) * cols + col];
-                        }
+                        for (int tt = 0; tt < tlim; ++tt)
+                            acc[tt] += we * dx[static_cast<size_t>(t0 + tt) * cols + col];
                     }
                 }
             }
-            for (int tt = 0; tt < tn; ++tt) {
-                if (t0 + tt < n_tokens) {
-                    const float total = sycl::reduce_over_group(it.get_group(), acc[tt], sycl::plus<float>());
-                    if (tid == 0) dy[static_cast<size_t>(t0 + tt) * rows + row] = total;
-                }
+            for (int tt = 0; tt < tlim; ++tt) {
+                const float total = sycl::reduce_over_group(it.get_group(), acc[tt], sycl::plus<float>());
+                if (tid == 0) dy[static_cast<size_t>(t0 + tt) * rows + row] = total;
             }
         }).wait();
         q.memcpy(y, dy, nelem_y * sizeof(float)).wait();
@@ -721,8 +712,44 @@ bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
         if (!dst_weights) { err = "gemm_expert_buckets: weight table allocation failed"; return false; }
         q.memcpy(dst_weights, dw.data(), static_cast<size_t>(n_buckets) * sizeof(uint8_t*));
         const int WG = 128;
+        const bool warp_sub = std::getenv("LUONNOTAR_EXPERT_WARP") != nullptr;
         const bool row_decode = std::getenv("LUONNOTAR_EXPERT_ROWDECODE") != nullptr;
-        if (row_decode) {
+        if (warp_sub) {
+            // Four 32-lane subgroups work on four tokens of the same
+            // (bucket,row) in parallel. The weight row is still loaded into
+            // local memory once, but the per-token reduction is only within
+            // a 32-lane subgroup instead of the full 128-thread workgroup.
+            // This changes the summation tree, so it is opt-in until the
+            // quality comparison is recorded.
+            q.submit([&](sycl::handler& h) {
+                sycl::local_accessor<uint8_t, 1> lw(sycl::range<1>(row_bytes), h);
+                h.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(n_buckets) * static_cast<size_t>(rows) * WG), sycl::range<1>(WG)),
+                               [=](sycl::nd_item<1> it) [[sycl::reqd_work_group_size(WG), sycl::reqd_sub_group_size(32)]] {
+                    const int g = static_cast<int>(it.get_group(0));
+                    const int b = g / static_cast<int>(rows);
+                    const int row = g % static_cast<int>(rows);
+                    const int tid = static_cast<int>(it.get_local_linear_id());
+                    const int start = dst_starts[b];
+                    const int cnt = dst_counts[b];
+                    const uint8_t* wr = dst_weights[b] + static_cast<size_t>(row) * row_bytes;
+                    for (size_t k = static_cast<size_t>(tid); k < row_bytes; k += WG) lw[k] = wr[k];
+                    it.barrier(sycl::access::fence_space::local_space);
+                    const int sub = tid / 32;
+                    const int lane = tid & 31;
+                    auto sg = it.get_sub_group();
+                    for (int z = sub; z < cnt; z += 4) {
+                        const float* xt = dx + static_cast<size_t>(start + z) * cols;
+                        float acc = 0.0f;
+                        for (int col = lane; col < cols; col += 32) {
+                            const uint8_t* wb = &lw[static_cast<size_t>(col / 32) * 17];
+                            acc += mxfp4_elem(wb, col & 31) * xt[col];
+                        }
+                        const float total = sycl::reduce_over_group(sg, acc, sycl::plus<float>());
+                        if (lane == 0) dy[static_cast<size_t>(start + z) * rows + row] = total;
+                    }
+                });
+            }).wait();
+        } else if (row_decode) {
             // Decode each weight row once into a local FP32 tile and reuse it
             // for every token in the bucket. The original kernel decoded the
             // same row again for every token (cnt times). Accumulation order

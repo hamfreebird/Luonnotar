@@ -1263,3 +1263,17 @@ indexer top2048 等）一致。
   prefill-only 10.47→12.87 tok/s；最终 logits 对旧基线 max_abs=0。
   N=16384 未重跑，16K 仍以旧 11.98 tok/s 基线为准。
   未完成：真实 N=16384 fixture 复测；top1≥99% 与人工 rubric 验证。
+
+## 第95轮（暂停中）：expert 子组内核与 exact-tile 边界分支优化
+
+- `gemm_raw_token_tiled` 内层 token 循环改为 `tlim`，完整 tile 不再逐元素
+  判断 token 边界；五种类型的 GEMM probe 仍全部 `max_abs=0, ndiff=0`。
+  整模型计时/数值复测因用户要求暂停而中断，未取得新的基准数字。
+- 新增 opt-in `gemm_expert_buckets` 的 `LUONNOTAR_EXPERT_WARP=1` 分支：
+  WG128 拆为 4 个 32-lane subgroup，并行处理同一 (bucket,row) 的 4 个
+  token；权重行仍只装入 local 一次，归约改为 subgroup 内。
+  实测 N=1024 random、grouped1024 + exact-tile：95.93s 总时间、
+  expert 44.78s，未优于既有 exact-tile 运行（69.38/80.20s）；logits 对旧
+  基线 `max_abs=0.0721`、top1/top10 相同。默认未启用。
+- 用户要求暂停，等明确说继续再继续。已停止中断后残留的 benchmark 进程；
+  待续：tlim 的整模型复检与计时、grouped+XMX 稳定收益复测。

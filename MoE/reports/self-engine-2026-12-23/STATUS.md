@@ -137,3 +137,17 @@
   11.98 tok/s 基线）；top1≥99% 与人工 rubric 未验证。下一步先在安静
   条件下复测 exact-tile+grouped+XMX，再攻 expert bucket（约 41s/80s）
   与 GDP conv/state。
+
+## 2026-12-24 第95轮（用户要求暂停，等待明确说继续）
+
+- 已改并构建：`gemm_raw_token_tiled` 的 token 内层循环改用 `tlim`，完整
+  tile 去掉逐元素的 token 边界分支。五种类型 GEMM probe 仍 `max_abs=0`；
+  整模型计时/数值复测在运行中被用户暂停打断，**尚无新性能数字**。
+- 新 opt-in `LUONNOTAR_EXPERT_WARP=1`：把 WG128 分成 4 个 32-lane sub-group，
+  并行处理同一 (bucket,row) 的 4 个 token；权重行仍只装入 local 一次，
+  但归约树改为 sub-group 内。N=1024 random、grouped1024 + exact-tile：
+  总 95.93s、expert 44.78s，未优于既有 exact-tile 运行（69.38/80.20s，
+  expert 约 41s）；logits `max_abs=0.0721`、top1/top10 同。默认未启用。
+- 已停止被中断后残留的 benchmark 进程；下一步（需用户说继续后）：
+  完成 tlim 整模型计时与 bit-exact 复检、复测 grouped/XMX 的稳定收益、
+  继续降低 expert（约 41s）和 GDP conv/state（约 10s）耗时。
