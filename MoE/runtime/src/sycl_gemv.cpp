@@ -868,31 +868,35 @@ bool gemm_expert_buckets_xmx(const uint8_t* const* weights, const int* starts,
         q.memcpy(doff, host_off.data(), (static_cast<size_t>(n_buckets) + 1) * sizeof(int));
         q.memcpy(dst_weights, dw.data(), static_cast<size_t>(n_buckets) * sizeof(uint8_t*));
         q.submit([&](sycl::handler& h) {
-            constexpr int TM = 8, TN = 8, TK = 16, WG = 8;
-            sycl::local_accessor<sycl::half, 1> la(TM * TK, h);
-            sycl::local_accessor<sycl::half, 1> lb(TK * TN, h);
-            sycl::local_accessor<float, 1> lc(TM * TN, h);
-            h.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(total_groups) * WG), sycl::range<1>(WG)),
+            constexpr int TM = 8, TN = 8, TK = 16, SG = 8, NSUB = 8, WG = SG * NSUB;
+            sycl::local_accessor<sycl::half, 1> la(NSUB * TM * TK, h);
+            sycl::local_accessor<sycl::half, 1> lb(NSUB * TK * TN, h);
+            sycl::local_accessor<float, 1> lc(NSUB * TM * TN, h);
+            h.parallel_for(sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>((total_groups + NSUB - 1) / NSUB) * WG), sycl::range<1>(WG)),
                            [=](sycl::nd_item<1> it) [[sycl::reqd_work_group_size(WG), sycl::reqd_sub_group_size(8)]] {
-                const int g = static_cast<int>(it.get_group(0));
-                int lo = 0, hi = n_buckets;
-                while (lo + 1 < hi) { const int mid = (lo + hi) / 2; if (doff[mid] <= g) lo = mid; else hi = mid; }
-                const int b = lo;
-                const int local = g - doff[b];
-                const int cnt = dst_counts[b];
-                const int rowt = static_cast<int>((rows + 7) / 8);
-                const int tokt = (cnt + 7) / 8;
-                const int rt = local / tokt, tt = local % tokt;
-                const int r0 = rt * TM, t0 = tt * TN;
-                const int base = dst_starts[b];
                 const int tid = static_cast<int>(it.get_local_linear_id());
+                const int sub = tid / SG;
+                const int lane = tid % SG;
+                const int g = static_cast<int>(it.get_group(0)) * NSUB + sub;
+                int b = 0, cnt = 0, r0 = static_cast<int>(rows), t0 = 0, base = 0;
+                if (g < total_groups) {
+                    int lo = 0, hi = n_buckets;
+                    while (lo + 1 < hi) { const int mid = (lo + hi) / 2; if (doff[mid] <= g) lo = mid; else hi = mid; }
+                    b = lo;
+                    const int local = g - doff[b];
+                    cnt = dst_counts[b];
+                    const int tokt = (cnt + TN - 1) / TN;
+                    const int rt = local / tokt, tt = local % tokt;
+                    r0 = rt * TM; t0 = tt * TN; base = dst_starts[b];
+                }
+                const int sbase = sub * TM * TK, bbase = sub * TK * TN, cbase = sub * TM * TN;
                 auto sg = it.get_sub_group();
                 using A = mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::a, TM, TK, mx::layout::row_major>;
                 using B = mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::b, TK, TN, mx::layout::row_major>;
                 using C = mx::joint_matrix<sycl::sub_group, float, mx::use::accumulator, TM, TN>;
                 C c; mx::joint_matrix_fill(sg, c, 0.0f);
                 for (int k0 = 0; k0 < cols; k0 += TK) {
-                    for (int e = tid; e < TM * TK; e += WG) {
+                    for (int e = lane; e < TM * TK; e += SG) {
                         const int rr = e / TK, kk = e % TK;
                         const int r = r0 + rr, k = k0 + kk;
                         float v = 0.0f;
@@ -900,25 +904,25 @@ bool gemm_expert_buckets_xmx(const uint8_t* const* weights, const int* starts,
                             const uint8_t* wb = dst_weights[b] + static_cast<size_t>(r) * row_bytes + static_cast<size_t>(k / 32) * 17;
                             v = mxfp4_elem(wb, k & 31);
                         }
-                        la[e] = sycl::half(v);
+                        la[sbase + e] = sycl::half(v);
                     }
-                    for (int e = tid; e < TK * TN; e += WG) {
+                    for (int e = lane; e < TK * TN; e += SG) {
                         const int kk = e / TN, tn = e % TN;
                         const int tok = t0 + tn;
-                        lb[e] = (tok < cnt) ? sycl::half(dx[static_cast<size_t>(base + tok) * cols + k0 + kk]) : sycl::half(0.0f);
+                        lb[bbase + e] = (tok < cnt) ? sycl::half(dx[static_cast<size_t>(base + tok) * cols + k0 + kk]) : sycl::half(0.0f);
                     }
                     it.barrier(sycl::access::fence_space::local_space);
                     A a; B bm;
-                    mx::joint_matrix_load(sg, a, la.get_multi_ptr<sycl::access::decorated::no>(), TK);
-                    mx::joint_matrix_load(sg, bm, lb.get_multi_ptr<sycl::access::decorated::no>(), TN);
+                    mx::joint_matrix_load(sg, a, la.get_multi_ptr<sycl::access::decorated::no>() + sbase, TK);
+                    mx::joint_matrix_load(sg, bm, lb.get_multi_ptr<sycl::access::decorated::no>() + bbase, TN);
                     mx::joint_matrix_mad(sg, c, a, bm, c);
                     it.barrier(sycl::access::fence_space::local_space);
                 }
-                mx::joint_matrix_store(sg, c, lc.get_multi_ptr<sycl::access::decorated::no>(), TN, mx::layout::row_major);
+                mx::joint_matrix_store(sg, c, lc.get_multi_ptr<sycl::access::decorated::no>() + cbase, TN, mx::layout::row_major);
                 it.barrier(sycl::access::fence_space::local_space);
-                for (int e = tid; e < TM * TN; e += WG) {
+                for (int e = lane; e < TM * TN; e += SG) {
                     const int rr = e / TN, tn = e % TN;
-                    if (r0 + rr < rows && t0 + tn < cnt) dy[static_cast<size_t>(base + t0 + tn) * rows + r0 + rr] = lc[e];
+                    if (r0 + rr < rows && t0 + tn < cnt) dy[static_cast<size_t>(base + t0 + tn) * rows + r0 + rr] = lc[cbase + e];
                 }
             });
         }).wait();

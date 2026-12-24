@@ -1089,6 +1089,16 @@ indexer top2048 等）一致。
   XMX真正接入前向路径（虽无数量级收益）。
 - 证据：[xmx-expert-tile-first.txt](xmx-expert-tile-first.txt)。
 
+### 89. XMX专家tile改为8-subgroup工作组（第89轮）
+
+- 将XMX FP16专家tile从WG8单subgroup改为WG64=8个subgroup，每个subgroup
+  独立8×8 tile，共享同一工作组K循环；目标提高占用率。
+- N8重复pattern：3759.95ms（XMX WG8为5201.42ms，原FP32为2795.36ms），
+  比WG8快但不及原FP32。top1/top10同，max_abs0.006402/corr0.999999686。
+- 随机N1024 layer-major chunk256 OMP6：100040.83ms（XMX WG8为98997.86ms，
+  原FP32 100961.55ms）；没有进一步收益，仍只有约1%改善。默认保持原FP32；
+  XMX仅LUONNOTAR_EXPERT_XMX=1实验。16K200tok/s远未达。
+
 ### 78-79. XeStrata源码正式纳入third_party（第78-79轮）
 
 - 按用户授权，将XeStrata xe0.2.23-4的COPYING、LGPL/MIT许可、完整
