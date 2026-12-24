@@ -1089,6 +1089,15 @@ indexer top2048 等）一致。
   XMX真正接入前向路径（虽无数量级收益）。
 - 证据：[xmx-expert-tile-first.txt](xmx-expert-tile-first.txt)。
 
+### 90. XMX/W4A8改动后的默认构建回归（第90轮）
+
+- 在新增SPIRV整数dot编译参数、XMX/W4A8 opt-in内核与探针之后，重新构建：
+  - `build_sycl_server.bat`成功（luonnotar_http_server.exe）
+  - `build_runtime.bat`成功（CPU runtime/session_probe）
+  - git工作区clean，origin/moe-mistral5同步。
+- 默认前向不启用任何实验开关（XMX/W4A8/tiled均关闭），16K prefill基线
+  仍11.98tok/s；没有新的速度结果。下一步仍是XMX tile/GPU attention优化。
+
 ### 89. XMX专家tile改为8-subgroup工作组（第89轮）
 
 - 将XMX FP16专家tile从WG8单subgroup改为WG64=8个subgroup，每个subgroup
