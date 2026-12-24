@@ -113,6 +113,7 @@ bool type_from_gguf(uint32_t type_id, quant::Type& out) {
         case 6: out = quant::Type::Q5_0; return true;
         case 12: out = quant::Type::Q4_K; return true;
         case 14: out = quant::Type::Q6_K; return true;
+        case 30: out = quant::Type::BF16; return true;
         case 39: out = quant::Type::MXFP4; return true;
     }
     return false;

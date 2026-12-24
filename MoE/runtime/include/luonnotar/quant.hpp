@@ -11,6 +11,7 @@ enum class Type : uint32_t {
     Q5_0 = 6,
     Q4_K = 12,
     Q6_K = 14,
+    BF16 = 30,
     MXFP4 = 39,
 };
 

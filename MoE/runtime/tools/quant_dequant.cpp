@@ -15,6 +15,7 @@ static bool parse_type(const char* s, Type& out) {
     if (t == "Q5_0") { out = Type::Q5_0; return true; }
     if (t == "Q4_K") { out = Type::Q4_K; return true; }
     if (t == "Q6_K") { out = Type::Q6_K; return true; }
+    if (t == "BF16") { out = Type::BF16; return true; }
     if (t == "MXFP4") { out = Type::MXFP4; return true; }
     return false;
 }

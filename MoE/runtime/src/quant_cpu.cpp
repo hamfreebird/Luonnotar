@@ -57,6 +57,7 @@ const char* type_name(Type type) {
         case Type::Q5_0: return "Q5_0";
         case Type::Q4_K: return "Q4_K";
         case Type::Q6_K: return "Q6_K";
+        case Type::BF16: return "BF16";
         case Type::MXFP4: return "MXFP4";
     }
     return "unknown";
@@ -64,7 +65,7 @@ const char* type_name(Type type) {
 
 size_t block_elements(Type type) {
     switch (type) {
-        case Type::F32: case Type::F16: return 1;
+        case Type::F32: case Type::F16: case Type::BF16: return 1;
         case Type::Q5_0: return 32;
         case Type::Q4_K: case Type::Q6_K: return QK_K;
         case Type::MXFP4: return 32;
@@ -79,6 +80,7 @@ size_t block_bytes(Type type) {
         case Type::Q5_0: return sizeof(BlockQ5_0);
         case Type::Q4_K: return sizeof(BlockQ4_K);
         case Type::Q6_K: return sizeof(BlockQ6_K);
+        case Type::BF16: return 2;
         case Type::MXFP4: return sizeof(BlockMXFP4);
     }
     return 0;
@@ -93,7 +95,7 @@ size_t row_bytes(Type type, int64_t n_elements) {
 
 bool is_supported(Type type) {
     switch (type) {
-        case Type::F32: case Type::F16: case Type::Q5_0:
+        case Type::F32: case Type::F16: case Type::BF16: case Type::Q5_0:
         case Type::Q4_K: case Type::Q6_K: case Type::MXFP4:
             return true;
     }
@@ -113,6 +115,14 @@ bool dequantize_row(Type type, const uint8_t* src, float* dst, int64_t n_element
         case Type::F16: {
             const auto* h = reinterpret_cast<const uint16_t*>(src);
             for (int64_t i = 0; i < n_elements; ++i) dst[i] = fp16_to_float(h[i]);
+            return true;
+        }
+        case Type::BF16: {
+            const auto* h = reinterpret_cast<const uint16_t*>(src);
+            for (int64_t i = 0; i < n_elements; ++i) {
+                const uint32_t bits = static_cast<uint32_t>(h[i]) << 16;
+                std::memcpy(&dst[i], &bits, sizeof(bits));
+            }
             return true;
         }
         case Type::Q5_0: {

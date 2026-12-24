@@ -68,6 +68,15 @@ target_compile_options(luonnotar_qwen4_chat PRIVATE /O2 /W4)
 add_executable(luonnotar_qwen4_chat_probe tools/qwen4_chat_probe.cpp)
 target_link_libraries(luonnotar_qwen4_chat_probe PRIVATE luonnotar_qwen4_chat luonnotar_qwen4_tokenizer)
 
+add_library(luonnotar_qwen4_model STATIC src/qwen4_model.cpp)
+target_sources(luonnotar_qwen4_model PRIVATE src/mapped_file.cpp)
+target_include_directories(luonnotar_qwen4_model PUBLIC include)
+target_link_libraries(luonnotar_qwen4_model PUBLIC luonnotar_gguf)
+target_compile_options(luonnotar_qwen4_model PRIVATE /O2 /W4)
+
+add_executable(luonnotar_qwen4_info tools/qwen4_info.cpp)
+target_link_libraries(luonnotar_qwen4_info PRIVATE luonnotar_qwen4_model)
+
 add_executable(luonnotar_gdp_batch_probe tools/gdp_batch_probe.cpp)
 target_link_libraries(luonnotar_gdp_batch_probe PRIVATE luonnotar_mistral_gdp luonnotar_mistral_model luonnotar_linalg)
 
