@@ -1343,3 +1343,16 @@ indexer top2048 等）一致。
 - 下一步：16K 验证 OpenMP 激活实际收益；可继续把 aggregation 并行化，
   再考虑 GPU DSA/GDP 等大项。证据：
   [round99-16k-sort-omp.txt](round99-16k-sort-omp.txt)。
+
+## 第100轮：OpenMP relu 后 16K 复跑
+
+- 同环境 N=16384：batch 1265.52s（12.95 tok/s），logits 仍 `max_abs=0`。
+  但这次所有阶段都比上一跑慢（attn 520.7 vs497.4；moe 672.1 vs619.6），
+  是机器更慢的时间窗口，无法据此判断 OpenMP 的总收益。
+- MoE trace：gate 79.62、proj83.83、expert-timer479.06、post12.89s；
+  relu（OpenMP）7.34s、agg/rmsnorm 1.67s；expert_phase 415.32s
+  （kernel up137.52/down209.23）。
+- 关键：expert-timer − expert_phase − relu − agg ≈ 54.7s 落在 up GEMM 前的
+  CPU 路由/bucket 准备：每 token 对 512 ids 的 stable_sort、2560 条 packed
+  排序、x_packed 拷贝，以及 up_all/act_all（各10.5M float）/down_all 的
+  零初始化。→ 下一轮优化；证据 [round100-16k-omprelu.txt](round100-16k-omprelu.txt)。
