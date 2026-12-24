@@ -405,6 +405,25 @@ bool moe_forward_batch(const Model& m, int il, const float* x, const float* rout
             }
         }
     } else {
+        // Launch the longest buckets first. The per-(bucket,row) workgroups
+        // all finish independently, so putting the largest counts at the
+        // front reduces tail under-utilization without changing any value
+        // or accumulation order. x_packed is untouched: starts still point
+        // to the same assignment slots.
+        if (starts.size() > 1 && std::getenv("LUONNOTAR_NO_BUCKET_SORT") == nullptr) {
+            std::vector<int> order(starts.size());
+            for (size_t i = 0; i < order.size(); ++i) order[i] = static_cast<int>(i);
+            std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return counts[a] > counts[b]; });
+            std::vector<int> s2(starts.size()), c2(counts.size());
+            std::vector<const uint8_t*> u2(starts.size()), d2(starts.size());
+            for (size_t i = 0; i < order.size(); ++i) {
+                const size_t j = static_cast<size_t>(order[i]);
+                s2[i] = starts[j]; c2[i] = counts[j];
+                u2[i] = up_buckets[j]; d2[i] = down_buckets[j];
+            }
+            starts.swap(s2); counts.swap(c2);
+            up_buckets.swap(u2); down_buckets.swap(d2);
+        }
         const bool expert_tiled = std::getenv("LUONNOTAR_EXPERT_TILED") != nullptr;
         const bool expert_w4a8 = std::getenv("LUONNOTAR_EXPERT_W4A8") != nullptr;
         const bool expert_xmx = std::getenv("LUONNOTAR_EXPERT_XMX") != nullptr;

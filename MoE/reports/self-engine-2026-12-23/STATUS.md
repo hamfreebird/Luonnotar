@@ -191,3 +191,18 @@
   下一步：16K 下拆分 MoE 其余 ~237s、调查 down 投影变慢、继续 GDP conv /
   DSA / 投影优化。证据：
   [fixture-16384-exacttile-2026-12-24.txt](fixture-16384-exacttile-2026-12-24.txt)。
+
+## 2026-12-24 第98轮：expert bucket 按 token 数降序调度
+
+- 新默认：`moe_forward_batch` 在 expert 调度前按 `counts` 降序（稳定）重排
+  bucket 元数据，让最长 token 循环的 workgroup 先启动，减少尾部不均；
+  `x_packed`/starts 不重排，数值不变。`LUONNOTAR_NO_BUCKET_SORT=1` 回退。
+- 逐位一致：N=1024 random 与 N=4096 real fixture 的最终 logits 对旧基线
+  `max_abs=0`（hash/字节相同）。
+- 同机对照（load 波动）：N=1024 sort 84.00s / expert 42.94s，vs no-sort
+  87.78s / expert 45.47s（约 4–6% 快；no-sort 时 CPU load 37%，非完全控制）。
+  N=4096 sort 300.09s（旧无 sort 318.27s，约 1.06×）；expert 拆分：
+  up kernel 30.39s、down kernel 34.09s（1.12×，远小于 16K 未排序的 1.64×）。
+- **注意**：第97轮 16K 1184.36s 基线是在本排序改动之前测的；16K 按排序后
+  尚未重跑。下一步优先重跑 N=16384（可加 no-sort 对照）确认尾部问题。
+  证据：[bucket-sort-2026-12-24.txt](bucket-sort-2026-12-24.txt)。

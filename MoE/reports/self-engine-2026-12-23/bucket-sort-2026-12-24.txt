@@ -1,0 +1,54 @@
+Round 98 (2026-12-24/25): longest-bucket-first expert scheduling
+
+Change
+------
+In moe_forward_batch (SYCL path), after building buckets and before expert
+dispatch, sort bucket metadata by counts descending (stable). The (bucket,row)
+workgroups therefore launch the longest token loops first, reducing tail
+under-utilization of the down projection (rows=768) especially.
+x_packed / starts / assignment slots are NOT reordered: only the pair
+(starts[b], counts[b], up_weights[b], down_weights[b]) moves as a unit.
+Per-token arithmetic and accumulation order are untouched.
+Default on; `LUONNOTAR_NO_BUCKET_SORT=1` restores the old expert-id order.
+
+Correctness
+-----------
+* N=1024 random-doc logits with sort vs baseline rand1024-layermajor-0.bin:
+  byte-identical, max_abs=0.
+* N=4096 real fixture logits with sort vs baseline fixture128k-prefix4096-0.bin:
+  byte-identical, max_abs=0.
+
+Timing (same machine; CPU load varied, so read as a hint; both runs include
+the same session trace; N1024 pair was back-to-back within minutes)
+--------------------------------------------------------------------------------
+N=1024 random, layer-major chunk256, OMP6:
+  with sort (enabled):    84.00 s total, expert 42.94 s, gate 4.85, proj 5.02
+  no sort (NO_BUCKET_SORT): 87.78 s total, expert 45.47 s, gate 5.20, proj 5.95
+  -> ~4.3% faster total, ~5.6% faster expert (load during the no-sort run 37%).
+  Earlier quiet-machine no-sort baseline was 75.7 s; absolute times therefore
+  vary with host load, but the paired direction favors sorting.
+
+N=4096 real fixture, same env plus LUONNOTAR_EXPERT_PHASE_TRACE=1:
+  with sort: total 300.09 s (previous recorded run without sort and without
+  phase trace: 318.27 s) -> ~5.7% faster, but this is not a back-to-back pair.
+  attn 115.65 s = GDP 90.22 + DSA 25.43; FFN 174.42 s (MoE 167.80 + dense 6.61)
+  expert phase by rows (448 calls each):
+    up   rows=4096: host 15.60 + upload_wait 4.36 + kernel 30.39 = 50.35 s
+    down rows=768:  host 15.00 + upload_wait 6.19 + kernel 34.09 = 55.28 s
+  (upload_wait = upload_ms - host_ms; upload_ms includes host in the trace)
+  -> at 4096 the down/up kernel ratio is only ~1.12x, much less than the
+  1.64x observed at 16384 without sorting; likely partly tail/routing effects.
+
+N=16384:
+  The fresh 1184.36 s / 13.83 tok/s baseline (commit fa1b872) was measured
+  BEFORE this scheduling change. It has NOT been rerun with bucket sorting
+  yet; next round should rerun N=16384 (and/or a no-sort control) to see if
+  the long-context down-projection slowdown improves.
+
+Interpretation
+--------------
+At 16384 the down-projection kernel (rows=768) was 211.4 s vs up 128.9 s.
+Same FLOPs, same per-chunk assignments; N1024 had both ~7 s, N4096 sorted
+1.12x. Candidate causes include bucket-count tails / GPU clock drift over
+the 20-minute run. Sorting is semantically neutral and showed a small paired
+win at N1024; keep default but verify at 16K next.

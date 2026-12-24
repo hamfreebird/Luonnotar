@@ -1313,3 +1313,16 @@ indexer top2048 等）一致。
 - MoE 其余约 237s（gate/proj/post，尚未在 16K 拆分）。距 200 tok/s 仍约
   14.5×；未做 decode/strict HTTP Q1。证据：
   [fixture-16384-exacttile-2026-12-24.txt](fixture-16384-exacttile-2026-12-24.txt)。
+
+## 第98轮：expert bucket 按 token 数降序调度
+
+- `moe_forward_batch` 的 SYCL 路径新增：按 bucket 的 `counts` 降序稳定重排
+  `(starts,counts,up_weights,down_weights)`（x_packed 保持不变），让最长
+  workgroup 先启动、减少尾部空转；默认启用，`LUONNOTAR_NO_BUCKET_SORT=1`
+  禁用。N=1024 random 与 N=4096 fixture logits 均 `max_abs=0`。
+- N=1024 同一时段：有排序 84.00s / expert 42.94s；无排序 87.78s /
+  expert 45.47s（约 4–6% 改善，但时间受 CPU load 波动影响）。
+- N=4096：有排序 300.09s（旧 318.27s，约 1.06×）；expert 的 up/down
+  kernel 为 30.39/34.09s（1.12×），而 16K 未排序时为 128.91/211.41s
+  （1.64×）→ 尾部不均或时钟漂移假说仍需 16K 重跑确认。
+  证据：[bucket-sort-2026-12-24.txt](bucket-sort-2026-12-24.txt)。
