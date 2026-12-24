@@ -99,6 +99,8 @@ struct Runtime {
     size_t scratch_x_cap = 0;
     float* scratch_y = nullptr;
     size_t scratch_y_cap = 0;
+    uint8_t* scratch_q8 = nullptr;
+    size_t scratch_q8_cap = 0;
     uint64_t* scratch_ptrs = nullptr;
     size_t scratch_ptrs_cap = 0;
     void* scratch_props = nullptr;
@@ -109,6 +111,14 @@ bool ensure_float(sycl::queue& q, float*& p, size_t& cap, size_t need) {
     if (need <= cap) return true;
     if (p) sycl::free(p, q);
     p = sycl::malloc_device<float>(need, q);
+    cap = p ? need : 0;
+    return p != nullptr;
+}
+
+bool ensure_u8(sycl::queue& q, uint8_t*& p, size_t& cap, size_t need) {
+    if (need <= cap) return true;
+    if (p) sycl::free(p, q);
+    p = sycl::malloc_device<uint8_t>(need, q);
     cap = p ? need : 0;
     return p != nullptr;
 }
@@ -375,17 +385,16 @@ bool gemv_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
         }();
         if (native_mmvq_on && (type_id == 12 || type_id == 14)) {
             const size_t qbytes = strata::kernels::native_q8_1_bytes(cols, 1);
-            float* dxn = sycl::malloc_device<float>(static_cast<size_t>(cols), q);
-            void* dqn = sycl::malloc_device(qbytes, q);
-            float* dyn = sycl::malloc_device<float>(static_cast<size_t>(rows), q);
-            if (!dxn || !dqn || !dyn) {
-                if (dxn) sycl::free(dxn, q);
-                if (dqn) sycl::free(dqn, q);
-                if (dyn) sycl::free(dyn, q);
+            if (!ensure_float(q, r.scratch_x, r.scratch_x_cap, static_cast<size_t>(cols)) ||
+                !ensure_float(q, r.scratch_y, r.scratch_y_cap, static_cast<size_t>(rows)) ||
+                !ensure_u8(q, r.scratch_q8, r.scratch_q8_cap, qbytes)) {
                 if (!may_cache) sycl::free(dw, q);
                 err = "native mmvq: activation allocation failed";
                 return false;
             }
+            float* dxn = r.scratch_x;
+            void* dqn = r.scratch_q8;
+            float* dyn = r.scratch_y;
             void* stream = static_cast<void*>(&q);
             q.memcpy(dxn, x, static_cast<size_t>(cols) * sizeof(float));
             strata::kernels::quantize_q8_1(dxn, dqn, cols, 1,
@@ -393,9 +402,6 @@ bool gemv_raw(uint32_t type_id, const uint8_t* w, int64_t rows, int64_t cols,
             strata::kernels::native_mmvq(type_id, dw, dqn, dyn, cols, rows, 1, stream);
             q.wait();
             q.memcpy(y, dyn, static_cast<size_t>(rows) * sizeof(float)).wait();
-            sycl::free(dxn, q);
-            sycl::free(dqn, q);
-            sycl::free(dyn, q);
             if (!may_cache) sycl::free(dw, q);
             const double ms = std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - t0).count();
@@ -1866,9 +1872,11 @@ bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err)
         bool all_qk = true;
         for (int t : types) if (t != 12 && t != 14) all_qk = false;
         if (native_mmvq_slices && all_qk) {
-            struct XBuf { const float* src; int cols; float* dx; void* dq; };
+            struct XBuf { const float* src; int cols; float* dx; void* dq; int xoff; size_t qoff; };
             std::vector<XBuf> xbufs;
             std::vector<int> xofs(static_cast<size_t>(count), -1);
+            int64_t xbuf_total = 0;
+            size_t qbuf_total = 0;
             for (int i = 0; i < count; ++i) {
                 for (size_t j = 0; j < xbufs.size(); ++j) {
                     if (xbufs[j].src == slices[i].x && xbufs[j].cols == cols[i]) {
@@ -1878,24 +1886,24 @@ bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err)
                 }
                 if (xofs[static_cast<size_t>(i)] >= 0) continue;
                 const size_t qbytes = strata::kernels::native_q8_1_bytes(cols[i], 1);
-                float* dxn = sycl::malloc_device<float>(static_cast<size_t>(cols[i]), q);
-                void* dqn = sycl::malloc_device(qbytes, q);
-                if (!dxn || !dqn) {
-                    if (dxn) sycl::free(dxn, q);
-                    if (dqn) sycl::free(dqn, q);
-                    err = "native mmvq slices: activation allocation failed";
-                    return false;
-                }
-                q.memcpy(dxn, slices[i].x, static_cast<size_t>(cols[i]) * sizeof(float));
-                XBuf b{slices[i].x, cols[i], dxn, dqn};
+                XBuf b{slices[i].x, cols[i], nullptr, nullptr, static_cast<int>(xbuf_total), qbuf_total};
                 xbufs.push_back(b);
                 xofs[static_cast<size_t>(i)] = static_cast<int>(xbufs.size() - 1);
+                xbuf_total += cols[i];
+                qbuf_total += qbytes;
             }
-            float* dyn = sycl::malloc_device<float>(static_cast<size_t>(total_rows), q);
-            if (!dyn) {
-                err = "native mmvq slices: output allocation failed";
+            if (!ensure_float(q, r.scratch_x, r.scratch_x_cap, static_cast<size_t>(xbuf_total)) ||
+                !ensure_float(q, r.scratch_y, r.scratch_y_cap, static_cast<size_t>(total_rows)) ||
+                !ensure_u8(q, r.scratch_q8, r.scratch_q8_cap, qbuf_total)) {
+                err = "native mmvq slices: activation allocation failed";
                 return false;
             }
+            for (auto& b : xbufs) {
+                b.dx = r.scratch_x + b.xoff;
+                b.dq = r.scratch_q8 + b.qoff;
+                q.memcpy(b.dx, b.src, static_cast<size_t>(b.cols) * sizeof(float));
+            }
+            float* dyn = r.scratch_y;
             void* stream = static_cast<void*>(&q);
             for (size_t j = 0; j < xbufs.size(); ++j) {
                 strata::kernels::quantize_q8_1(xbufs[j].dx, xbufs[j].dq, xbufs[j].cols, 1,
@@ -1908,11 +1916,6 @@ bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err)
             }
             q.wait();
             q.memcpy(y, dyn, static_cast<size_t>(total_rows) * sizeof(float)).wait();
-            for (auto& b : xbufs) {
-                sycl::free(b.dx, q);
-                sycl::free(b.dq, q);
-            }
-            sycl::free(dyn, q);
             for (int i = 0; i < count; ++i) if (temp[i]) sycl::free(dw[i], q);
             const double ms = std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - t0).count();

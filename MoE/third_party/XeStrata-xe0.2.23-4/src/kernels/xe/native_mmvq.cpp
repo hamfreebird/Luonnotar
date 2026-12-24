@@ -455,11 +455,21 @@ sycl::event launch_iq4xs_lds_indexed(sycl::queue& q, const void* weights, const 
     });
 }
 
+// Luonnotar local change: the queue's device does not change during a
+// process.  The upstream code queried q.get_device() (and hashed the device
+// through PerDevice) on every mmvq call; for the many small Qwen4 expert
+// slices that submission-side cost dominated the 12 us kernels.  Cache the
+// sub-group width once.
+int cached_native_sg(sycl::queue& q) {
+    static const int sg = xe::native_sg_16_or_32(q.get_device());
+    return sg;
+}
+
 // the shape's layout on the queue's GPU (0: work-group, 1..5: rows per sub-group), timed over the call's buffers first
 template<typename F>
 int row_layout(sycl::queue& q, void* stream, const void* weights, const void* x_q8_1, float* y, int n_in, int n_out) {
     static const bool tune = !env_off("MMVQ_TUNE");
-    const int sg = xe::native_sg_16_or_32(q.get_device());
+    const int sg = cached_native_sg(q);
     if (!tune) return steps_rule(n_in / F::DIV, sg / F::T) ? 1 : 0;
     return (int) layouts_for(LayoutKey{layout_type_key<F>(), n_in, n_out}).get(q.get_device(), [&]() -> char {
         if (gpu::is_capturing(stream)) return steps_rule(n_in / F::DIV, sg / F::T) ? 1 : 0;
@@ -478,7 +488,7 @@ void launch_n(sycl::queue& q, const void* weights, const void* x_q8_1, float* y,
         launch_group<F, NCOLS>(q, weights, x_q8_1, y, n_in, n_out);
         return;
     }
-    const int sg = xe::native_sg_16_or_32(q.get_device());
+    const int sg = cached_native_sg(q);
     if constexpr (std::is_same_v<F, IQ4XSTraits> && NCOLS >= 3) {
         if (sg == 32 && iq4xs_lds_fits(NCOLS, n_in)) {
             launch_iq4xs_lds<NCOLS, 8>(q, weights, x_q8_1, y, n_in, n_out);
