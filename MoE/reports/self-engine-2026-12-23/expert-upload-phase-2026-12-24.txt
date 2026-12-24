@@ -1,0 +1,64 @@
+Round 96 (2026-12-24): expert upload is I/O-bound; tlim regression reverted
+
+Important correction
+---------------------
+Round 95's tlim "optimization" in gemm_raw_token_tiled was a severe regression:
+  N=1024 random, layer-major chunk256, OMP6: 268.996 s (vs 75.7 s after revert)
+  MoE proj sum 45.5 s vs 4.4 s; logs still bit-identical (max_abs=0).
+Removing the per-token `if (tok < n_tokens)` branch stopped the compiler's
+unrolled/predicated handling of the runtime TN loop. Reverted the tlim change;
+the original branchy loop is restored. After revert: 75.7 s, logits max_abs=0
+against rand1024-layermajor-0.bin.
+Warp subgroup kernel from round 95 is still opt-in and did not help.
+
+Quiet-machine recheck (CPU load 2%, after idle)
+-----------------------------------------------
+* exact-tile default N=1024: 75.71 s total (75710 ms batch)
+  attn 23.05 s, ffn 50.29 s (moe 48.68, dense 1.61)
+  moe components: gate 4.64, proj 4.43, expert 38.17, post 0.65 s
+  logits vs rand1024-layermajor-0.bin: byte-identical.
+* grouped1024 + XMX8 + exact-tile N=1024: 82.52 s, expert 38.27 s.
+  This is not faster than default (75.71 s, expert 38.17 s). The earlier
+  68.8 s measurement was a high-variance outlier; XMX8 does NOT have a
+  confirmed gain. max_abs=0.0843, top1/top10 same.
+* N=4096 real fixture (round 94, pre-tlim build): 318.27 s, 12.87 tok/s.
+
+Expert bucket phase breakdown (N=1024 default path)
+----------------------------------------------------
+Instrumented with LUONNOTAR_EXPERT_PHASE_TRACE=1. Times are sums over 224
+gemm_expert_buckets calls (112 up rows=4096 + 112 down rows=768):
+  baseline (no slab pool): host 15.54 s, upload(after q.wait) 23.07 s,
+    kernel 14.15 s, total 37.22 s (session N=1024 total 82.33 s)
+    i.e. q.wait after host enqueue took 7.53 s.
+  with 4.5GB fixed-slot ExpertPool: host 14.71 s, upload 22.14 s,
+    kernel 13.76 s, total 35.90 s (session 78.80 s)
+  -> per-miss device malloc/free was NOT the problem; host time did not drop.
+* Full-layer preload (LUONNOTAR_EXPERT_FULL_LAYER=1): upload the entire
+  512-expert up and down tensors (2 x 855.6 MB) per layer with two large
+  memcpys. N=1024: host 2.45 s, upload 30.97 s, kernel 13.69 s,
+  total expert 44.66 s, session 87.12 s. logits max_abs=0.
+  Why no gain at N=1024: it reads 48 GB per forward (full 512 experts)
+  instead of 27 GB (281-expert union), and a 334 MB mmap copy microbenchmark
+  showed first-touch 4.2 GB/s for one big copy vs ~1.15 GB/s for 200 x 1.63 MB
+  copies, but sustained whole-layer reading in the model did not compensate.
+  At N>=4096 the active union approaches all 512; not yet tested.
+* `sycl_copy_probe` (vendor helper): 318.8 MB copy from mmap at expert tensor
+  offset: 200 x 1.631 MB chunks first pass 291.7 ms, later 45.1/36.0 ms;
+  one 318.8 MB copy first pass 79.5 ms, later 37.2/35.3 ms. So the first
+  touch/read dominates, not per-copy overhead.
+
+GDP/DSA split (new timers in layer-major trace)
+-----------------------------------------------
+N=1024 default random, latest run (machine had some load, total 88.85 s):
+  attn 24.47 s = GDP 22.13 s + DSA 2.34 s; ffn 61.98 s (moe 60.22, dense 1.76).
+Earlier N=1024 GDP trace (proj/conv/wo): 13.14 s / 10.33 s / 1.12 s.
+So at N=1024 attention is still mostly GDP (projections + CPU conv/state);
+DSA is small there but grows quadratically with context.
+
+Next after this handoff
+-----------------------
+1. Run N=16384 real fixture with the new GDP/DSA timers and expert phase
+   trace to get the true 16K baseline and component split.
+2. Consider overlapping expert disk/preload with compute (I/O prefetch), or a
+   GPU DSA attention/indexer kernel for long contexts.
+3. Full-layer preload may only be worth it for large N where union ~512.

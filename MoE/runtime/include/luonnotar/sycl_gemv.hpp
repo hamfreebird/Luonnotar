@@ -57,7 +57,8 @@ bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err)
 // bucket, weights[b] points to the expert matrix.
 bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
                          const int* counts, int n_buckets, int64_t rows,
-                         int64_t cols, const float* x, float* y, std::string& err);
+                         int64_t cols, const float* x, float* y, std::string& err,
+                         const uint8_t* tensor_base = nullptr, int n_experts = 0);
 
 // Tiled variant: 16 rows x 16 tokens per WG256 per expert bucket (K tile 32),
 // sharing decoded weights across 16 tokens and activations across 16 rows.

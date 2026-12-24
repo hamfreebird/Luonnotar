@@ -1277,3 +1277,22 @@ indexer top2048 等）一致。
   基线 `max_abs=0.0721`、top1/top10 相同。默认未启用。
 - 用户要求暂停，等明确说继续再继续。已停止中断后残留的 benchmark 进程；
   待续：tlim 的整模型复检与计时、grouped+XMX 稳定收益复测。
+
+## 第96轮（2026-12-24 晚）：更正 tlim 回退，确认 expert 上传瓶颈
+
+- **更正/回退**：第95轮 `tlim` 改动在 N=1024 实测 268.996s，而回退后
+  75.71s（约 3.5× 回退）；数值依旧 `max_abs=0`。原因是去掉每 token 的
+  条件分支破坏了编译器对运行时 TN 循环的展开/谓词化。已恢复原分支循环。
+- 安静机复测：N=1024 默认 75.71s、expert 38.17s；
+  grouped1024 + XMX8 82.52s、expert 38.27s → **XMX8 无稳定收益**，
+  之前 68.8s 是噪声（需在 STATUS 旧记录中注意）。
+- expert 阶段拆分（224 次 bucket 调用合计）：host≈14.7–15.5s、
+  q.wait 上传≈7.5s、kernel≈13.8–14.1s，总计≈35.9–37.2s。
+  `ExpertPool` 4.5GB 固定槽不改善 host（15.5→14.7s），无收益；
+  `LUONNOTAR_EXPERT_FULL_LAYER=1` 整层顺序预载：host 2.45s 但
+  upload 30.97s（48GB vs 27GB），总 87.12s，N=1024 更慢（logits max_abs=0）。
+  证据：[expert-upload-phase-2026-12-24.txt](expert-upload-phase-2026-12-24.txt)。
+- Session trace 增加 `gdp=`/`dsa=`：N=1024 一次运行 attn=24.47s
+  (GDP 22.13s + DSA 2.34s)；GDP trace 的 proj/conv/wo ≈13.14/10.33/1.12s。
+- 下一个里程碑：用新计时跑一次真实 N=16384 更新 16K 基线和构成，再选
+  I/O 预取重叠或 GPU DSA attention/indexer。

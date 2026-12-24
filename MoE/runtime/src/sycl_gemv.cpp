@@ -154,6 +154,94 @@ struct WeightCache {
     bool initialized = false;
 };
 
+// Expert weights all have the same byte size in this model (1,671,168 bytes
+// for both up and down). A slab of fixed-size slots avoids one device
+// malloc/free per cache miss; the default path used to do ~15.7k of each per
+// N=1024 prefill. The global WeightCache stays for projection/dense weights.
+struct ExpertPool {
+    sycl::queue* q = nullptr;
+    uint8_t* base = nullptr;
+    size_t slot_bytes = 0;
+    int n_slots = 0;
+    bool init_attempted = false;
+    bool disabled = false;
+    std::unordered_map<uint64_t, CacheEntry> entries;
+    std::vector<int> free_slots;
+    uint64_t clock = 0;
+
+    void init(sycl::queue& query, size_t wb) {
+        if (init_attempted) return;
+        init_attempted = true;
+        q = &query;
+        slot_bytes = wb;
+        size_t mb = 4500;
+        if (const char* s = std::getenv("LUONNOTAR_EXPERT_POOL_MB")) {
+            const long v = std::atol(s);
+            if (v > 0) mb = static_cast<size_t>(v);
+            else { disabled = true; return; }
+        }
+        n_slots = static_cast<int>((mb * 1024ull * 1024ull) / slot_bytes);
+        if (n_slots <= 0) { disabled = true; return; }
+        base = sycl::malloc_device<uint8_t>(static_cast<size_t>(n_slots) * slot_bytes, query);
+        if (!base) { disabled = true; n_slots = 0; return; }
+        free_slots.reserve(static_cast<size_t>(n_slots));
+        for (int i = 0; i < n_slots; ++i) free_slots.push_back(i);
+    }
+};
+
+struct FullTensorEntry {
+    const uint8_t* base = nullptr;
+    uint8_t* dev = nullptr;
+    size_t bytes = 0;
+    uint64_t last_use = 0;
+};
+
+struct FullTensorCache {
+    std::vector<FullTensorEntry> entries;
+    uint64_t clock = 0;
+};
+
+FullTensorCache& full_tensor_cache() { static FullTensorCache c; return c; }
+
+// Upload an entire expert tensor (all 512 experts, ~856 MB per up/down
+// tensor) in one sequential memcpy instead of scattering many 1.67 MB
+// copies. Layer-major prefill calls up/down for each layer in succession;
+// two slots are enough to keep the current layer's pair resident.
+uint8_t* acquire_full_tensor(sycl::queue& q, const uint8_t* base, size_t bytes,
+                             size_t& uploaded, std::string& err) {
+    FullTensorCache& c = full_tensor_cache();
+    for (auto& e : c.entries) {
+        if (e.base == base && e.bytes == bytes) {
+            e.last_use = ++c.clock;
+            uploaded = 0;
+            return e.dev;
+        }
+    }
+    size_t idx = c.entries.size();
+    if (c.entries.size() < 2) {
+        c.entries.push_back({});
+    } else {
+        idx = 0;
+        for (size_t i = 1; i < c.entries.size(); ++i)
+            if (c.entries[i].last_use < c.entries[idx].last_use) idx = i;
+        if (c.entries[idx].bytes != bytes) {
+            sycl::free(c.entries[idx].dev, q);
+            c.entries[idx].dev = nullptr;
+        }
+    }
+    FullTensorEntry& e = c.entries[idx];
+    if (!e.dev) {
+        e.dev = sycl::malloc_device<uint8_t>(bytes, q);
+        if (!e.dev) { err = "full expert tensor allocation failed"; return nullptr; }
+    }
+    e.base = base;
+    e.bytes = bytes;
+    e.last_use = ++c.clock;
+    q.memcpy(e.dev, base, bytes);
+    uploaded = bytes;
+    return e.dev;
+}
+
 struct Stats {
     uint64_t calls = 0, hits = 0, misses = 0, upload_bytes = 0;
     double total_ms = 0.0;
@@ -196,6 +284,11 @@ WeightCache& weight_cache() {
         }
     }
     return c;
+}
+
+ExpertPool& expert_pool() {
+    static ExpertPool p;
+    return p;
 }
 
 void evict_to_fit(sycl::queue& q, WeightCache& c, size_t need) {
@@ -604,27 +697,32 @@ bool gemm_raw_token_tiled(uint32_t type_id, const uint8_t* w, int64_t rows, int6
             const int64_t row = g / tok_tiles;
             const int64_t t0 = (g % tok_tiles) * tn;
             const int tid = static_cast<int>(it.get_local_linear_id());
-            const int tlim = static_cast<int>((n_tokens - t0 < tn) ? (n_tokens - t0) : tn);
             const uint8_t* wr = dw + static_cast<size_t>(row) * row_bytes;
             float acc[MAXTN] = {};
             if (type_id == 39) {
                 for (int64_t col = tid; col < cols; col += WG) {
                     const float we = mxfp4_elem(wr + static_cast<size_t>(col / 32) * bb, static_cast<int>(col & 31));
-                    for (int tt = 0; tt < tlim; ++tt)
-                        acc[tt] += we * dx[static_cast<size_t>(t0 + tt) * cols + col];
+                    for (int tt = 0; tt < tn; ++tt) {
+                        const int64_t tok = t0 + tt;
+                        if (tok < n_tokens) acc[tt] += we * dx[static_cast<size_t>(tok) * cols + col];
+                    }
                 }
             } else if (type_id == 0) {
                 const float* wf = reinterpret_cast<const float*>(wr);
                 for (int64_t col = tid; col < cols; col += WG) {
                     const float we = wf[col];
-                    for (int tt = 0; tt < tlim; ++tt)
-                        acc[tt] += we * dx[static_cast<size_t>(t0 + tt) * cols + col];
+                    for (int tt = 0; tt < tn; ++tt) {
+                        const int64_t tok = t0 + tt;
+                        if (tok < n_tokens) acc[tt] += we * dx[static_cast<size_t>(tok) * cols + col];
+                    }
                 }
             } else if (type_id == 1) {
                 for (int64_t col = tid; col < cols; col += WG) {
                     const float we = f16val(wr + static_cast<size_t>(col) * 2);
-                    for (int tt = 0; tt < tlim; ++tt)
-                        acc[tt] += we * dx[static_cast<size_t>(t0 + tt) * cols + col];
+                    for (int tt = 0; tt < tn; ++tt) {
+                        const int64_t tok = t0 + tt;
+                        if (tok < n_tokens) acc[tt] += we * dx[static_cast<size_t>(tok) * cols + col];
+                    }
                 }
             } else {
                 const int nblocks = static_cast<int>(cols / be);
@@ -633,14 +731,18 @@ bool gemm_raw_token_tiled(uint32_t type_id, const uint8_t* w, int64_t rows, int6
                     for (int j = tid; j < be; j += WG) {
                         const float we = type_id == 12 ? q4k_elem(b, j) : q6k_elem(b, j);
                         const int64_t col = static_cast<int64_t>(blk) * be + j;
-                        for (int tt = 0; tt < tlim; ++tt)
-                            acc[tt] += we * dx[static_cast<size_t>(t0 + tt) * cols + col];
+                        for (int tt = 0; tt < tn; ++tt) {
+                            const int64_t tok = t0 + tt;
+                            if (tok < n_tokens) acc[tt] += we * dx[static_cast<size_t>(tok) * cols + col];
+                        }
                     }
                 }
             }
-            for (int tt = 0; tt < tlim; ++tt) {
-                const float total = sycl::reduce_over_group(it.get_group(), acc[tt], sycl::plus<float>());
-                if (tid == 0) dy[static_cast<size_t>(t0 + tt) * rows + row] = total;
+            for (int tt = 0; tt < tn; ++tt) {
+                if (t0 + tt < n_tokens) {
+                    const float total = sycl::reduce_over_group(it.get_group(), acc[tt], sycl::plus<float>());
+                    if (tid == 0) dy[static_cast<size_t>(t0 + tt) * rows + row] = total;
+                }
             }
         }).wait();
         q.memcpy(y, dy, nelem_y * sizeof(float)).wait();
@@ -657,7 +759,8 @@ bool gemm_raw_token_tiled(uint32_t type_id, const uint8_t* w, int64_t rows, int6
 
 bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
                          const int* counts, int n_buckets, int64_t rows,
-                         int64_t cols, const float* x, float* y, std::string& err) {
+                         int64_t cols, const float* x, float* y, std::string& err,
+                         const uint8_t* tensor_base, int n_experts) {
     if (!weights || !starts || !counts || n_buckets <= 0 || rows <= 0 || cols <= 0 || !x || !y || cols % 32 != 0) return false;
     Runtime& r = runtime(err);
     if (!r.ready) return false;
@@ -670,25 +773,74 @@ bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
         const size_t wbytes = static_cast<size_t>(rows) * row_bytes;
         WeightCache& cache = weight_cache();
         std::vector<uint8_t*> dw(static_cast<size_t>(n_buckets), nullptr);
-        for (int b = 0; b < n_buckets; ++b) {
-            const uint8_t* w = weights[b];
-            if (!w) { err = "gemm_expert_buckets: null weight"; return false; }
-            const uint64_t key = key_for(w, wbytes);
-            auto it = cache.entries.find(key);
-            if (it != cache.entries.end() && it->second.bytes == wbytes) {
-                dw[static_cast<size_t>(b)] = it->second.ptr;
-                it->second.last_use = ++cache.clock;
-                ++st.hits;
-            } else {
-                ++st.misses;
-                evict_to_fit(q, cache, wbytes);
-                uint8_t* d = sycl::malloc_device<uint8_t>(wbytes, q);
-                if (!d) { err = "gemm_expert_buckets: device allocation failed"; return false; }
-                q.memcpy(d, w, wbytes);
-                CacheEntry e; e.bytes = wbytes; e.ptr = d; e.last_use = ++cache.clock;
-                cache.entries.emplace(key, e); cache.used_bytes += wbytes;
-                st.upload_bytes += wbytes;
-                dw[static_cast<size_t>(b)] = d;
+        if (tensor_base && n_experts > 0) {
+            const size_t tensor_bytes = static_cast<size_t>(n_experts) * wbytes;
+            size_t uploaded = 0;
+            uint8_t* dev_base = acquire_full_tensor(q, tensor_base, tensor_bytes, uploaded, err);
+            if (!dev_base) return false;
+            if (uploaded) st.upload_bytes += uploaded;
+            const uintptr_t b0 = reinterpret_cast<uintptr_t>(tensor_base);
+            for (int b = 0; b < n_buckets; ++b) {
+                const uint8_t* w = weights[b];
+                if (!w) { err = "gemm_expert_buckets: null weight"; return false; }
+                const uintptr_t bw = reinterpret_cast<uintptr_t>(w);
+                if (bw < b0 || bw - b0 > tensor_bytes - wbytes) {
+                    err = "gemm_expert_buckets: expert slice outside tensor"; return false;
+                }
+                dw[static_cast<size_t>(b)] = dev_base + (bw - b0);
+            }
+        } else {
+            ExpertPool& ep = expert_pool();
+            if (!ep.init_attempted) ep.init(q, wbytes);
+            const bool use_pool = !ep.disabled && ep.base != nullptr && ep.slot_bytes == wbytes;
+            for (int b = 0; b < n_buckets; ++b) {
+                const uint8_t* w = weights[b];
+                if (!w) { err = "gemm_expert_buckets: null weight"; return false; }
+                const uint64_t key = key_for(w, wbytes);
+                if (use_pool) {
+                    auto it = ep.entries.find(key);
+                    if (it != ep.entries.end() && it->second.bytes == wbytes) {
+                        dw[static_cast<size_t>(b)] = it->second.ptr;
+                        it->second.last_use = ++ep.clock;
+                        ++st.hits;
+                    } else {
+                        ++st.misses;
+                        if (ep.free_slots.empty()) {
+                            auto victim = ep.entries.begin();
+                            for (auto i = ep.entries.begin(); i != ep.entries.end(); ++i) {
+                                if (i->second.last_use < victim->second.last_use) victim = i;
+                            }
+                            const int slot = static_cast<int>((victim->second.ptr - ep.base) / static_cast<ptrdiff_t>(ep.slot_bytes));
+                            ep.entries.erase(victim);
+                            ep.free_slots.push_back(slot);
+                        }
+                        const int slot = ep.free_slots.back();
+                        ep.free_slots.pop_back();
+                        uint8_t* d = ep.base + static_cast<size_t>(slot) * ep.slot_bytes;
+                        q.memcpy(d, w, wbytes);
+                        CacheEntry e; e.bytes = wbytes; e.ptr = d; e.last_use = ++ep.clock;
+                        ep.entries.emplace(key, e);
+                        st.upload_bytes += wbytes;
+                        dw[static_cast<size_t>(b)] = d;
+                    }
+                    continue;
+                }
+                auto it = cache.entries.find(key);
+                if (it != cache.entries.end() && it->second.bytes == wbytes) {
+                    dw[static_cast<size_t>(b)] = it->second.ptr;
+                    it->second.last_use = ++cache.clock;
+                    ++st.hits;
+                } else {
+                    ++st.misses;
+                    evict_to_fit(q, cache, wbytes);
+                    uint8_t* d = sycl::malloc_device<uint8_t>(wbytes, q);
+                    if (!d) { err = "gemm_expert_buckets: device allocation failed"; return false; }
+                    q.memcpy(d, w, wbytes);
+                    CacheEntry e; e.bytes = wbytes; e.ptr = d; e.last_use = ++cache.clock;
+                    cache.entries.emplace(key, e); cache.used_bytes += wbytes;
+                    st.upload_bytes += wbytes;
+                    dw[static_cast<size_t>(b)] = d;
+                }
             }
         }
         int total_rows = 0;
@@ -711,6 +863,14 @@ bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
         uint8_t** dst_weights = static_cast<uint8_t**>(sycl::malloc_device(static_cast<size_t>(n_buckets) * sizeof(uint8_t*), q));
         if (!dst_weights) { err = "gemm_expert_buckets: weight table allocation failed"; return false; }
         q.memcpy(dst_weights, dw.data(), static_cast<size_t>(n_buckets) * sizeof(uint8_t*));
+        const bool phase_trace = std::getenv("LUONNOTAR_EXPERT_PHASE_TRACE") != nullptr;
+        double upload_ms = 0.0;
+        double host_ms = 0.0;
+        if (phase_trace) {
+            host_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            q.wait();
+            upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
         const int WG = 128;
         const bool warp_sub = std::getenv("LUONNOTAR_EXPERT_WARP") != nullptr;
         const bool row_decode = std::getenv("LUONNOTAR_EXPERT_ROWDECODE") != nullptr;
@@ -805,6 +965,12 @@ bool gemm_expert_buckets(const uint8_t* const* weights, const int* starts,
         }).wait();
         }
         q.memcpy(y, dy, ny * sizeof(float)).wait();
+        if (phase_trace) {
+            const double total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            std::fprintf(stderr, "expert_phase rows=%d cols=%d buckets=%d assignments=%d host_ms=%.2f upload_ms=%.2f kernel_ms=%.2f total_ms=%.2f\n",
+                         static_cast<int>(rows), static_cast<int>(cols), n_buckets, total_rows,
+                         host_ms, upload_ms, total_ms - upload_ms, total_ms);
+        }
         sycl::free(dst_starts, q); sycl::free(dst_counts, q); sycl::free(dst_weights, q);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         st.total_ms += ms;

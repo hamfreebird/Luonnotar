@@ -151,3 +151,25 @@
 - 已停止被中断后残留的 benchmark 进程；下一步（需用户说继续后）：
   完成 tlim 整模型计时与 bit-exact 复检、复测 grouped/XMX 的稳定收益、
   继续降低 expert（约 41s）和 GDP conv/state（约 10s）耗时。
+
+**第96轮更正：`tlim` 实际是严重回退，已在第96轮回退（见下）。**
+
+## 2026-12-24 第96轮（继续后）
+
+- **回退 tlim**：N=1024 默认路径从 75.7s 变为 268.996s（约 3.5× 回退），
+  数值仍逐位一致；去掉 token 边界分支破坏了编译器对运行时 TN 循环的
+  unroll/predicate 优化。回退后 N=1024 恢复 75.7s，logits `max_abs=0`。
+- 安静机复测（CPU load 2%）：默认 exact-tile N=1024 75.71s；
+  `MOE_BATCH=1024 + EXPERT_XMX=1` 82.52s、expert 38.27s，与默认
+  expert 38.17s 基本相同 → **XMX8 无稳定收益**；此前 68.8s 是噪声。
+- 新增 `LUONNOTAR_EXPERT_PHASE_TRACE`：expert 阶段（N=1024）
+  host≈15s、q.wait 上传≈7~8s、kernel≈14s → **上传/读取占总时间约 60%**。
+  4.5GB 固定槽 `ExpertPool` 不减少 host 时间（14.7s vs 15.5s），无收益。
+  `LUONNOTAR_EXPERT_FULL_LAYER=1` 整层顺序上传（48GB）在 N=1024 为
+  87.1s vs 78.8s，仍不敌按需读取（27GB）；保留 opt-in、未默认。
+- 新 `LUONNOTAR_SESSION_TRACE` 已在 layer-major 输出 `gdp=` 与 `dsa=`：
+  N=1024 一次运行 attn 24.47s = GDP 22.13s + DSA 2.34s。
+  GDP trace：proj 13.14s、conv/state 10.33s、wo 1.12s。
+- 构建通过，工作区已提交。下一步：用新计时跑真实 N=16384 更新 16K 基线，
+  再决定 expert I/O 预取重叠 / GPU DSA attention-indexer / GDP 优化。
+  证据：[expert-upload-phase-2026-12-24.txt](expert-upload-phase-2026-12-24.txt)。

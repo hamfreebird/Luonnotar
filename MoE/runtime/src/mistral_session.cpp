@@ -236,6 +236,7 @@ bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chu
     const int total = static_cast<int>(tokens.size());
     const auto lm_t0 = std::chrono::steady_clock::now();
     double lm_embed = 0, lm_read = 0, lm_attn = 0, lm_ffn = 0, lm_write = 0, lm_moe = 0, lm_dense = 0;
+    double lm_gdp = 0, lm_dsa = 0;
     auto lm_tick = []() { return std::chrono::steady_clock::now(); };
     auto lm_secs = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
     const int n = m_->hp.n_embd, ns = m_->hp.n_stream;
@@ -300,9 +301,13 @@ bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chu
                 lm_read += lm_secs(lm_p0, lm_tick());
                 auto lm_p1 = lm_tick();
                 if (m_->hp.is_recurrent[il]) {
+                    auto lm_g = lm_tick();
                     if (!gdp_forward_batch(*m_, il, attn_in.data(), N, gdp_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
+                    lm_gdp += lm_secs(lm_g, lm_tick());
                 } else {
+                    auto lm_s = lm_tick();
                     if (!dsa_forward_batch(*m_, il, attn_in.data(), N, dsa_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
+                    lm_dsa += lm_secs(lm_s, lm_tick());
                 }
                 lm_attn += lm_secs(lm_p1, lm_tick());
                 auto lm_p2 = lm_tick();
@@ -358,8 +363,8 @@ bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chu
                   streams_all.begin() + static_cast<size_t>(total) * sstride, streams_.begin());
         steps_ += total;
         if (std::getenv("LUONNOTAR_SESSION_TRACE")) {
-            std::fprintf(stderr, "session_layer_major_grouped N=%d chunk=%d moe_batch=%d embed=%.2f read=%.2f attn=%.2f ffn=%.2f moe=%.2f dense=%.2f write=%.2f total=%.2f ms\n",
-                         total, chunk, moe_batch, lm_embed * 1000.0, lm_read * 1000.0, lm_attn * 1000.0, lm_ffn * 1000.0,
+            std::fprintf(stderr, "session_layer_major_grouped N=%d chunk=%d moe_batch=%d embed=%.2f read=%.2f attn=%.2f gdp=%.2f dsa=%.2f ffn=%.2f moe=%.2f dense=%.2f write=%.2f total=%.2f ms\n",
+                         total, chunk, moe_batch, lm_embed * 1000.0, lm_read * 1000.0, lm_attn * 1000.0, lm_gdp * 1000.0, lm_dsa * 1000.0, lm_ffn * 1000.0,
                          lm_moe * 1000.0, lm_dense * 1000.0, lm_write * 1000.0,
                          lm_secs(lm_t0, lm_tick()) * 1000.0);
         }
@@ -388,9 +393,13 @@ bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chu
             lm_read += lm_secs(lm_p0, lm_tick());
             auto lm_p1 = lm_tick();
             if (m_->hp.is_recurrent[il]) {
+                auto lm_g = lm_tick();
                 if (!gdp_forward_batch(*m_, il, attn_in.data(), N, gdp_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
+                lm_gdp += lm_secs(lm_g, lm_tick());
             } else {
+                auto lm_s = lm_tick();
                 if (!dsa_forward_batch(*m_, il, attn_in.data(), N, dsa_[static_cast<size_t>(il)], attn_out.data(), err)) return false;
+                lm_dsa += lm_secs(lm_s, lm_tick());
             }
             lm_attn += lm_secs(lm_p1, lm_tick());
             auto lm_p2 = lm_tick();
@@ -436,8 +445,8 @@ bool Session::forward_tokens_layer_major(const std::vector<int>& tokens, int chu
               streams_all.begin() + static_cast<size_t>(total) * sstride, streams_.begin());
     steps_ += total;
     if (std::getenv("LUONNOTAR_SESSION_TRACE")) {
-        std::fprintf(stderr, "session_layer_major N=%d chunk=%d embed=%.2f read=%.2f attn=%.2f ffn=%.2f moe=%.2f dense=%.2f write=%.2f total=%.2f ms\n",
-                     total, chunk, lm_embed * 1000.0, lm_read * 1000.0, lm_attn * 1000.0, lm_ffn * 1000.0,
+        std::fprintf(stderr, "session_layer_major N=%d chunk=%d embed=%.2f read=%.2f attn=%.2f gdp=%.2f dsa=%.2f ffn=%.2f moe=%.2f dense=%.2f write=%.2f total=%.2f ms\n",
+                     total, chunk, lm_embed * 1000.0, lm_read * 1000.0, lm_attn * 1000.0, lm_gdp * 1000.0, lm_dsa * 1000.0, lm_ffn * 1000.0,
                      lm_moe * 1000.0, lm_dense * 1000.0, lm_write * 1000.0,
                      lm_secs(lm_t0, lm_tick()) * 1000.0);
     }
