@@ -1,5 +1,11 @@
 # 16K prefill >=200 tok/s：XeStrata 算法移植计划
 
+## 用户授权（2026-12-24确认）
+
+- 允许直接复制或修改XeStrata源码文件到Luonnotar并保留原版权/许可证声明。
+- 允许为原GGUF MXFP4专家生成无损/数值等价sidecar（例如FP16或W4A8预解码）
+  用于快速内核；原GGUF保持只读并保留全部专家、不剪枝、不降权位。
+
 ## 已确认事实
 
 - 当前 N16384 真实fixture前缀prefill-only≈11.98tok/s（1367.5s），目标需约16.7×。

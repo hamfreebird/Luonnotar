@@ -1024,6 +1024,17 @@ indexer top2048 等）一致。
   opt-in。未达到16K目标。
 - 证据：[w4a8-thread-output-tile-negative.txt](w4a8-thread-output-tile-negative.txt)。
 
+### 77. 用户授权复用XeStrata源码与无损sidecar（第77轮）
+
+- 用户确认：允许直接复制/修改XeStrata源码并保留版权/许可证声明；允许对
+  只读原GGUF的MXFP4专家生成无损/数值等价sidecar用于快速内核（如FP16/
+  W4A8预解码），不丢专家/不剪枝。已写入xestrata-port-plan.md。
+- 这解锁了直接移植Intel XMX joint_matrix grouped MoE / XMX attention /
+  chunked GDN的实现路线；仍需适配Mistral5实际层与质量对拍，不能直接用
+  XeStrata运行时（其无Mistral5支持）。
+- 当前16K prefill基线仍11.98tok/s，中间目标>=200未达；128K完整验收暂停。
+- 证据：[xestrata-port-plan.md](xestrata-port-plan.md)。
+
 ### 69. N16384真实fixture分段完成（第69轮）
 
 - N16384后台运行约22.79min后正常完成：
