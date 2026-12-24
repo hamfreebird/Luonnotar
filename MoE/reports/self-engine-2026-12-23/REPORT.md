@@ -1035,6 +1035,18 @@ indexer top2048 等）一致。
 - 当前16K prefill基线仍11.98tok/s，中间目标>=200未达；128K完整验收暂停。
 - 证据：[xestrata-port-plan.md](xestrata-port-plan.md)。
 
+### 78-79. XeStrata源码正式纳入third_party（第78-79轮）
+
+- 按用户授权，将XeStrata xe0.2.23-4的COPYING、LGPL/MIT许可、完整
+  `include/strata`、`src/kernels/xe`以及选定prefill源（moe_mmq、gemm、
+  gdn_chunk等）纳入受版本控制的`MoE/third_party/XeStrata-xe0.2.23-4/`
+  （530文件，约20.7万行；提交4ff3123）。
+- 目的：后续可直接复制/修改Intel XMX joint_matrix grouped MoE、Flash/QSA
+  attention、chunked GDN源码并保留许可；不再受MXFP4不支持的阻碍（可用
+  用户批准的无损/数值等价sidecar）。
+- 尚未开始可编译的XMX集成；当前16K prefill基线仍11.98tok/s，中间目标
+  >=200未达，完整128K验收暂停。
+
 ### 69. N16384真实fixture分段完成（第69轮）
 
 - N16384后台运行约22.79min后正常完成：
