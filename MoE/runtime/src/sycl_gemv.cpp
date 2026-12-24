@@ -72,6 +72,9 @@ inline float mxfp4_elem(const uint8_t* b, int idx) {
     return kv[q] * d;
 }
 
+// DP4a wrapper adapted from XeStrata src/kernels/xe/cuda_intrinsics.hpp.
+// SPDX-FileCopyrightText: 2026 XeStrata contributors
+// SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 inline int dp4a_i8(int a, int b, int c) {
 #if defined(__SYCL_DEVICE_ONLY__)
     return c + __spirv_SDotKHR(a, b, 0);
