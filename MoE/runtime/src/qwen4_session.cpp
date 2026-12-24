@@ -1,0 +1,629 @@
+#include "luonnotar/qwen4_session.hpp"
+
+#include "luonnotar/linalg.hpp"
+#include "luonnotar/quant.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <numeric>
+
+namespace luonnotar::qwen4 {
+namespace {
+
+constexpr int kE = 2048;
+constexpr int kHC = 4;
+constexpr int kHCD = kHC * kE;
+constexpr int kFF = 512;
+constexpr int kExperts = 256;
+constexpr int kTopK = 8;
+constexpr int kHeads = 16;
+constexpr int kKV = 2;
+constexpr int kHeadDim = 256;
+constexpr int kRopeDim = 64;
+constexpr int kGDNKHeads = 16;
+constexpr int kGDNVHeads = 32;
+constexpr int kGDNState = 128;
+constexpr int kGDNConv = 4;
+constexpr int kGDNConvDim = 8192;
+constexpr int kPleHeads = 16;
+constexpr int kPleDim = 128;
+constexpr int kPleEmbDim = kPleHeads * kPleDim;
+constexpr int kPleConvKernel = 4;
+constexpr int kPleHistoryRows = 9;
+constexpr int kDenseQsaLimit = 2051;
+
+float sigmoid_f(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+float silu_f(float x) { return x * sigmoid_f(x); }
+float softplus_f(float x) { return x > 20.0f ? x : std::log1p(std::exp(x)); }
+
+void rms_norm(const float* x, const float* w, int64_t n, float eps, float* y) {
+    double ss = 0.0;
+    for (int64_t i = 0; i < n; ++i) ss += static_cast<double>(x[i]) * x[i];
+    const float scale = 1.0f / std::sqrt(static_cast<float>(ss / static_cast<double>(n)) + eps);
+    for (int64_t i = 0; i < n; ++i) y[i] = x[i] * scale * (w ? w[i] : 1.0f);
+}
+
+void group_rms_norm(const float* x, const float* w, int n_embd, int n_stream, float eps, float* y) {
+    for (int s = 0; s < n_stream; ++s) {
+        rms_norm(x + s * n_embd, w + s * n_embd, n_embd, eps, y + s * n_embd);
+    }
+}
+
+void l2_norm_eps(const float* x, int64_t n, float eps, float* y) {
+    double ss = 0.0;
+    for (int64_t i = 0; i < n; ++i) ss += static_cast<double>(x[i]) * x[i];
+    const float scale = 1.0f / std::sqrt(static_cast<float>(ss) + eps);
+    for (int64_t i = 0; i < n; ++i) y[i] = x[i] * scale;
+}
+
+bool linear_full(const Model& m, const gguf::TensorInfo* w, const float* x, float* y, std::string& err) {
+    quant::Type type;
+    if (!w || !linalg::type_from_gguf(w->type_id, type)) {
+        err = "qwen4 linear: unsupported or missing tensor";
+        return false;
+    }
+    if (w->dims.size() < 2) {
+        if (w->dims.size() == 1) {
+            // 1D tensors are used as row vectors by the caller (e.g. shared gate).
+        } else {
+            err = "qwen4 linear: tensor has no columns";
+            return false;
+        }
+    }
+    const int64_t cols = static_cast<int64_t>(w->dims[0]);
+    uint64_t rows = 1;
+    for (size_t i = 1; i < w->dims.size(); ++i) rows *= w->dims[i];
+    const uint8_t* src = m.ptr(*w);
+    if (!src) {
+        err = "qwen4 linear: tensor is outside the mapped file";
+        return false;
+    }
+    return linalg::linear_raw_f32(type, src, static_cast<int64_t>(rows), cols, x, y, 1, err);
+}
+
+bool linear_rows(const Model& m, const gguf::TensorInfo* w, uint64_t row0, int64_t rows,
+                 const float* x, float* y, std::string& err) {
+    quant::Type type;
+    if (!w || !linalg::type_from_gguf(w->type_id, type)) {
+        err = "qwen4 linear_rows: unsupported or missing tensor";
+        return false;
+    }
+    const int64_t cols = static_cast<int64_t>(w->dims[0]);
+    uint64_t total_rows = 1;
+    for (size_t i = 1; i < w->dims.size(); ++i) total_rows *= w->dims[i];
+    if (row0 > total_rows || static_cast<uint64_t>(rows) > total_rows - row0) {
+        err = "qwen4 linear_rows: row range outside tensor";
+        return false;
+    }
+    const size_t rb = quant::row_bytes(type, cols);
+    if (rb == 0) {
+        err = "qwen4 linear_rows: unsupported row geometry";
+        return false;
+    }
+    const uint8_t* base = m.ptr(*w);
+    if (!base) {
+        err = "qwen4 linear_rows: tensor is outside the mapped file";
+        return false;
+    }
+    return linalg::linear_raw_f32(type, base + static_cast<size_t>(row0) * rb, rows, cols, x, y, 1, err);
+}
+
+void apply_imrope(float* x, int n_heads, int pos, float freq_base) {
+    const float theta_scale = std::pow(freq_base, -2.0f / static_cast<float>(kRopeDim));
+    for (int h = 0; h < n_heads; ++h) {
+        float* v = x + h * kHeadDim;
+        float theta = static_cast<float>(pos);
+        for (int i = 0; i < kRopeDim / 2; ++i) {
+            const float c = std::cos(theta);
+            const float s = std::sin(theta);
+            const float a = v[i];
+            const float b = v[i + kRopeDim / 2];
+            v[i] = a * c - b * s;
+            v[i + kRopeDim / 2] = a * s + b * c;
+            theta *= theta_scale;
+        }
+    }
+}
+
+bool hc_mix(const Model& m, const float* x, const gguf::TensorInfo* w_norm,
+            const gguf::TensorInfo* w_up, const gguf::TensorInfo* w_down_inject,
+            std::vector<float>& mixed, std::array<float, kHC>& inject, std::string& err) {
+    const float* gamma = reinterpret_cast<const float*>(m.ptr(*w_norm));
+    if (!gamma) {
+        err = "qwen4 hc_mix: norm tensor outside mapping";
+        return false;
+    }
+    std::vector<float> xn(kHCD);
+    group_rms_norm(x, gamma, kE, kHC, m.hp.f_norm_rms_eps, xn.data());
+
+    std::vector<float> lo_inject(kHCD == 0 ? 0 : (256 + kHC));
+    if (!linear_full(m, w_down_inject, xn.data(), lo_inject.data(), err)) return false;
+    for (float& v : lo_inject) v *= 1.0f / static_cast<float>(kHC);
+
+    std::vector<float> lo(256);
+    for (int i = 0; i < 256; ++i) lo[i] = silu_f(lo_inject[i]);
+    std::vector<float> gate(kHCD);
+    if (!linear_full(m, w_up, lo.data(), gate.data(), err)) return false;
+
+    mixed.assign(kE, 0.0f);
+    for (int s = 0; s < kHC; ++s) {
+        for (int c = 0; c < kE; ++c) {
+            mixed[c] += xn[s * kE + c] * sigmoid_f(gate[s * kE + c]);
+        }
+    }
+    for (float& v : mixed) v *= 1.0f / static_cast<float>(kHC);
+    for (int s = 0; s < kHC; ++s) inject[s] = lo_inject[256 + s];
+    return true;
+}
+
+void hc_combine(float* residual, const float* block_out, const std::array<float, kHC>& inject) {
+    for (int s = 0; s < kHC; ++s) {
+        const float w = 2.0f * sigmoid_f(inject[s]);
+        float* r = residual + s * kE;
+        for (int c = 0; c < kE; ++c) r[c] += w * block_out[c];
+    }
+}
+
+bool gdn_forward(const Model& m, const LayerTensors& l, const float* x,
+                 std::vector<float>& conv_state, std::vector<float>& ssm_state,
+                 float* out, std::string& err) {
+    std::vector<float> qkvz(kGDNConvDim + kGDNVHeads * kGDNState);
+    if (!linear_full(m, l.wqkv_z, x, qkvz.data(), err)) return false;
+    std::vector<float> ba(2 * kGDNVHeads);
+    if (!linear_full(m, l.ssm_beta_alpha, x, ba.data(), err)) return false;
+
+    const float* conv_w = reinterpret_cast<const float*>(m.ptr(*l.ssm_conv1d));
+    if (!conv_w) {
+        err = "qwen4 gdn: conv tensor outside mapping";
+        return false;
+    }
+    std::vector<float> conv_out(kGDNConvDim);
+    for (int c = 0; c < kGDNConvDim; ++c) {
+        float acc = 0.0f;
+        for (int k = 0; k < kGDNConv; ++k) {
+            const float xv = (k < kGDNConv - 1) ? conv_state[k * kGDNConvDim + c] : qkvz[c];
+            acc += conv_w[c * kGDNConv + k] * xv;
+        }
+        conv_out[c] = silu_f(acc);
+    }
+    // Recurrent conv state stores the newest K-1 raw qkv/channel rows.
+    std::memmove(conv_state.data(), conv_state.data() + kGDNConvDim,
+                 static_cast<size_t>(kGDNConv - 2) * kGDNConvDim * sizeof(float));
+    std::memcpy(conv_state.data() + static_cast<size_t>(kGDNConv - 2) * kGDNConvDim,
+                qkvz.data(), static_cast<size_t>(kGDNConvDim) * sizeof(float));
+
+    std::vector<float> qn(kGDNKHeads * kGDNState);
+    std::vector<float> kn(kGDNKHeads * kGDNState);
+    for (int h = 0; h < kGDNKHeads; ++h) {
+        l2_norm_eps(conv_out.data() + h * kGDNState, kGDNState, 1e-6f, qn.data() + h * kGDNState);
+        l2_norm_eps(conv_out.data() + kGDNKHeads * kGDNState + h * kGDNState,
+                    kGDNState, 1e-6f, kn.data() + h * kGDNState);
+    }
+
+    const float* ssm_dt = reinterpret_cast<const float*>(m.ptr(*l.ssm_dt));
+    const float* ssm_a = reinterpret_cast<const float*>(m.ptr(*l.ssm_a));
+    const float* ssm_norm = reinterpret_cast<const float*>(m.ptr(*l.ssm_norm));
+    if (!ssm_dt || !ssm_a || !ssm_norm) {
+        err = "qwen4 gdn: SSM scalar/norm tensor outside mapping";
+        return false;
+    }
+    std::array<float, kGDNVHeads> decay{};
+    std::array<float, kGDNVHeads> beta{};
+    for (int h = 0; h < kGDNVHeads; ++h) {
+        decay[h] = std::exp(softplus_f(ba[kGDNVHeads + h] + ssm_dt[h]) * ssm_a[h]);
+        beta[h] = sigmoid_f(ba[h]);
+    }
+
+    const float scale = 1.0f / std::sqrt(static_cast<float>(kGDNState));
+    std::vector<float> head_out(static_cast<size_t>(kGDNVHeads) * kGDNState);
+    for (int h = 0; h < kGDNVHeads; ++h) {
+        const int kh = h % kGDNKHeads;
+        const float* qh = qn.data() + kh * kGDNState;
+        const float* k_h = kn.data() + kh * kGDNState;
+        const float* vh = conv_out.data() + 2 * kGDNKHeads * kGDNState + h * kGDNState;
+        float* M = ssm_state.data() + static_cast<size_t>(h) * kGDNState * kGDNState;
+        for (int j = 0; j < kGDNState; ++j) {
+            float* row = M + j * kGDNState;
+            for (int i = 0; i < kGDNState; ++i) row[i] *= decay[h];
+            double dot = 0.0;
+            for (int i = 0; i < kGDNState; ++i) dot += static_cast<double>(row[i]) * k_h[i];
+            float delta = (vh[j] - static_cast<float>(dot)) * beta[h];
+            for (int i = 0; i < kGDNState; ++i) row[i] += k_h[i] * delta;
+        }
+        float* oh = head_out.data() + h * kGDNState;
+        for (int j = 0; j < kGDNState; ++j) {
+            const float* row = M + j * kGDNState;
+            double dot = 0.0;
+            for (int i = 0; i < kGDNState; ++i) dot += static_cast<double>(row[i]) * qh[i];
+            oh[j] = static_cast<float>(dot) * scale;
+        }
+        std::vector<float> normed(kGDNState);
+        rms_norm(oh, ssm_norm, kGDNState, m.hp.f_norm_rms_eps, normed.data());
+        const float* z = qkvz.data() + kGDNConvDim + h * kGDNState;
+        for (int j = 0; j < kGDNState; ++j) {
+            oh[j] = normed[j] * sigmoid_f(z[j]);
+        }
+    }
+    return linear_full(m, l.ssm_out, head_out.data(), out, err);
+}
+
+bool qsa_forward(const Model& m, const LayerTensors& l, const float* x, int pos,
+                 std::vector<float>& k_cache, std::vector<float>& v_cache, float* out,
+                 std::string& err) {
+    if (pos + 1 > kDenseQsaLimit) {
+        err = "Qwen4 QSA sparse indexer selection is not implemented yet "
+              "(dense-prefix-only reference supports up to 2051 tokens)";
+        return false;
+    }
+    std::vector<float> qfull(kHeads * kHeadDim * 2);
+    std::vector<float> kraw(kKV * kHeadDim);
+    std::vector<float> vraw(kKV * kHeadDim);
+    if (!linear_full(m, l.wq, x, qfull.data(), err) ||
+        !linear_full(m, l.wk, x, kraw.data(), err) ||
+        !linear_full(m, l.wv, x, vraw.data(), err)) return false;
+
+    std::vector<float> q(kHeads * kHeadDim);
+    std::vector<float> gate(kHeads * kHeadDim);
+    for (int h = 0; h < kHeads; ++h) {
+        for (int j = 0; j < kHeadDim; ++j) {
+            q[h * kHeadDim + j] = qfull[h * (2 * kHeadDim) + j];
+            gate[h * kHeadDim + j] = qfull[h * (2 * kHeadDim) + kHeadDim + j];
+        }
+    }
+    const float* qn_w = reinterpret_cast<const float*>(m.ptr(*l.attn_q_norm));
+    const float* kn_w = reinterpret_cast<const float*>(m.ptr(*l.attn_k_norm));
+    if (!qn_w || !kn_w) {
+        err = "qwen4 qsa: norm tensor outside mapping";
+        return false;
+    }
+    for (int h = 0; h < kHeads; ++h) {
+        rms_norm(q.data() + h * kHeadDim, qn_w, kHeadDim, m.hp.f_norm_rms_eps,
+                 q.data() + h * kHeadDim);
+    }
+    for (int h = 0; h < kKV; ++h) {
+        rms_norm(kraw.data() + h * kHeadDim, kn_w, kHeadDim, m.hp.f_norm_rms_eps,
+                 kraw.data() + h * kHeadDim);
+    }
+    apply_imrope(q.data(), kHeads, pos, m.hp.rope_freq_base);
+    apply_imrope(kraw.data(), kKV, pos, m.hp.rope_freq_base);
+
+    const float* Kp = k_cache.data() + static_cast<size_t>(pos) * kKV * kHeadDim;
+    const float* Vp = v_cache.data() + static_cast<size_t>(pos) * kKV * kHeadDim;
+    std::memcpy(k_cache.data() + static_cast<size_t>(pos) * kKV * kHeadDim, kraw.data(),
+                kraw.size() * sizeof(float));
+    std::memcpy(v_cache.data() + static_cast<size_t>(pos) * kKV * kHeadDim, vraw.data(),
+                vraw.size() * sizeof(float));
+    (void)Kp;
+    (void)Vp;
+
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim));
+    std::vector<float> attn(kHeads * kHeadDim);
+    std::vector<float> scores(static_cast<size_t>(pos + 1));
+    for (int h = 0; h < kHeads; ++h) {
+        const int kvh = h / (kHeads / kKV);
+        const float* qh = q.data() + h * kHeadDim;
+        float max_score = -INFINITY;
+        for (int t = 0; t <= pos; ++t) {
+            const float* kh = k_cache.data() +
+                              (static_cast<size_t>(t) * kKV + kvh) * kHeadDim;
+            double dot = 0.0;
+            for (int j = 0; j < kHeadDim; ++j) dot += static_cast<double>(qh[j]) * kh[j];
+            const float score = static_cast<float>(dot) * kq_scale;
+            scores[static_cast<size_t>(t)] = score;
+            if (score > max_score) max_score = score;
+        }
+        double sum = 0.0;
+        for (int t = 0; t <= pos; ++t) {
+            const float e = std::exp(scores[static_cast<size_t>(t)] - max_score);
+            scores[static_cast<size_t>(t)] = e;
+            sum += e;
+        }
+        for (int t = 0; t <= pos; ++t) scores[static_cast<size_t>(t)] /= static_cast<float>(sum);
+        float* oh = attn.data() + h * kHeadDim;
+        std::fill(oh, oh + kHeadDim, 0.0f);
+        for (int t = 0; t <= pos; ++t) {
+            const float p = scores[static_cast<size_t>(t)];
+            const float* vh = v_cache.data() +
+                              (static_cast<size_t>(t) * kKV + kvh) * kHeadDim;
+            for (int j = 0; j < kHeadDim; ++j) oh[j] += p * vh[j];
+        }
+        for (int j = 0; j < kHeadDim; ++j) {
+            oh[j] *= sigmoid_f(gate[h * kHeadDim + j]);
+        }
+    }
+    return linear_full(m, l.wo, attn.data(), out, err);
+}
+
+bool moe_forward(const Model& m, const LayerTensors& l, const float* x, float* out,
+                 std::string& err) {
+    std::vector<float> logits(kExperts);
+    if (!linear_full(m, l.ffn_gate_inp, x, logits.data(), err)) return false;
+    float max_logit = *std::max_element(logits.begin(), logits.end());
+    double sum = 0.0;
+    for (float& v : logits) {
+        v = std::exp(v - max_logit);
+        sum += v;
+    }
+    for (float& v : logits) v /= static_cast<float>(sum);
+
+    std::vector<int> ids(kExperts);
+    std::iota(ids.begin(), ids.end(), 0);
+    std::partial_sort(ids.begin(), ids.begin() + kTopK, ids.end(),
+                      [&](int a, int b) {
+                          if (logits[a] != logits[b]) return logits[a] > logits[b];
+                          return a < b;
+                      });
+    std::array<int, kTopK> top{};
+    std::array<float, kTopK> weight{};
+    float wsum = 0.0f;
+    for (int k = 0; k < kTopK; ++k) {
+        top[k] = ids[k];
+        weight[k] = logits[ids[k]];
+        wsum += weight[k];
+    }
+    wsum = std::max(wsum, 6.103515625e-5f);
+    for (float& w : weight) w /= wsum;
+
+    std::fill(out, out + kE, 0.0f);
+    std::vector<float> gate(kFF), up(kFF), act(kFF), down(kE);
+    for (int k = 0; k < kTopK; ++k) {
+        const uint64_t e = static_cast<uint64_t>(top[k]);
+        if (!linear_rows(m, l.ffn_gate_exps, e * kFF, kFF, x, gate.data(), err) ||
+            !linear_rows(m, l.ffn_up_exps, e * kFF, kFF, x, up.data(), err)) return false;
+        for (int i = 0; i < kFF; ++i) act[i] = silu_f(gate[i]) * up[i];
+        if (!linear_rows(m, l.ffn_down_exps, e * kE, kE, act.data(), down.data(), err)) return false;
+        for (int c = 0; c < kE; ++c) out[c] += weight[k] * down[c];
+    }
+
+    if (!linear_full(m, l.ffn_gate_shexp, x, gate.data(), err) ||
+        !linear_full(m, l.ffn_up_shexp, x, up.data(), err)) return false;
+    for (int i = 0; i < kFF; ++i) act[i] = silu_f(gate[i]) * up[i];
+    if (!linear_full(m, l.ffn_down_shexp, act.data(), down.data(), err)) return false;
+    float shared_logit = 0.0f;
+    if (!linear_full(m, l.ffn_gate_inp_shexp, x, &shared_logit, err)) return false;
+    const float shared_scale = sigmoid_f(shared_logit);
+    for (int c = 0; c < kE; ++c) out[c] += shared_scale * down[c];
+    return true;
+}
+
+void compute_ple_rows(const Model& m, const std::vector<int>& tokens, size_t pos,
+                      int32_t rows[kPleHeads]) {
+    const auto& hp = m.hp;
+    const int64_t eos = hp.ple_eos_token_id;
+    std::array<int64_t, 3> ctx{};
+    ctx[0] = tokens[pos];
+    bool cut = false;
+    for (int s = 1; s < 3; ++s) {
+        const int64_t t = pos >= static_cast<size_t>(s) ? tokens[pos - s] : -1;
+        cut = cut || t < 0 || t == eos;
+        ctx[s] = cut ? eos : t;
+    }
+    for (int n = 2; n <= 3; ++n) {
+        uint64_t mixed = static_cast<uint64_t>(ctx[0]) *
+                         static_cast<uint64_t>(hp.ple_layer_multipliers[0]);
+        for (int j = 1; j < n; ++j) {
+            mixed ^= static_cast<uint64_t>(ctx[j]) *
+                     static_cast<uint64_t>(hp.ple_layer_multipliers[j]);
+        }
+        const int base = (n - 2) * hp.ple_heads_per_ngram;
+        for (int g = 0; g < hp.ple_heads_per_ngram; ++g) {
+            const int h = base + g;
+            rows[h] = static_cast<int32_t>(
+                mixed % static_cast<uint64_t>(hp.ple_head_vocab_sizes[h]) +
+                static_cast<uint64_t>(hp.ple_head_offsets[h]));
+        }
+    }
+}
+
+bool apply_ple(const Model& m, const LayerTensors& l, const float* hidden,
+               const int32_t rows[kPleHeads], std::vector<float>& conv_state,
+               const std::vector<float>& conv_weight, float* new_hidden, std::string& err) {
+    const gguf::TensorInfo* tbl = m.per_layer_token_embd;
+    quant::Type tbl_type;
+    if (!linalg::type_from_gguf(tbl->type_id, tbl_type)) {
+        err = "qwen4 PLE: unsupported table type";
+        return false;
+    }
+    const size_t rb = quant::row_bytes(tbl_type, kPleDim);
+    const uint8_t* base = m.ptr(*tbl);
+    if (!base) {
+        err = "qwen4 PLE: table outside mapping";
+        return false;
+    }
+    std::vector<float> emb(kPleEmbDim);
+    for (int h = 0; h < kPleHeads; ++h) {
+        const uint64_t r = static_cast<uint64_t>(rows[h]);
+        if (r >= tbl->dims[1]) {
+            err = "qwen4 PLE: row index out of range";
+            return false;
+        }
+        if (!quant::dequantize_row(tbl_type, base + static_cast<size_t>(r) * rb,
+                                   emb.data() + h * kPleDim, kPleDim)) {
+            err = "qwen4 PLE: table dequantization failed";
+            return false;
+        }
+    }
+    std::vector<float> key(kHCD), value(kE);
+    if (!linear_full(m, l.ple_key, emb.data(), key.data(), err) ||
+        !linear_full(m, l.ple_value, emb.data(), value.data(), err)) return false;
+    const float* nk = reinterpret_cast<const float*>(m.ptr(*l.ple_norm_key));
+    const float* nq = reinterpret_cast<const float*>(m.ptr(*l.ple_norm_query));
+    const float* nc = reinterpret_cast<const float*>(m.ptr(*l.ple_norm_conv));
+    if (!nk || !nq || !nc) {
+        err = "qwen4 PLE: norm tensor outside mapping";
+        return false;
+    }
+    std::vector<float> qnorm(kHCD);
+    group_rms_norm(key.data(), nk, kE, kHC, m.hp.f_norm_rms_eps, key.data());
+    group_rms_norm(hidden, nq, kE, kHC, m.hp.f_norm_rms_eps, qnorm.data());
+    std::array<float, kHC> gate{};
+    for (int s = 0; s < kHC; ++s) {
+        double dot = 0.0;
+        for (int c = 0; c < kE; ++c) {
+            dot += static_cast<double>(key[s * kE + c]) * qnorm[s * kE + c];
+        }
+        const float v = static_cast<float>(dot) / std::sqrt(static_cast<float>(kE));
+        const float sign = v > 0.0f ? 1.0f : (v < 0.0f ? -1.0f : 0.0f);
+        const float mag = std::sqrt(std::max(std::abs(v), 1e-6f));
+        gate[s] = sigmoid_f(sign * mag);
+    }
+    std::vector<float> gated(kHCD), normalized(kHCD), conv_out(kHCD);
+    for (int s = 0; s < kHC; ++s) {
+        for (int c = 0; c < kE; ++c) {
+            gated[s * kE + c] = value[c] * gate[s];
+        }
+    }
+    group_rms_norm(gated.data(), nc, kE, kHC, m.hp.f_norm_rms_eps, normalized.data());
+    for (int c = 0; c < kHCD; ++c) {
+        const float y = conv_weight[c * kPleConvKernel + 0] * conv_state[0 * kHCD + c] +
+                        conv_weight[c * kPleConvKernel + 1] * conv_state[3 * kHCD + c] +
+                        conv_weight[c * kPleConvKernel + 2] * conv_state[6 * kHCD + c] +
+                        conv_weight[c * kPleConvKernel + 3] * normalized[c];
+        conv_out[c] = silu_f(y);
+    }
+    for (int c = 0; c < kHCD; ++c) {
+        new_hidden[c] = hidden[c] + gated[c] + conv_out[c];
+    }
+    std::memmove(conv_state.data(), conv_state.data() + kHCD,
+                 static_cast<size_t>(kPleHistoryRows - 1) * kHCD * sizeof(float));
+    std::memcpy(conv_state.data() + static_cast<size_t>(kPleHistoryRows - 1) * kHCD,
+                normalized.data(), static_cast<size_t>(kHCD) * sizeof(float));
+    return true;
+}
+
+}  // namespace
+
+bool Session::init(const Model& model, int n_ctx, std::string& err) {
+    if (n_ctx <= 0) {
+        err = "qwen4 session: n_ctx must be positive";
+        return false;
+    }
+    model_ = &model;
+    n_ctx_ = n_ctx;
+    n_past_ = 0;
+    tokens_.clear();
+    state_.assign(static_cast<size_t>(model.hp.n_layer_trunk), {});
+    for (int il = 0; il < model.hp.n_layer_trunk; ++il) {
+        const auto& l = model.layers[il];
+        auto& s = state_[il];
+        if (l.is_recurrent) {
+            s.conv_state.assign(static_cast<size_t>(kGDNConv - 1) * kGDNConvDim, 0.0f);
+            s.ssm_state.assign(static_cast<size_t>(kGDNVHeads) * kGDNState * kGDNState, 0.0f);
+        } else {
+            s.k_cache.assign(static_cast<size_t>(n_ctx) * kKV * kHeadDim, 0.0f);
+            s.v_cache.assign(static_cast<size_t>(n_ctx) * kKV * kHeadDim, 0.0f);
+        }
+    }
+    ple_conv_state_.assign(static_cast<size_t>(kPleHistoryRows) * kHCD, 0.0f);
+    ple_conv_weight_.assign(static_cast<size_t>(kPleConvKernel) * kHCD, 0.0f);
+    const auto& pl = model.layers[1].ple_conv1d;
+    quant::Type ptype;
+    if (!pl || !linalg::type_from_gguf(pl->type_id, ptype) ||
+        !quant::dequantize_row(ptype, model.ptr(*pl), ple_conv_weight_.data(),
+                               static_cast<int64_t>(ple_conv_weight_.size()))) {
+        err = "qwen4 session: failed to decode PLE conv weight";
+        return false;
+    }
+    return true;
+}
+
+bool Session::forward(int token, float* logits, std::string& err) {
+    if (!model_) {
+        err = "qwen4 session: not initialized";
+        return false;
+    }
+    if (token < 0 || token >= model_->hp.n_vocab) {
+        err = "qwen4 session: token id out of range";
+        return false;
+    }
+    if (n_past_ >= n_ctx_) {
+        err = "qwen4 session: context full";
+        return false;
+    }
+    if (n_past_ + 1 > kDenseQsaLimit) {
+        err = "Qwen4 QSA sparse indexer selection is not implemented yet";
+        return false;
+    }
+    const Model& m = *model_;
+    tokens_.push_back(token);
+    const int pos = n_past_;
+
+    quant::Type emb_type;
+    const auto* emb_t = m.tok_embd;
+    if (!linalg::type_from_gguf(emb_t->type_id, emb_type)) {
+        err = "qwen4 session: unsupported token embedding type";
+        tokens_.pop_back();
+        return false;
+    }
+    const size_t emb_rb = quant::row_bytes(emb_type, kE);
+    std::vector<float> embed(kE);
+    if (!quant::dequantize_row(emb_type, m.ptr(*emb_t) + static_cast<size_t>(token) * emb_rb,
+                               embed.data(), kE)) {
+        err = "qwen4 session: token embedding dequantization failed";
+        tokens_.pop_back();
+        return false;
+    }
+    std::vector<float> residual(kHCD);
+    for (int s = 0; s < kHC; ++s) std::memcpy(residual.data() + s * kE, embed.data(), kE * sizeof(float));
+    std::vector<float> mixed(kE), block_out(kE), ffn_out(kE);
+    std::array<float, kHC> inject{};
+    int32_t ple_rows[kPleHeads]{};
+    compute_ple_rows(m, tokens_, static_cast<size_t>(pos), ple_rows);
+
+    for (int il = 0; il < m.hp.n_layer_trunk; ++il) {
+        const auto& l = m.layers[il];
+        if (il == 1) {
+            std::vector<float> new_res(kHCD);
+            if (!apply_ple(m, l, residual.data(), ple_rows, ple_conv_state_, ple_conv_weight_,
+                           new_res.data(), err)) {
+                tokens_.pop_back();
+                return false;
+            }
+            residual.swap(new_res);
+        }
+        if (!hc_mix(m, residual.data(), l.hc_attn_norm, l.hc_attn_up, l.hc_attn_down_inject,
+                    mixed, inject, err)) {
+            tokens_.pop_back();
+            return false;
+        }
+        if (l.is_recurrent) {
+            if (!gdn_forward(m, l, mixed.data(), state_[il].conv_state, state_[il].ssm_state,
+                             block_out.data(), err)) {
+                tokens_.pop_back();
+                return false;
+            }
+        } else {
+            if (!qsa_forward(m, l, mixed.data(), pos, state_[il].k_cache, state_[il].v_cache,
+                             block_out.data(), err)) {
+                tokens_.pop_back();
+                return false;
+            }
+        }
+        hc_combine(residual.data(), block_out.data(), inject);
+        if (!hc_mix(m, residual.data(), l.hc_ffn_norm, l.hc_ffn_up, l.hc_ffn_down_inject,
+                    mixed, inject, err)) {
+            tokens_.pop_back();
+            return false;
+        }
+        if (!moe_forward(m, l, mixed.data(), ffn_out.data(), err)) {
+            tokens_.pop_back();
+            return false;
+        }
+        hc_combine(residual.data(), ffn_out.data(), inject);
+    }
+    if (!hc_mix(m, residual.data(), m.output_hc_norm, m.output_hc_up, m.output_hc_down,
+                mixed, inject, err)) {
+        tokens_.pop_back();
+        return false;
+    }
+    if (!linear_full(m, m.output, mixed.data(), logits, err)) {
+        tokens_.pop_back();
+        return false;
+    }
+    ++n_past_;
+    return true;
+}
+
+}  // namespace luonnotar::qwen4

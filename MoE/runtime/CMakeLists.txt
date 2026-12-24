@@ -77,6 +77,14 @@ target_compile_options(luonnotar_qwen4_model PRIVATE /O2 /W4)
 add_executable(luonnotar_qwen4_info tools/qwen4_info.cpp)
 target_link_libraries(luonnotar_qwen4_info PRIVATE luonnotar_qwen4_model)
 
+add_library(luonnotar_qwen4_session STATIC src/qwen4_session.cpp)
+target_include_directories(luonnotar_qwen4_session PUBLIC include)
+target_link_libraries(luonnotar_qwen4_session PUBLIC luonnotar_qwen4_model luonnotar_linalg luonnotar_quant)
+target_compile_options(luonnotar_qwen4_session PRIVATE /O2 /W4)
+
+add_executable(luonnotar_qwen4_session_probe tools/qwen4_session_probe.cpp)
+target_link_libraries(luonnotar_qwen4_session_probe PRIVATE luonnotar_qwen4_session)
+
 add_executable(luonnotar_gdp_batch_probe tools/gdp_batch_probe.cpp)
 target_link_libraries(luonnotar_gdp_batch_probe PRIVATE luonnotar_mistral_gdp luonnotar_mistral_model luonnotar_linalg)
 
