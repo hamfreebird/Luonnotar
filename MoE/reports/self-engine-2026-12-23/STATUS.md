@@ -85,3 +85,25 @@
 3. GPU GDP conv/state（保持与std::exp数值一致）
 4. 128K真实内存/时间验证与严格harness执行
 5. 质量逐位置top1验证与人工rubric
+
+## 2026-12-24 最新交接（第93轮）
+
+- 当前中间目标改为先达 **16K prefill>=200tok/s**；真实fixture N16384
+  引擎prefill-only基线 **11.98tok/s**（1367.535s），约需16.7×提升。
+  未达；完整128K严格Q1与Decode门禁暂停。
+- 用户已授权：可直接复制/修改XeStrata源码（保留LGPL/MIT声明）；可生成
+  无损/数值等价sidecar；原GGUF只读、全部专家保留。XeStrata源码子集
+  （530文件）已纳入`MoE/third_party/XeStrata-xe0.2.23-4`。
+- 已验证A750 XMX：INT8 8x8x32（row_major B、int32累加）、FP16 8x8x16、
+  FP16 K=768循环累加探针全部实际maxerr=0；FP16/INT8 joint_matrix可用。
+- 已实现首次opt-in XMX FP16专家桶内核`gemm_expert_buckets_xmx`
+  （LUONNOTAR_EXPERT_XMX=1）：MXFP4 tile内解FP16→XMX→FP32累加。
+  N8 top1/top10同、max_abs0.0064；但随机N1024仅约1%提升（WG64 100.04s vs
+  原FP32 100.96s），TM32四累加器更慢。WG8/NSUB8多种tile均未产生数量级
+  加速，默认仍原FP32。
+- 其他失败：W4A8 DP4a仅随机N1024约2.8%提升且logits偏差大；W4A8
+  thread-output tile更慢/top10失配；WG32/OMP12/chunk1024均回退；tiled
+  GEMM随机N256 top10失配并已撤销自动启用。
+- 下一步仍需真正XeStrata式多subgroup XMX矩阵GEMM（当前WG64/8subgroup
+  仍非高效tile），GPU DSA attention/indexer与GPU GDP/GDN；仅XMX探针
+  不足。
