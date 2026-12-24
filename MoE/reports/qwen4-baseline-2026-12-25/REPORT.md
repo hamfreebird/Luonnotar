@@ -40,8 +40,8 @@
   不新增/替换问题。
 - 用 Qwen4 的 tokenizer 和 chat template（`reasoning_effort=off`）重新裁切
   文档，只取能放入 `131072 - 2048` 的最长字符前缀。
-- 结果：文档 246,712 字符，sha256
-  `af5fc9d970c9ce2fb5fb763df209bfd5b3f1410ba3f1284970cd6c960b95c9cc`；
+- 结果：文档 246,722 字符，sha256
+  `6f1ad98d8c27abe959b7351c8445daf0680676e77a3c3f32154db3855d373a86`；
   Q1 prompt **129,024 tokens**，headroom **2,048 tokens**。
 - 3×512 输出 + Q2/Q3 问题及模板的最坏情况估计 130,638 tokens，仍在 131,072
   内。16K 仍使用原 `fixture-16k.json`。

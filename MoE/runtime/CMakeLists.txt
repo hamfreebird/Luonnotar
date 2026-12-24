@@ -53,6 +53,21 @@ target_compile_options(luonnotar_mistral_tokenizer PRIVATE /O2 /W4)
 add_executable(luonnotar_tokenizer_encode tools/tokenizer_encode.cpp)
 target_link_libraries(luonnotar_tokenizer_encode PRIVATE luonnotar_mistral_tokenizer)
 
+add_library(luonnotar_qwen4_tokenizer STATIC src/qwen4_tokenizer.cpp)
+target_include_directories(luonnotar_qwen4_tokenizer PUBLIC include)
+target_link_libraries(luonnotar_qwen4_tokenizer PUBLIC luonnotar_gguf)
+target_compile_options(luonnotar_qwen4_tokenizer PRIVATE /O2 /W4)
+
+add_executable(luonnotar_qwen4_tokenizer_encode tools/qwen4_tokenizer_encode.cpp)
+target_link_libraries(luonnotar_qwen4_tokenizer_encode PRIVATE luonnotar_qwen4_tokenizer)
+
+add_library(luonnotar_qwen4_chat STATIC src/qwen4_chat.cpp)
+target_include_directories(luonnotar_qwen4_chat PUBLIC include)
+target_compile_options(luonnotar_qwen4_chat PRIVATE /O2 /W4)
+
+add_executable(luonnotar_qwen4_chat_probe tools/qwen4_chat_probe.cpp)
+target_link_libraries(luonnotar_qwen4_chat_probe PRIVATE luonnotar_qwen4_chat luonnotar_qwen4_tokenizer)
+
 add_executable(luonnotar_gdp_batch_probe tools/gdp_batch_probe.cpp)
 target_link_libraries(luonnotar_gdp_batch_probe PRIVATE luonnotar_mistral_gdp luonnotar_mistral_model luonnotar_linalg)
 

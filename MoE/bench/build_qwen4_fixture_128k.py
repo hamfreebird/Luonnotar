@@ -76,7 +76,11 @@ class Qwen4TokenCounter:
     def count_ids(self, prompt: str) -> list[int]:
         self.calls += 1
         proc = subprocess.run(
-            [self.tokenize_exe, "-m", self.model, "--stdin", "--ids"],
+            # Read stdin as raw stdin bytes. --no-escape is essential: the model
+            # prompt genuinely contains Windows paths with backslashes, while
+            # llama-tokenize's default escape mode would collapse doubled
+            # backslashes before tokenization.
+            [self.tokenize_exe, "-m", self.model, "--stdin", "--ids", "--no-escape"],
             input=prompt.encode("utf-8"),
             capture_output=True,
         )
