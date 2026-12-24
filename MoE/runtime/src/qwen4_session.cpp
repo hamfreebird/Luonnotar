@@ -7,9 +7,14 @@
 #include "luonnotar/sycl_gemv.hpp"
 #endif
 
+#if defined(LUONNOTAR_USE_SYCL) && defined(LUONNOTAR_USE_XESTRATA_MMVQ)
+#include <sycl/sycl.hpp>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <numeric>
 
@@ -19,6 +24,7 @@ namespace {
 constexpr int kE = 2048;
 constexpr int kHC = 4;
 constexpr int kHCD = kHC * kE;
+constexpr int kHCLR = 256;
 constexpr int kFF = 512;
 constexpr int kExperts = 256;
 constexpr int kTopK = 8;
@@ -130,9 +136,129 @@ void apply_imrope(float* x, int n_heads, int head_dim, int n_rot, int pos, float
     }
 }
 
+#if defined(LUONNOTAR_USE_SYCL) && defined(LUONNOTAR_USE_XESTRATA_MMVQ)
+struct HcDeviceScratch {
+    sycl::queue* q = nullptr;
+    float* dx = nullptr;
+    float* dgamma = nullptr;
+    float* dxn = nullptr;
+    float* dlo_raw = nullptr;
+    float* dlo = nullptr;
+    float* dgate = nullptr;
+    float* dmixed = nullptr;
+    float* dinject = nullptr;
+    bool ready = false;
+
+    bool init(std::string& err) {
+        if (ready) return true;
+        std::string e;
+        void* p = sycl_backend::queue_ptr(e);
+        if (!p) { err = e; return false; }
+        q = static_cast<sycl::queue*>(p);
+        dx = sycl::malloc_device<float>(static_cast<size_t>(kHCD), *q);
+        dgamma = sycl::malloc_device<float>(static_cast<size_t>(kHCD), *q);
+        dxn = sycl::malloc_device<float>(static_cast<size_t>(kHCD), *q);
+        dlo_raw = sycl::malloc_device<float>(static_cast<size_t>(kHCLR + kHC), *q);
+        dlo = sycl::malloc_device<float>(static_cast<size_t>(kHCLR), *q);
+        dgate = sycl::malloc_device<float>(static_cast<size_t>(kHCD), *q);
+        dmixed = sycl::malloc_device<float>(static_cast<size_t>(kE), *q);
+        dinject = sycl::malloc_device<float>(static_cast<size_t>(kHC), *q);
+        if (!dx || !dgamma || !dxn || !dlo_raw || !dlo || !dgate || !dmixed || !dinject) {
+            err = "qwen4 hc device: scratch allocation failed";
+            return false;
+        }
+        ready = true;
+        return true;
+    }
+};
+
+HcDeviceScratch& hc_scratch(std::string& err) {
+    static HcDeviceScratch s;
+    s.init(err);
+    return s;
+}
+
+bool hc_mix_device(const Model& m, const float* x, const gguf::TensorInfo* w_norm,
+                   const gguf::TensorInfo* w_up, const gguf::TensorInfo* w_down_inject,
+                   std::vector<float>& mixed, std::array<float, kHC>& inject,
+                   std::string& err) {
+    const float* gamma = reinterpret_cast<const float*>(m.ptr(*w_norm));
+    if (!gamma) {
+        err = "qwen4 hc device: norm tensor outside mapping";
+        return false;
+    }
+    HcDeviceScratch& s = hc_scratch(err);
+    if (!s.ready) return false;
+    uint64_t down_rows = 1;
+    for (size_t i = 1; i < w_down_inject->dims.size(); ++i)
+        down_rows *= w_down_inject->dims[i];
+    if (down_rows != kHCLR && down_rows != kHCLR + kHC) {
+        err = "qwen4 hc device: unexpected down projection row count";
+        return false;
+    }
+    sycl::queue& q = *s.q;
+    q.memcpy(s.dx, x, static_cast<size_t>(kHCD) * sizeof(float));
+    q.memcpy(s.dgamma, gamma, static_cast<size_t>(kHCD) * sizeof(float));
+    const float eps = m.hp.f_norm_rms_eps;
+    q.parallel_for(sycl::nd_range<1>(static_cast<size_t>(kHC) * 256, 256),
+                   [=](sycl::nd_item<1> it) {
+        const int stream = static_cast<int>(it.get_group(0));
+        const int tid = static_cast<int>(it.get_local_linear_id());
+        const float* src = s.dx + stream * kE;
+        float ss = 0.0f;
+        for (int c = tid; c < kE; c += 256) ss += src[c] * src[c];
+        const float total = sycl::reduce_over_group(it.get_group(), ss, sycl::plus<float>());
+        const float inv = 1.0f / sycl::sqrt(total / static_cast<float>(kE) + eps);
+        float* dst = s.dxn + stream * kE;
+        const float* g = s.dgamma + stream * kE;
+        for (int c = tid; c < kE; c += 256) dst[c] = src[c] * inv * g[c];
+    });
+    if (!sycl_backend::gemv_qk_device(w_down_inject->type_id, m.ptr(*w_down_inject),
+                                      static_cast<int64_t>(down_rows), kHCD,
+                                      s.dxn, s.dlo_raw, err)) return false;
+    q.parallel_for(sycl::range<1>(static_cast<size_t>(kHCLR)), [=](sycl::id<1> i) {
+        const float v = s.dlo_raw[i[0]] * (1.0f / static_cast<float>(kHC));
+        s.dlo[i[0]] = v / (1.0f + sycl::exp(-v));
+    });
+    if (down_rows == kHCLR + kHC) {
+        q.parallel_for(sycl::range<1>(static_cast<size_t>(kHC)), [=](sycl::id<1> i) {
+            s.dinject[i[0]] = s.dlo_raw[kHCLR + i[0]] * (1.0f / static_cast<float>(kHC));
+        });
+    }
+    if (!sycl_backend::gemv_qk_device(w_up->type_id, m.ptr(*w_up),
+                                      kHCD, kHCLR, s.dlo, s.dgate, err)) return false;
+    q.parallel_for(sycl::range<1>(static_cast<size_t>(kE)), [=](sycl::id<1> i) {
+        const int c = static_cast<int>(i[0]);
+        float sum = 0.0f;
+        for (int stream = 0; stream < kHC; ++stream) {
+            const float v = s.dgate[stream * kE + c];
+            sum += s.dxn[stream * kE + c] / (1.0f + sycl::exp(-v));
+        }
+        s.dmixed[c] = sum * (1.0f / static_cast<float>(kHC));
+    });
+    mixed.resize(kE);
+    q.memcpy(mixed.data(), s.dmixed, static_cast<size_t>(kE) * sizeof(float));
+    if (down_rows == kHCLR + kHC)
+        q.memcpy(inject.data(), s.dinject, static_cast<size_t>(kHC) * sizeof(float));
+    q.wait();
+    if (down_rows == kHCLR) inject.fill(0.0f);
+    return true;
+}
+#endif
+
 bool hc_mix(const Model& m, const float* x, const gguf::TensorInfo* w_norm,
             const gguf::TensorInfo* w_up, const gguf::TensorInfo* w_down_inject,
             std::vector<float>& mixed, std::array<float, kHC>& inject, std::string& err) {
+#if defined(LUONNOTAR_USE_SYCL) && defined(LUONNOTAR_USE_XESTRATA_MMVQ)
+    static const bool hc_device = [] {
+        const char* s = std::getenv("LUONNOTAR_HC_DEVICE");
+        return s && std::atoi(s) != 0;
+    }();
+    if (hc_device && (w_down_inject->type_id == 12 || w_down_inject->type_id == 14) &&
+        (w_up->type_id == 12 || w_up->type_id == 14)) {
+        return hc_mix_device(m, x, w_norm, w_up, w_down_inject, mixed, inject, err);
+    }
+#endif
     const float* gamma = reinterpret_cast<const float*>(m.ptr(*w_norm));
     if (!gamma) {
         err = "qwen4 hc_mix: norm tensor outside mapping";

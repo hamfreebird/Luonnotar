@@ -50,6 +50,13 @@ struct SliceDesc {
 // differ between slices.
 bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err);
 
+// Queue and device-resident helpers used by the Qwen4 token graph.  The
+// caller keeps x/y in device memory and only synchronises once around a group
+// of operations.  gemv_qk_device currently covers Q4_K (12) and Q6_K (14).
+void* queue_ptr(std::string& err);
+bool gemv_qk_device(uint32_t type_id, const uint8_t* weight, int64_t rows, int64_t cols,
+                    const float* x_device, float* y_device, std::string& err);
+
 // Expert-bucket prefill GEMM (MXFP4 type 39): each bucket owns one expert
 // weight matrix and count_c consecutive activation rows in x/y. One workgroup
 // per (bucket, row) loads the quantized weight row once into local memory and

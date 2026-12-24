@@ -1986,4 +1986,87 @@ bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err)
     }
 }
 
+void* queue_ptr(std::string& err) {
+    Runtime& r = runtime(err);
+    if (!r.ready) return nullptr;
+    return static_cast<void*>(r.q.get());
+}
+
+bool gemv_qk_device(uint32_t type_id, const uint8_t* weight, int64_t rows, int64_t cols,
+                    const float* x_device, float* y_device, std::string& err) {
+#ifdef LUONNOTAR_USE_XESTRATA_MMVQ
+    if (type_id != 12 && type_id != 14) {
+        err = "gemv_qk_device: only Q4_K/Q6_K are supported";
+        return false;
+    }
+    if (!weight || rows <= 0 || cols <= 0 || !x_device || !y_device || cols % 256 != 0) {
+        err = "gemv_qk_device: bad geometry or pointer";
+        return false;
+    }
+    Runtime& r = runtime(err);
+    if (!r.ready) return false;
+    try {
+        sycl::queue& q = *r.q;
+        WeightCache& cache = weight_cache();
+        Stats& st = stats();
+        ++st.calls;
+        const size_t row_bytes = static_cast<size_t>(cols) / 256 * (type_id == 12 ? 144 : 210);
+        const size_t wbytes = static_cast<size_t>(rows) * row_bytes;
+        const bool may_cache = cache.capacity_bytes > 0 && wbytes <= cache.capacity_bytes;
+        uint8_t* dw = nullptr;
+        bool hit = false;
+        if (may_cache) {
+            const uint64_t key = key_for(weight, wbytes);
+            auto it = cache.entries.find(key);
+            if (it != cache.entries.end() && it->second.bytes == wbytes) {
+                dw = it->second.ptr;
+                it->second.last_use = ++cache.clock;
+                hit = true;
+            }
+        }
+        if (hit) {
+            ++st.hits;
+        } else {
+            ++st.misses;
+            if (may_cache) {
+                evict_to_fit(q, cache, wbytes);
+                dw = sycl::malloc_device<uint8_t>(wbytes, q);
+            } else {
+                dw = sycl::malloc_device<uint8_t>(wbytes, q);
+            }
+            if (!dw) { err = "gemv_qk_device: weight allocation failed"; return false; }
+            q.memcpy(dw, weight, wbytes);
+            st.upload_bytes += wbytes;
+            if (may_cache) {
+                CacheEntry e;
+                e.bytes = wbytes;
+                e.ptr = dw;
+                e.last_use = ++cache.clock;
+                cache.entries.emplace(key_for(weight, wbytes), e);
+                cache.used_bytes += wbytes;
+            }
+        }
+        const size_t qbytes = strata::kernels::native_q8_1_bytes(static_cast<int>(cols), 1);
+        if (!ensure_u8(q, r.scratch_q8, r.scratch_q8_cap, qbytes)) {
+            err = "gemv_qk_device: activation scratch allocation failed";
+            return false;
+        }
+        void* stream = static_cast<void*>(&q);
+        strata::kernels::quantize_q8_1(x_device, r.scratch_q8, static_cast<int>(cols), 1,
+                                       strata::kernels::Q81Rule::Decode, stream);
+        strata::kernels::native_mmvq(static_cast<int>(type_id), dw, r.scratch_q8, y_device,
+                                     static_cast<int>(cols), static_cast<int>(rows), 1, stream);
+        return true;
+    } catch (const std::exception& e) {
+        err = std::string("gemv_qk_device failed: ") + e.what();
+        return false;
+    }
+#else
+    (void)type_id; (void)weight; (void)rows; (void)cols;
+    (void)x_device; (void)y_device;
+    err = "gemv_qk_device: LUONNOTAR_USE_XESTRATA_MMVQ is not enabled";
+    return false;
+#endif
+}
+
 } // namespace luonnotar::sycl_backend
