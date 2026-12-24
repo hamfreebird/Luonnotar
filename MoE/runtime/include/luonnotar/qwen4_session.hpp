@@ -9,8 +9,9 @@
 namespace luonnotar::qwen4 {
 
 // Sequential (one token at a time) CPU reference session. It keeps the GDN
-// conv/state and QSA K/V cache for every trunk layer. QSA is still dense for
-// the first 2,051 tokens; the sparse indexer selection is implemented later.
+// conv/state, QSA K/V cache and QSA indexer raw/pooled keys for every trunk
+// layer. The QSA indexer selects the top 512 pooled 4-token blocks (plus the
+// incomplete tail) once the context exceeds 2,051 tokens.
 class Session {
 public:
     Session() = default;
@@ -29,6 +30,10 @@ private:
         // QSA layers: [n_ctx][2 kv heads][256] each.
         std::vector<float> k_cache;
         std::vector<float> v_cache;
+        // QSA indexer: raw k per token [n_ctx][128] and pooled k per
+        // complete 4-token block [ceil(n_ctx/4)][128].
+        std::vector<float> idx_raw_cache;
+        std::vector<float> idx_pool_cache;
     };
 
     const Model* model_ = nullptr;

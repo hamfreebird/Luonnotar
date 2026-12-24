@@ -22,10 +22,14 @@
 - 状态以 float32 保存；`Session::init(model, n_ctx)` 为每个 GDN 层分配
   conv/state、为每个 QSA 层分配 K/V cache。
 
-**当前限制：** QSA 的 sparse indexer 选择尚未实现。短上下文（≤2051 tokens）
-所有完整 4-token block 都会被选中，dense 因果 attention 与 QSA 等价；
-超过 2051 tokens 时探针会报错，不会静默给出错误结果。因此 16K/128K
-严格验收尚未具备。
+**QSA sparse indexer：** 已在后续修改中加入 raw key 缓存、每 4 token 的
+pooled key（mean → RMSNorm → RoPE，位置取 block 首 token）、4-head
+indexer q projection/norm/RoPE、`sum_h ReLU(q_h·k_pool)/sqrt(128)` 打分、
+top-512 block 选择，以及 block 4 个成员 + 未满 block 尾部的 attention
+mask。短上下文（≤2051 tokens）所有完整 block 都会被选中，行为与 dense
+完全一致；20-token 级别实测加入 indexer 后旧 logits 文件哈希不变。
+**超过 2051 tokens 的选择逻辑尚未实际跑过/对拍**（逐 token CPU 很慢），
+所以 16K/128K 仍不具备验收结果。
 
 ## 首次 logits 对拍
 
@@ -53,9 +57,8 @@ Vulkan 源码快照的 CPU 后端（`-ngl 0 -t 8 -c 4096 --no-warmup --save-logi
 
 ## 下一步
 
-1. 实现 QSA sparse indexer：raw key 缓存、4-token pooled key（norm+RoPE）、
-   4-head Q projection/norm/RoPE、ReLU indexer score（1/sqrt(128)）、
-   top-512 block 选择、block 成员 + 尾部 token 的 attention mask。
+1. 验证跨 2051 token 的 QSA indexer 选择（至少对拍 indexer score/top-k 与
+   后续 attention 结果），然后再做 16K 实跑。
 2. 更细粒度逐层对拍并消除数值差异（先确认参考是否应使用 Vulkan/teacher
    forced；再决定 F32 激活精确路径与 Q8 类参考路径的取舍）。
 3. 批量 prefill 与多头/分块 CPU/SYCL 内核；先让 16K 实际可运行，再谈

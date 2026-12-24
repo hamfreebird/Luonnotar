@@ -32,7 +32,6 @@ constexpr int kPleDim = 128;
 constexpr int kPleEmbDim = kPleHeads * kPleDim;
 constexpr int kPleConvKernel = 4;
 constexpr int kPleHistoryRows = 9;
-constexpr int kDenseQsaLimit = 2051;
 
 float sigmoid_f(float x) { return 1.0f / (1.0f + std::exp(-x)); }
 float silu_f(float x) { return x * sigmoid_f(x); }
@@ -110,18 +109,18 @@ bool linear_rows(const Model& m, const gguf::TensorInfo* w, uint64_t row0, int64
     return linalg::linear_raw_f32(type, base + static_cast<size_t>(row0) * rb, rows, cols, x, y, 1, err);
 }
 
-void apply_imrope(float* x, int n_heads, int pos, float freq_base) {
-    const float theta_scale = std::pow(freq_base, -2.0f / static_cast<float>(kRopeDim));
+void apply_imrope(float* x, int n_heads, int head_dim, int n_rot, int pos, float freq_base) {
+    const float theta_scale = std::pow(freq_base, -2.0f / static_cast<float>(n_rot));
     for (int h = 0; h < n_heads; ++h) {
-        float* v = x + h * kHeadDim;
+        float* v = x + h * head_dim;
         float theta = static_cast<float>(pos);
-        for (int i = 0; i < kRopeDim / 2; ++i) {
+        for (int i = 0; i < n_rot / 2; ++i) {
             const float c = std::cos(theta);
             const float s = std::sin(theta);
             const float a = v[i];
-            const float b = v[i + kRopeDim / 2];
+            const float b = v[i + n_rot / 2];
             v[i] = a * c - b * s;
-            v[i + kRopeDim / 2] = a * s + b * c;
+            v[i + n_rot / 2] = a * s + b * c;
             theta *= theta_scale;
         }
     }
@@ -250,13 +249,9 @@ bool gdn_forward(const Model& m, const LayerTensors& l, const float* x,
 }
 
 bool qsa_forward(const Model& m, const LayerTensors& l, const float* x, int pos,
-                 std::vector<float>& k_cache, std::vector<float>& v_cache, float* out,
-                 std::string& err) {
-    if (pos + 1 > kDenseQsaLimit) {
-        err = "Qwen4 QSA sparse indexer selection is not implemented yet "
-              "(dense-prefix-only reference supports up to 2051 tokens)";
-        return false;
-    }
+                 std::vector<float>& k_cache, std::vector<float>& v_cache,
+                 std::vector<float>& idx_raw_cache, std::vector<float>& idx_pool_cache,
+                 float* out, std::string& err) {
     std::vector<float> qfull(kHeads * kHeadDim * 2);
     std::vector<float> kraw(kKV * kHeadDim);
     std::vector<float> vraw(kKV * kHeadDim);
@@ -286,17 +281,90 @@ bool qsa_forward(const Model& m, const LayerTensors& l, const float* x, int pos,
         rms_norm(kraw.data() + h * kHeadDim, kn_w, kHeadDim, m.hp.f_norm_rms_eps,
                  kraw.data() + h * kHeadDim);
     }
-    apply_imrope(q.data(), kHeads, pos, m.hp.rope_freq_base);
-    apply_imrope(kraw.data(), kKV, pos, m.hp.rope_freq_base);
+    apply_imrope(q.data(), kHeads, kHeadDim, kRopeDim, pos, m.hp.rope_freq_base);
+    apply_imrope(kraw.data(), kKV, kHeadDim, kRopeDim, pos, m.hp.rope_freq_base);
 
-    const float* Kp = k_cache.data() + static_cast<size_t>(pos) * kKV * kHeadDim;
-    const float* Vp = v_cache.data() + static_cast<size_t>(pos) * kKV * kHeadDim;
     std::memcpy(k_cache.data() + static_cast<size_t>(pos) * kKV * kHeadDim, kraw.data(),
                 kraw.size() * sizeof(float));
     std::memcpy(v_cache.data() + static_cast<size_t>(pos) * kKV * kHeadDim, vraw.data(),
                 vraw.size() * sizeof(float));
-    (void)Kp;
-    (void)Vp;
+
+    // QSA indexer. Raw keys are unnormalized/unrotated and stored for every
+    // token; a complete 4-token block gets its mean, RMSNorm and RoPE at the
+    // first member's position. Once more than 512 complete blocks exist, the
+    // top 512 blocks by the lightning-indexer score are kept for attention.
+    constexpr int kIdxDim = 128;
+    constexpr int kIdxHeads = 4;
+    constexpr int kPool = 4;
+    constexpr int kTopPool = 512;
+    const int n_kv = pos + 1;
+    std::vector<float> idx_k(kIdxDim);
+    if (!linear_full(m, l.indexer_k_proj, x, idx_k.data(), err)) return false;
+    std::memcpy(idx_raw_cache.data() + static_cast<size_t>(pos) * kIdxDim, idx_k.data(),
+                static_cast<size_t>(kIdxDim) * sizeof(float));
+    if (pos % kPool == kPool - 1) {
+        const int block = pos / kPool;
+        std::vector<float> pooled(kIdxDim, 0.0f);
+        for (int j = 0; j < kPool; ++j) {
+            const float* raw = idx_raw_cache.data() +
+                               static_cast<size_t>(block * kPool + j) * kIdxDim;
+            for (int d = 0; d < kIdxDim; ++d) pooled[d] += raw[d];
+        }
+        for (float& v : pooled) v *= 1.0f / static_cast<float>(kPool);
+        const float* knorm_w = reinterpret_cast<const float*>(m.ptr(*l.indexer_k_norm));
+        if (!knorm_w) {
+            err = "qwen4 QSA indexer: k norm outside mapping";
+            return false;
+        }
+        rms_norm(pooled.data(), knorm_w, kIdxDim, m.hp.f_norm_rms_eps, pooled.data());
+        apply_imrope(pooled.data(), 1, kIdxDim, kRopeDim, block * kPool,
+                     m.hp.rope_freq_base);
+        std::memcpy(idx_pool_cache.data() + static_cast<size_t>(block) * kIdxDim,
+                    pooled.data(), static_cast<size_t>(kIdxDim) * sizeof(float));
+    }
+    const int n_pool = n_kv / kPool;
+    std::vector<unsigned char> keep(static_cast<size_t>(n_kv), 1);
+    if (n_pool > kTopPool) {
+        std::vector<float> iq(static_cast<size_t>(kIdxHeads) * kIdxDim);
+        if (!linear_full(m, l.indexer_q_proj, x, iq.data(), err)) return false;
+        const float* qnorm_w = reinterpret_cast<const float*>(m.ptr(*l.indexer_q_norm));
+        if (!qnorm_w) {
+            err = "qwen4 QSA indexer: q norm outside mapping";
+            return false;
+        }
+        for (int h = 0; h < kIdxHeads; ++h) {
+            rms_norm(iq.data() + h * kIdxDim, qnorm_w, kIdxDim, m.hp.f_norm_rms_eps,
+                     iq.data() + h * kIdxDim);
+        }
+        apply_imrope(iq.data(), kIdxHeads, kIdxDim, kRopeDim, pos, m.hp.rope_freq_base);
+        const float idx_scale = 1.0f / std::sqrt(static_cast<float>(kIdxDim));
+        std::vector<float> score(static_cast<size_t>(n_pool), 0.0f);
+        for (int b = 0; b < n_pool; ++b) {
+            const float* pk = idx_pool_cache.data() + static_cast<size_t>(b) * kIdxDim;
+            float s = 0.0f;
+            for (int h = 0; h < kIdxHeads; ++h) {
+                const float* qh = iq.data() + h * kIdxDim;
+                double dot = 0.0;
+                for (int d = 0; d < kIdxDim; ++d) dot += static_cast<double>(qh[d]) * pk[d];
+                const float v = static_cast<float>(dot);
+                s += std::max(v, 0.0f) * idx_scale;
+            }
+            score[static_cast<size_t>(b)] = s;
+        }
+        std::vector<int> order(static_cast<size_t>(n_pool));
+        std::iota(order.begin(), order.end(), 0);
+        std::partial_sort(order.begin(), order.begin() + kTopPool, order.end(),
+                          [&](int a, int b) {
+                              if (score[a] != score[b]) return score[a] > score[b];
+                              return a < b;
+                          });
+        std::fill(keep.begin(), keep.end(), 0);
+        for (int i = 0; i < kTopPool; ++i) {
+            const int b = order[static_cast<size_t>(i)];
+            for (int j = 0; j < kPool; ++j) keep[static_cast<size_t>(b * kPool + j)] = 1;
+        }
+        for (int t = n_pool * kPool; t < n_kv; ++t) keep[static_cast<size_t>(t)] = 1;
+    }
 
     const float kq_scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim));
     std::vector<float> attn(kHeads * kHeadDim);
@@ -306,6 +374,7 @@ bool qsa_forward(const Model& m, const LayerTensors& l, const float* x, int pos,
         const float* qh = q.data() + h * kHeadDim;
         float max_score = -INFINITY;
         for (int t = 0; t <= pos; ++t) {
+            if (!keep[static_cast<size_t>(t)]) continue;
             const float* kh = k_cache.data() +
                               (static_cast<size_t>(t) * kKV + kvh) * kHeadDim;
             double dot = 0.0;
@@ -316,6 +385,7 @@ bool qsa_forward(const Model& m, const LayerTensors& l, const float* x, int pos,
         }
         double sum = 0.0;
         for (int t = 0; t <= pos; ++t) {
+            if (!keep[static_cast<size_t>(t)]) continue;
             const float e = std::exp(scores[static_cast<size_t>(t)] - max_score);
             scores[static_cast<size_t>(t)] = e;
             sum += e;
@@ -324,6 +394,7 @@ bool qsa_forward(const Model& m, const LayerTensors& l, const float* x, int pos,
         float* oh = attn.data() + h * kHeadDim;
         std::fill(oh, oh + kHeadDim, 0.0f);
         for (int t = 0; t <= pos; ++t) {
+            if (!keep[static_cast<size_t>(t)]) continue;
             const float p = scores[static_cast<size_t>(t)];
             const float* vh = v_cache.data() +
                               (static_cast<size_t>(t) * kKV + kvh) * kHeadDim;
@@ -514,6 +585,8 @@ bool Session::init(const Model& model, int n_ctx, std::string& err) {
         } else {
             s.k_cache.assign(static_cast<size_t>(n_ctx) * kKV * kHeadDim, 0.0f);
             s.v_cache.assign(static_cast<size_t>(n_ctx) * kKV * kHeadDim, 0.0f);
+            s.idx_raw_cache.assign(static_cast<size_t>(n_ctx) * 128, 0.0f);
+            s.idx_pool_cache.assign(static_cast<size_t>((n_ctx + 3) / 4) * 128, 0.0f);
         }
     }
     ple_conv_state_.assign(static_cast<size_t>(kPleHistoryRows) * kHCD, 0.0f);
@@ -540,10 +613,6 @@ bool Session::forward(int token, float* logits, std::string& err) {
     }
     if (n_past_ >= n_ctx_) {
         err = "qwen4 session: context full";
-        return false;
-    }
-    if (n_past_ + 1 > kDenseQsaLimit) {
-        err = "Qwen4 QSA sparse indexer selection is not implemented yet";
         return false;
     }
     const Model& m = *model_;
@@ -596,6 +665,7 @@ bool Session::forward(int token, float* logits, std::string& err) {
             }
         } else {
             if (!qsa_forward(m, l, mixed.data(), pos, state_[il].k_cache, state_[il].v_cache,
+                             state_[il].idx_raw_cache, state_[il].idx_pool_cache,
                              block_out.data(), err)) {
                 tokens_.pop_back();
                 return false;
