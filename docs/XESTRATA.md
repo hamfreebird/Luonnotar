@@ -1,9 +1,10 @@
 # XeStrata 默认后端（嵌入与 OpenAI 服务）
 
 > 状态（2026-12-26）：Inkling-2-mini 下载与 GGUF 审计已完成；固定
-> **XeStrata xe0.2.23-4** 源码已纳入仓库，A750/Windows 自编引擎已拿到
-> **262,144-token** 的 READY 服务，并完成非流式/流式真实生成。下文把实测
-> 配置与证据和尚未完成的验收分开写，避免把构建成功当成服务验收。
+> **XeStrata xe0.2.23-4** 源码已纳入仓库，A750/Windows 自编引擎的
+> **262,144 上下文服务可用，但完整的 262,144-token prompt 未验证（unverified）**。
+> 按用户 2026-12-26 的决定，完整 262K prompt 验证已取消；已实测范围与未验证边界
+> 分开记录如下。
 
 ## 目标与边界
 
@@ -51,6 +52,19 @@ python -m luonnotar serve-xestrata `
 - `--mock` 使用上游脚本引擎，只验证前端形状，不代表模型结果。
 - `--dry-run` 只生成 tokenizer/配置并打印命令。
 - 自编 runtime 没有打包 Python，所以当前要显式传 `--python` 与 `--runtime`。
+
+### 一键启动与日志（Windows）
+
+仓库根目录的 `start-inkling.bat` 封装了上面的命令。它先检查模型、自编引擎和
+XeStrata Python，再把时间戳上下文写入
+`<state-dir>/logs/context-<timestamp>.log`，把旧的 wrapper/engine 日志复制为
+`previous-<timestamp>-*.log`，最后用 PowerShell `Tee-Object` 把 stdout/stderr
+实时显示并写入 `<state-dir>/logs/start-<timestamp>.log`。窗口同时显示
+`inkling-server.out.log`、`xestrata-inkling-2-mini.log` 的路径。脚本用环境变量
+`LUONNOTAR_GGUF`、`LUONNOTAR_STATE_DIR`、`LUONNOTAR_RUNTIME`、
+`LUONNOTAR_XESTRATA_PYTHON`、`LUONNOTAR_HOST`、`LUONNOTAR_PORT`、
+`LUONNOTAR_PYTHON` 可覆盖默认路径/端口；额外参数会传给 `luonnotar`
+（例如 `start-inkling.bat --dry-run`）。`--dry-run` 已验证通过配置生成与日志路径。
 
 ## 为什么需要 A750 自编引擎与源码补丁
 
@@ -173,16 +187,24 @@ files` 表明启动时没有任何专家要靠模型文件的 page cache 回读�
 `reasoning_content` 字段。验收请求应设置 `thinking: {"type":"disabled"}` 或
 相应开关以拿到纯 content 答案。
 
-## 仍需完成的验收
+## 验证口径与未验证项（用户 2026-12-26 决定）
 
-- **完整 262,144-token prompt**：当前只验证了 `max_context=262144` 的容量和
-  11,021-token 长 prompt；还没有把 26 万 token 的 prompt 真正跑完。
-- 在完整 KV RAM 层（7.69 GiB）增长后验证没有 pagefile I/O、没有 SSD KV backing
-  文件和专家文件回读；当前启动计划与 11K prompt 只有 Tier1 16K tokens 的实测。
-- 交付前再跑一次 `temperature`、`top_p`、`stop` 的请求级测试和 system/assistant
-  多轮消息形状。
-- 顶部 README/CURRENT_DIRECTION 还是 12-25 的“下载中/未嵌入”文字，本次实测记录
-  以本文件为准，待验收完成后同步。
+- **“可用（但未验证）”**：服务在 `--context 262144` 下 READY，`/health`、
+  `/v1/models`、非流式与 `stream=true` 的 `/v1/chat/completions`（SSE 以
+  `data: [DONE]` 结束）、system/user 消息、`max_tokens`、`temperature`、`top_p`、
+  `stop` 字段的请求接受以及一次 11,021-token prompt 已实测。
+- **完整 262,144-token prompt 未验证**：第一次 261,021-token 请求在
+  **75,776 tokens**（10,240 VRAM + 65,536 Tier1）处发生 `device-lost`（HTTP 503）；
+  加入本地 `XESTRATA_ELASTIC_KV_PREGROW=1` 后越过了该边界，跑到 **90,624 /
+  261,021 tokens、5,984 秒**时，因为桌面 Explorer 发生一次
+  `Windows.UI.Xaml.dll / 0xc000027b` 崩溃（07:18:36，07:18:50 重启）且用户要求
+  停止 prompt 而终止。没有跑完 256K；用户随后取消完整 262K 验证。
+- 完整的 pagefile/零回读验收未完成：97 个 60 秒采样的系统 pagefile `CurrentUsage`
+  为 1,051–1,947 MB、`Page Writes/sec` 全为 0、峰值仍为 4,658 MB；可用内存
+  3,167–11,423 MiB；但没有完成完整 Tier1 读取，故该项保留 unverified。
+- 完整的 CPU/GPU 参数行为（例如非零 temperature/top_p 的数值效果、assistant 多轮、
+  stop 实际触发）没有做穷举测试；只验证了这些字段的请求可被接受与基本响应。
+- 上游 intel/llvm free+contrib 构建、full lint、CTest、跨 GPU 验证仍为 unverified。
 
 ## 不适用/已排除的路径
 

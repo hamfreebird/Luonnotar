@@ -1,8 +1,8 @@
 # Luonnotar
 
-> **Current status (2026-12-25):** Qwen4 development has stopped and is archived.
+> **Current status (2026-12-26):** Qwen4 development has stopped and is archived.
 > Luonnotar's active research target is now **Inkling-2-mini**
-> (`inkling-2-mini:26b-a5b`, currently downloading). Inference work now moves to an
+> (`inkling-2-mini:26b-a5b`, download complete and audited). Inference work now moves to an
 > **embedded XeStrata xe0.2.23-4 engine** as the default backend; no new
 > self-developed low-level kernels will be written for Inkling. The previous
 > self-developed backends for Qwen4, Mistral 5 Nano and Muse Glimmer 1.5 remain
@@ -13,16 +13,17 @@
 
 | Model | Status | Default/available inference path | Notes |
 | --- | --- | --- | --- |
-| **Inkling-2-mini** (`inkling-2-mini:26b-a5b`) | **Active research target** | XeStrata (only) | Downloading at `D:\Dev\Luonnotar\library-inkling-2-mini-26b-a5b`; do not disturb `ollama_dl`; 256K target, OpenAI-compatible text service first |
+| **Inkling-2-mini** (`inkling-2-mini:26b-a5b`) | **Active research target** | XeStrata (only) | Download complete and audited. The custom xe0.2.23-4 service is **usable but unverified** at a 262,144 context on the A750: basic OpenAI endpoints and an 11,021-token prompt were exercised; the full 262K prompt was not verified (verification cancelled by user decision). See [docs/XESTRATA.md](docs/XESTRATA.md). |
 | **Qwen4 35B-A3B** (Q4_K_M) | Archived, frozen | XeStrata default; archived self backend optional | Archive: `K:\models\Qwen4 35B-A3B` |
 | **Mistral 5 Nano 95B-A7B** (Q4_K_M) | Archived, frozen | XeStrata default; archived self backend optional | Archive: `K:\models\Mistral 5 nano` |
 | **Muse Glimmer 1.5 30B** (Q4_K / INT4) | Archived, frozen | XeStrata default; archived self backend optional | Archive: `K:\models\Muse Glimmer 1.5` |
 
-**Luonnotar lists and supports only these four models.** The XeStrata embedding is
-not yet implemented, the Inkling download is not yet complete, and no
-Luonnotar/XeStrata result for Inkling exists. Direction statements are not
-validation results, and historical Qwen4/Mistral/Muse numbers are not current
-four-model performance claims.
+**Luonnotar lists and supports only these four models.** The XeStrata embedding
+starts and generates text at a 262,144 context configuration; per the user's
+2026-12-26 decision the full 262K prompt verification is cancelled and the
+service is recorded as **usable but unverified**. See
+[docs/XESTRATA.md](docs/XESTRATA.md). Historical Qwen4/Mistral/Muse numbers are
+not current four-model performance claims.
 
 ## Current direction
 
@@ -38,12 +39,13 @@ four-model performance claims.
   - [Qwen4 archive README](<K:/models/Qwen4 35B-A3B/README_ARCHIVE.md>)
   - [Mistral 5 Nano archive README](<K:/models/Mistral 5 nano/README_ARCHIVE.md>)
   - [Muse Glimmer 1.5 archive README](<K:/models/Muse Glimmer 1.5/README_ARCHIVE.md>)
-- **Order of work:** archiving and documentation updates are complete; once the
-  Inkling download finishes, proceed directly to the 256K XeStrata embedding and
-  OpenAI-compatible text service. Source-embedding preparation may proceed meanwhile
-  without touching the download. Memory rules: active parameters in VRAM, the rest
-  in RAM; KV/state prefers VRAM and may spill to RAM; never read SSD/model files
-  during inference and never use the pagefile; correctness/usability before speed.
+- **Order of work:** archiving, download/audit, the A750 custom engine and the
+  256K READY service are complete. The 262,144-context service is **usable but
+  unverified**; full 262K prompt verification was cancelled by the user.
+  `start-inkling.bat` at the repository root starts the service with detailed logs.
+  Memory rules: active parameters in VRAM, the rest in RAM; KV/state prefers VRAM
+  and may spill to RAM; never read SSD/model files during inference and never use
+  the pagefile; correctness/usability before speed.
 
 ## How to read this repository
 

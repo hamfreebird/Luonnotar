@@ -15,6 +15,13 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
   all 2,256 non-VRAM experts plus the 35-slot prompt lend region in pinned
   host RAM (0.00 GiB read from the model file), and its Elastic KV plan has
   Tier2(NVMe SSD)=0 pages.
+- `start-inkling.bat` at the repository root starts the Inkling service and
+  writes a timestamped console transcript, a run-context record and copies of
+  the wrapper/engine logs under `<state-dir>/logs`.
+- Per the user's 2026-12-26 decision, the 262,144-context service is recorded
+  as **usable but unverified** for the full-length prompt.  The full 261,021-
+  token run was cancelled after reaching 90,624 tokens because of a desktop
+  Explorer XAML crash (not reproduced as a GPU/memory event).
 
 ### Fixed
 
@@ -27,6 +34,10 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
 - FileExpertSource's pinned, mapped host-USM expert complement now reports
   itself kernel-readable, so `--pcie-frac 1` can use PCIe RAM→VRAM expert
   copies instead of falling back to CPU expert computation.
+- Elastic KV Tier1 growth at 10,240 + 65,536 = 75,776 tokens reproducibly
+  hit a device-lost boundary; the local `XESTRATA_ELASTIC_KV_PREGROW=1`
+  switch allocates the full planned Tier1 on first use, and the 11,021-token
+  prompt then exercises the full 262,144-token allocation.
 
 ### Changed
 

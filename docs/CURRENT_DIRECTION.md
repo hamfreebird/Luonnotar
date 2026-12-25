@@ -17,15 +17,16 @@ Luonnotar 只登记/支持下面四个模型；其他模型不在本项目的支
 
 | 模型 | 当前状态 | 默认/可用推理路径 | 说明 |
 | --- | --- | --- | --- |
-| **Inkling-2-mini**（`inkling-2-mini:26b-a5b`） | 活跃研究目标 | XeStrata（唯一路线） | 下载完成并审计；A750 自编 xe0.2.23-4 的 262,144 上下文服务已 READY 并实测基本生成；完整验收见 docs/XESTRATA.md |
+| **Inkling-2-mini**（`inkling-2-mini:26b-a5b`） | 活跃研究目标 | XeStrata（唯一路线） | 下载完成并审计；A750 自编 xe0.2.23-4 的 262,144 上下文服务**可用（但未验证）**；完整 262K prompt 按用户决定取消验证，见 docs/XESTRATA.md |
 | **Qwen4 35B-A3B**（Q4_K_M） | 已归档、冻结 | XeStrata 默认；旧自研后端可选（冻结） | 不再开发 Qwen4；归档在 `K:\models\Qwen4 35B-A3B` |
 | **Mistral 5 Nano 95B-A7B**（Q4_K_M） | 已归档、冻结 | XeStrata 默认；旧自研后端可选（冻结） | 归档在 `K:\models\Mistral 5 nano` |
 | **Muse Glimmer 1.5 30B**（Q4_K / INT4） | 已归档、冻结 | XeStrata 默认；旧自研后端可选（冻结） | 归档在 `K:\models\Muse Glimmer 1.5` |
 
-XeStrata 已嵌入 Luonnotar 并完成 256K 基本服务验证，但完整 256K prompt 与内存
-零回读/零 pagefile 的最终验收仍在进行，详见 [XESTRATA.md](XESTRATA.md)。旧自研引擎
-只对上述旧三个模型有历史实现，且 Qwen4 自研实现随 Qwen4 一起冻结，不再主动修复或
-优化。Inkling 不新增自研底层引擎。
+XeStrata 已嵌入 Luonnotar，262,144 上下文配置**可用（但未验证）**：基本服务、
+11,021-token prompt 与启动/内存计划已实测；按用户 2026-12-26 的决定，完整 262K
+prompt 取消验证。详见 [XESTRATA.md](XESTRATA.md)。旧自研引擎只对上述旧三个模型有
+历史实现，且 Qwen4 自研实现随 Qwen4 一起冻结，不再主动修复或优化。Inkling 不新增
+自研底层引擎。
 
 ## 3. 已确认的决定
 
@@ -79,8 +80,10 @@ XeStrata 已嵌入 Luonnotar 并完成 256K 基本服务验证，但完整 256K 
 - XeStrata xe0.2.23-4 完整源码已纳入 `third_party/XeStrata-xe0.2.23-4`；
   自编 A750 引擎（含 IQ4_NL gate/up 补丁、FileExpertSource 可读补丁）已以 262,144
   上下文 READY。`/health`、`/v1/models`、非流式/流式短生成、11,021-token 长 prompt
-  已通过；Elastic KV 在实测中只启用 VRAM+RAM 层。完整 26 万 token prompt、最终
-  pagefile/零回读验收仍在进行，见 [XESTRATA.md](XESTRATA.md)。
+  已通过；Elastic KV 在实测中只启用 VRAM+RAM 层。**完整 262K prompt 未验证**：
+  首轮在 75,776 tokens 遇到 device-lost；预分配后已跑过 76,288、到 90,624 tokens
+  后按用户要求停止。项目将该服务标记为“可用（但未验证）”，详见
+  [XESTRATA.md](XESTRATA.md)。
 - Inkling GGUF 已审计：inkling2_loop、24 层、128 experts/top-8、原生上下文
   1,048,576；专家为 IQ4_NL，主体为 Q8_0。
 - 旧自研后端（Qwen4 CPU/SYCL 参考、Mistral 5 nano、Muse Glimmer 1.5）不构成
