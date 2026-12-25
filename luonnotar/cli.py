@@ -450,6 +450,8 @@ def cmd_serve_xestrata(args) -> int:
         resident_budget_gib=args.resident_budget_gib,
         kv_resident=args.kv_resident,
         kv=args.kv,
+        prefill=args.prefill,
+        spec=args.spec,
         qsa_indexer=args.qsa_indexer,
         draft=args.draft,
         pcie_frac=args.pcie_frac,
@@ -544,9 +546,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="GiB of non-VRAM expert weights pinned in RAM (must cover all non-VRAM weights)")
     p.add_argument("--kv-resident", default="auto",
                    help="XeStrata --kv-resident value (auto, off, or a cell count)")
-    p.add_argument("--kv", help="optional XeStrata KV format override")
+    p.add_argument("--kv", default="int8", help="XeStrata KV format override (default int8)")
     p.add_argument("--qsa-indexer", help="external Inkling QSA indexer sidecar")
     p.add_argument("--draft", default="off", help="XeStrata drafting mode (default off for first service)")
+    p.add_argument("--prefill", type=int, default=64, help="XeStrata prompt chunk size (default 64)")
+    p.add_argument("--spec", type=int, default=0, help="XeStrata speculative window size (default 0: off)")
     p.add_argument("--pcie-frac", type=float, default=1.0,
                    help="share of VRAM-tier expert misses moved over PCIe (default 1: no CPU expert compute)")
     p.add_argument("--prefill-cpu-share", type=float, default=0.0,

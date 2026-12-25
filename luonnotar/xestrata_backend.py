@@ -125,7 +125,9 @@ def build_engine_args(
     resident_experts: bool = True,
     resident_budget_gib: float | None = None,
     kv_resident: str | None = "auto",
-    kv: str | None = None,
+    kv: str | None = "int8",
+    prefill: int | None = 64,
+    spec: int | None = 0,
     qsa_indexer: str | os.PathLike[str] | None = None,
     draft: str = "off",
     pcie_frac: float | None = 1.0,
@@ -150,6 +152,10 @@ def build_engine_args(
         args += ["--kv-resident", str(kv_resident)]
     if kv:
         args += ["--kv", str(kv)]
+    if prefill is not None:
+        args += ["--prefill", str(int(prefill))]
+    if spec is not None:
+        args += ["--spec", str(int(spec))]
     if qsa_indexer:
         args += ["--qsa-indexer", str(Path(qsa_indexer).expanduser().resolve()), "--qsa", "on"]
     if draft:
@@ -218,6 +224,8 @@ def build_config(
     resident_budget_gib: float | None = None,
     kv_resident: str | None = "auto",
     kv: str | None = None,
+    prefill: int | None = 64,
+    spec: int | None = 0,
     qsa_indexer: str | os.PathLike[str] | None = None,
     draft: str = "off",
     pcie_frac: float | None = 1.0,
@@ -231,6 +239,8 @@ def build_config(
         resident_budget_gib=resident_budget_gib,
         kv_resident=kv_resident,
         kv=kv,
+        prefill=prefill,
+        spec=spec,
         qsa_indexer=qsa_indexer,
         draft=draft,
         pcie_frac=pcie_frac,
@@ -299,6 +309,12 @@ def server_environment(state_dir: Path) -> dict[str, str]:
     # XESTRATA_NO_XMX=1 selects the SIMD/DP4a path.  The first service has no
     # speed gate, so prefer the path that starts and answers correctly.
     env.setdefault("XESTRATA_NO_XMX", "1")
+    # The A750 recipe that reached a working OpenAI service (2026-12-17):
+    # Level Zero v2 avoids a Windows adapter crash; the two tune switches avoid
+    # IGC/MmvqRow2Kernel stalls and prefill device_lost.
+    env.setdefault("SYCL_UR_USE_LEVEL_ZERO_V2", "1")
+    env.setdefault("XESTRATA_MMVQ_TUNE", "0")
+    env.setdefault("XESTRATA_PREFILL_MMQ", "0")
     return env
 
 
@@ -316,7 +332,9 @@ def prepare(
     port: int = 8095,
     resident_budget_gib: float | None = None,
     kv_resident: str | None = "auto",
-    kv: str | None = None,
+    kv: str | None = "int8",
+    prefill: int | None = 64,
+    spec: int | None = 0,
     qsa_indexer: str | os.PathLike[str] | None = None,
     draft: str = "off",
     pcie_frac: float | None = 1.0,
@@ -357,6 +375,8 @@ def prepare(
         resident_budget_gib=resident_budget_gib,
         kv_resident=kv_resident,
         kv=kv,
+        prefill=prefill,
+        spec=spec,
         qsa_indexer=qsa_indexer,
         draft=draft,
         pcie_frac=pcie_frac,

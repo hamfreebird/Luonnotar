@@ -69,6 +69,12 @@ Windows Intel Arc 上另有一个 XMX batched prefill 内核构建失败的报�
 桥接默认设置 `XESTRATA_NO_XMX=1` 走 SIMD/DP4a 路径。A750 上 XMX 路径若恢复，
 可以用 `--pcie-frac` 等参数另行评估；首版服务优先能启动、能正确回答，不设速度门槛。
 
+另外，公开的 A750 成功运行记录把以下环境变量列为必要：`SYCL_UR_USE_LEVEL_ZERO_V2=1`
+（绕开 Windows Level Zero v1 适配器崩溃）、`XESTRATA_MMVQ_TUNE=0`（跳过 IGC 在
+MmvqRow2Kernel 上的卡死）和 `XESTRATA_PREFILL_MMQ=0`（避免 prefill 的
+device_lost）。桥接现在默认设置这三个变量；它们实际是否足以让本机本模型就绪，
+仍需以服务日志为准。
+
 ## 配置如何落实内存约束
 
 桥接命令把以下引擎参数写入 XeStrata 配置（见 `build_engine_args`）：
@@ -78,6 +84,9 @@ Windows Intel Arc 上另有一个 XMX batched prefill 内核构建失败的报�
   VRAM 的权重都要求在 RAM 常驻；**不**传 `--mmap-experts`。
 - `--kv-resident auto`：KV 放不下的部分放 RAM，不做 SSD KV 流。
 - `--draft off`：首个服务不做 MTP/投机草稿，减少额外模型状态。
+- 首版默认 `--kv int8 --prefill 64 --spec 0`：沿用 A750 成功运行日志里的稳定
+  int8 KV 配置（避免某些低比特 KV 融合内核在 A750 上要求 FP64 的路径）；prefill
+  用较小的 64-token chunk，首版关闭投机窗口（因此不需要 expert profile）。
 - 默认 `--pcie-frac 1` 与 `--prefill-cpu-share 0`：VRAM 专家 tier 未命中的本轮激活
   专家走 PCIe 搬到 GPU，而不让 CPU 专家池在 RAM 里计算；这是“本轮激活参数在
   VRAM”目标在 XeStrata 运行时上的对应配置，实际行为仍需 Inkling 实测确认。

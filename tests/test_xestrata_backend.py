@@ -14,6 +14,9 @@ def test_engine_args_keep_weights_off_ssd_and_context_256k(tmp_path):
     assert "--resident-experts" in args
     assert args[args.index("--resident-budget-gib") + 1] == "22"
     assert args[args.index("--kv-resident") + 1] == "auto"
+    assert args[args.index("--kv") + 1] == "int8"
+    assert args[args.index("--prefill") + 1] == "64"
+    assert args[args.index("--spec") + 1] == "0"
     assert args[args.index("--draft") + 1] == "off"
     assert args[args.index("--pcie-frac") + 1] == "1"
     assert args[args.index("--prefill-cpu-share") + 1] == "0"
@@ -58,4 +61,7 @@ def test_server_environment_sets_writable_temp(tmp_path):
     assert env["TMP"] == str(tmp_path / "tmp")
     assert env["XESTRATA_HC_PREFILL_FUSE"] == "0"
     assert env["XESTRATA_NO_XMX"] == "1"
+    assert env["SYCL_UR_USE_LEVEL_ZERO_V2"] == "1"
+    assert env["XESTRATA_MMVQ_TUNE"] == "0"
+    assert env["XESTRATA_PREFILL_MMQ"] == "0"
     assert (tmp_path / "tmp").is_dir()
