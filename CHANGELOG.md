@@ -4,6 +4,30 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
 
 ## [Unreleased] - 2026-12-25
 
+### Added
+
+- Inkling-2-mini GGUF download and audit completed (17,627,940,768 bytes,
+  SHA-256 `cbdf3fa9…a81af4`, `inkling2_loop`, 128 experts/top-8, native
+  1,048,576-token context).
+- A real `serve-xestrata` 262,144-token service reached READY on the A750:
+  `/health`, `/v1/models`, non-stream/stream chat completions and an
+  11,021-token prompt were exercised.  The 256K default configuration keeps
+  all 2,256 non-VRAM experts plus the 35-slot prompt lend region in pinned
+  host RAM (0.00 GiB read from the model file), and its Elastic KV plan has
+  Tier2(NVMe SSD)=0 pages.
+
+### Fixed
+
+- A750/XeStrata xe0.2.23-4 source build with oneAPI 2026.2: accept IntelLLVM,
+  restore picojson, avoid FP64 in the kv_i4r lambda, trim QSA shapes, and
+  enable IQ4_NL gate/up experts (type 20) for the downloaded GGUF.
+- SYCL's default persistent-cache directory was unwritable in the desktop
+  sandbox; `OSUtil::makeDir` then spun on `NtCreateFile`.  The bridge now puts
+  the SYCL cache under the writable state directory.
+- FileExpertSource's pinned, mapped host-USM expert complement now reports
+  itself kernel-readable, so `--pcie-frac 1` can use PCIe RAM→VRAM expert
+  copies instead of falling back to CPU expert computation.
+
 ### Changed
 
 - Qwen4 development stopped and the Qwen4 model/Luonnotar snapshot was archived to

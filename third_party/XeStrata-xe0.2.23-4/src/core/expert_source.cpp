@@ -4559,6 +4559,20 @@ bool FileExpertSource::pcie_layer(int64_t layer) const {
     return device_alias(layer, 0) != nullptr;
 }
 
+bool FileExpertSource::make_kernel_readable(std::string& err) {
+    // Luonnotar local patch (2026-12-26): the budgeted resident complement is
+    // allocated with sycl::malloc_host (host USM), and device_alias() returns
+    // its device-visible pointer.  That memory is already readable by kernels;
+    // the base-class stub made --pcie-frac 1 reject every FileExpertSource and
+    // send every missed expert to the CPU.  Keep the check strict: only claim
+    // readability when a pinned, mapped alias actually exists.
+    if (complement_ready_ && complement_pinned_ &&
+        (complement_device_ != nullptr || !complement_chunks_.empty()))
+        return true;
+    err = "the resident expert cache complement is not pinned and mapped";
+    return false;
+}
+
 uint64_t FileExpertSource::unpin_under_pressure(uint64_t target_bytes, std::string& out_note) {
     sync_and_clear_cold_backups();
     out_note.clear();

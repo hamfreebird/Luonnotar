@@ -1,7 +1,7 @@
 # Luonnotar
 
-> **当前状态（2026-12-25）：** Qwen4 模型开发已停止并归档；Luonnotar 的活跃研究目标转向
-> **Inkling-2-mini（`inkling-2-mini:26b-a5b`，正在下载）**。推理路径转向**完整嵌入
+> **当前状态（2026-12-26）：** Qwen4 模型开发已停止并归档；Luonnotar 的活跃研究目标转向
+> **Inkling-2-mini（`inkling-2-mini:26b-a5b`，下载完成，已审计）**。推理路径转向**完整嵌入
 > XeStrata xe0.2.23-4 引擎**，作为默认后端；不再为 Inkling 新写自研底层内核。
 > Qwen4 / Mistral 5 Nano / Muse Glimmer 1.5 的旧自研底层引擎保留为**可选后端**。
 > 完整需求基线见 [docs/CURRENT_DIRECTION.md](docs/CURRENT_DIRECTION.md)。
@@ -10,19 +10,20 @@
 
 | 模型 | 状态 | 默认/可用推理路径 | 说明 |
 | --- | --- | --- | --- |
-| **Inkling-2-mini**（`inkling-2-mini:26b-a5b`） | **活跃研究目标** | XeStrata（唯一路线） | 下载目录 `D:\Dev\Luonnotar\library-inkling-2-mini-26b-a5b`；下载中，不触碰 `ollama_dl`；目标 256K，先交付 OpenAI 兼容文本服务 |
+| **Inkling-2-mini**（`inkling-2-mini:26b-a5b`） | **活跃研究目标** | XeStrata（唯一路线） | 下载完成并审计；自编 xe0.2.23-4 在 A750 上已以 262,144 上下文 READY，基本 OpenAI 文本接口与短生成已实测；完整验收见 [docs/XESTRATA.md](docs/XESTRATA.md) |
 | **Qwen4 35B-A3B**（Q4_K_M） | 已归档、冻结 | XeStrata 默认；旧自研后端可选（冻结） | 归档：`K:\models\Qwen4 35B-A3B` |
 | **Mistral 5 Nano 95B-A7B**（Q4_K_M） | 已归档、冻结 | XeStrata 默认；旧自研后端可选（冻结） | 归档：`K:\models\Mistral 5 nano` |
 | **Muse Glimmer 1.5 30B**（Q4_K / INT4） | 已归档、冻结 | XeStrata 默认；旧自研后端可选（冻结） | 归档：`K:\models\Muse Glimmer 1.5` |
 
-**Luonnotar 只登记/支持以上四个模型。** Inkling-2-mini 的 XeStrata 嵌入尚未实现，
-Inkling 下载尚未完成，目前没有 Luonnotar/XeStrata 的 Inkling 结果；不要将方向性
-描述当成已验证能力，也不要将旧的 Qwen4/Mistral/Muse 数字当成四模型当前性能。
+**Luonnotar 只登记/支持以上四个模型。** Inkling-2-mini 的 XeStrata 嵌入已经能
+以 262,144 上下文启动并生成文本；完整 256K prompt、pagefile/SSD 零访问的最终
+验收仍在进行，详见 [docs/XESTRATA.md](docs/XESTRATA.md)。不要把旧的
+Qwen4/Mistral/Muse 数字当成四模型当前性能。
 
 ## 当前方向
 
-- **XeStrata 默认后端**：固定本地源码 `D:\Dev\Luonnotar\XeStrata-xe0.2.23-4`
-  （`xe0.2.23-4`），以嵌入式源码/库的方式纳入 Luonnotar 工程；Luonnotar 负责模型
+- **XeStrata 默认后端**：固定本地源码 `third_party/XeStrata-xe0.2.23-4`
+  （`xe0.2.23-4`，来源见 `LUONNOTAR_VENDOR.md`）；Luonnotar 负责模型
   清单、前端接口、测试、基准与文档。
 - **自研后端可选**：旧 Qwen4 / Mistral 5 Nano / Muse Glimmer 1.5 的自研实现保留为
   显式可选后端（目标行为是默认 XeStrata，显式开关切回 `self`）；具体 CLI/配置字段
@@ -31,8 +32,8 @@ Inkling 下载尚未完成，目前没有 Luonnotar/XeStrata 的 Inkling 结果�
   - [Qwen4 归档说明](<K:/models/Qwen4 35B-A3B/README_ARCHIVE.md>)
   - [Mistral 5 Nano 归档说明](<K:/models/Mistral 5 nano/README_ARCHIVE.md>)
   - [Muse Glimmer 1.5 归档说明](<K:/models/Muse Glimmer 1.5/README_ARCHIVE.md>)
-- **当前执行顺序**：归档与文档改造已完成；**Inkling 下载完成后直接推进 256K
-  XeStrata 嵌入与 OpenAI 兼容文本服务**。下载完成前可做源码嵌入准备，不触碰下载。
+- **当前执行顺序**：归档、文档改造、Inkling 下载/审计、A750 自编引擎与 256K
+  READY 服务已完成；正在完成完整 256K 长上下文与内存约束的最终验收。
   内存口径：激活参数全在 VRAM，其余参数在 RAM；KV/state 优先 VRAM、可溢到 RAM；
   全程不读 SSD/模型文件、不用 pagefile；初步不设速度门槛。
 

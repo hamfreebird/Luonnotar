@@ -14,12 +14,16 @@ def test_engine_args_keep_weights_off_ssd_and_context_256k(tmp_path):
     assert "--resident-experts" in args
     assert args[args.index("--resident-budget-gib") + 1] == "22"
     assert args[args.index("--kv-resident") + 1] == "auto"
-    assert args[args.index("--kv") + 1] == "int8"
+    assert args[args.index("--kv") + 1] == "q4_0"
     assert "--prefill" not in args  # qwen4exp-only option; rejected for Inkling
     assert args[args.index("--spec") + 1] == "0"
     assert args[args.index("--draft") + 1] == "off"
     assert args[args.index("--pcie-frac") + 1] == "1"
     assert args[args.index("--prefill-cpu-share") + 1] == "0"
+    assert args[args.index("--conversation-cache-mib") + 1] == "0"
+    assert args[args.index("--prompt-chunk") + 1] == "128"
+    assert args[args.index("--adapt-every") + 1] == "0"
+    assert args[args.index("--adapt-swaps") + 1] == "0"
     assert "--qsa" in args and args[args.index("--qsa") + 1] == "on"
 
 
@@ -59,7 +63,13 @@ def test_server_environment_sets_writable_temp(tmp_path):
     env = server_environment(tmp_path)
     assert env["TEMP"] == str(tmp_path / "tmp")
     assert env["TMP"] == str(tmp_path / "tmp")
+    assert env["SYCL_CACHE_DIR"] == str(tmp_path / "sycl-cache")
     assert env["SYCL_UR_USE_LEVEL_ZERO_V2"] == "1"
     assert env["XESTRATA_MMVQ_TUNE"] == "0"
     assert env["XESTRATA_PREFILL_MMQ"] == "0"
+    assert env["ZES_ENABLE_SYSMAN"] == "1"
+    assert env["UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS"] == "1"
+    assert env["XESTRATA_ELASTIC_KV_SSD"] == "1"
+    assert env["XESTRATA_RAM_HEADROOM_MIB"] == "7168"
+    assert env["XESTRATA_EXCHANGE_ROTATE"] == "0"
     assert (tmp_path / "tmp").is_dir()

@@ -6,7 +6,7 @@
 ## 1. 一句话状态
 
 - **Qwen4 开发已停止并归档。**
-- **活跃研究目标是 `inkling-2-mini:26b-a5b`（正在下载）。**
+- **活跃研究目标是 `inkling-2-mini:26b-a5b`（下载完成并审计）。**
 - **推理路径转向复用 XeStrata 推理引擎；不再为 Inkling 新写自研底层内核。**
 - **XeStrata 以本地固定源码 `xe0.2.23-4` 完整嵌入 Luonnotar 工程，作为默认后端。**
 - **旧自研底层引擎保留为可选后端，供此前模型和归档复现使用。**
@@ -17,14 +17,15 @@ Luonnotar 只登记/支持下面四个模型；其他模型不在本项目的支
 
 | 模型 | 当前状态 | 默认/可用推理路径 | 说明 |
 | --- | --- | --- | --- |
-| **Inkling-2-mini**（`inkling-2-mini:26b-a5b`） | 活跃研究目标 | XeStrata（唯一路线） | 下载进行中；不触碰 `ollama_dl` 进程，不对未完成文件下结论 |
+| **Inkling-2-mini**（`inkling-2-mini:26b-a5b`） | 活跃研究目标 | XeStrata（唯一路线） | 下载完成并审计；A750 自编 xe0.2.23-4 的 262,144 上下文服务已 READY 并实测基本生成；完整验收见 docs/XESTRATA.md |
 | **Qwen4 35B-A3B**（Q4_K_M） | 已归档、冻结 | XeStrata 默认；旧自研后端可选（冻结） | 不再开发 Qwen4；归档在 `K:\models\Qwen4 35B-A3B` |
 | **Mistral 5 Nano 95B-A7B**（Q4_K_M） | 已归档、冻结 | XeStrata 默认；旧自研后端可选（冻结） | 归档在 `K:\models\Mistral 5 nano` |
 | **Muse Glimmer 1.5 30B**（Q4_K / INT4） | 已归档、冻结 | XeStrata 默认；旧自研后端可选（冻结） | 归档在 `K:\models\Muse Glimmer 1.5` |
 
-这里的“XeStrata 默认”是当前已确认的后端设计目标；XeStrata 尚未完成嵌入 Luonnotar
-工程，不能把它写成已经验收的运行时。旧自研引擎只对上述旧三个模型有历史实现，且
-Qwen4 自研实现随 Qwen4 一起冻结，不再主动修复或优化。Inkling 不新增自研底层引擎。
+XeStrata 已嵌入 Luonnotar 并完成 256K 基本服务验证，但完整 256K prompt 与内存
+零回读/零 pagefile 的最终验收仍在进行，详见 [XESTRATA.md](XESTRATA.md)。旧自研引擎
+只对上述旧三个模型有历史实现，且 Qwen4 自研实现随 Qwen4 一起冻结，不再主动修复或
+优化。Inkling 不新增自研底层引擎。
 
 ## 3. 已确认的决定
 
@@ -37,15 +38,15 @@ Qwen4 自研实现随 Qwen4 一起冻结，不再主动修复或优化。Inkling
      `archive/qwen4-2026-12-25`（提交 `684fec2`），其父提交为
      `b1c3929`；master 继续用于新方向。该 WIP 未验证，不代表成果。
 2. **新方向与后端**
-   - XeStrata 版本固定为本地完整源码目录 `D:\Dev\Luonnotar\XeStrata-xe0.2.23-4`
+   - XeStrata 版本固定为仓库内完整源码 `third_party/XeStrata-xe0.2.23-4`
      （`xe0.2.23-4`）。
    - 接入方式为**完整嵌入 Luonnotar 工程**，默认后端由 XeStrata 提供；Luonnotar 保留
      模型清单、前端、测试、基准和文档职责。
    - 旧自研后端保留，作为显式可选后端（目标为默认 XeStrata，使用显式开关切回
      self；具体 CLI/配置字段在嵌入实现时落地）。
 3. **Inkling**
-   - 当前下载目录：`D:\Dev\Luonnotar\library-inkling-2-mini-26b-a5b`。
-   - 下载进程/文件不被终止、重启或修改；完成后仍留在 D: 目录。
+   - 下载目录：`D:\Dev\Luonnotar\library-inkling-2-mini-26b-a5b`；下载已完成
+     （17,627,940,768 字节，SHA-256 cbdf3fa9…a81af4），原文件保持不动。
    - 归档与文档改造已完成并上报；用户进一步明确：**Inkling 下载完成后直接推进
      256K 目标与 XeStrata 嵌入，无需再次询问确认**；下载完成前不触碰下载进程/文件，
      可先做 XeStrata 源码嵌入准备。
@@ -75,11 +76,13 @@ Qwen4 自研实现随 Qwen4 一起冻结，不再主动修复或优化。Inkling
 
 - 归档前的 Qwen4 自研研究没有达到严格 16K/128K 速度目标、QSA sparse 设备路径或
   top-1≥99% 门禁；详见归档报告和 `MoE/reports`。
-- XeStrata xe0.2.23-4 完整源码已纳入 `third_party/XeStrata-xe0.2.23-4`，
-  `luonnotar serve-xestrata` 桥接已实现配置生成/tokenizer 抽取和上游 OpenAI 服务
-  启动入口（见 [XESTRATA.md](XESTRATA.md)）；实际 XeStrata 引擎与 Inkling 推理仍未
-  验证。
-- Inkling 模型尚未下载完成，未进行本地 GGUF 审计、XeStrata 运行或速度验证。
+- XeStrata xe0.2.23-4 完整源码已纳入 `third_party/XeStrata-xe0.2.23-4`；
+  自编 A750 引擎（含 IQ4_NL gate/up 补丁、FileExpertSource 可读补丁）已以 262,144
+  上下文 READY。`/health`、`/v1/models`、非流式/流式短生成、11,021-token 长 prompt
+  已通过；Elastic KV 在实测中只启用 VRAM+RAM 层。完整 26 万 token prompt、最终
+  pagefile/零回读验收仍在进行，见 [XESTRATA.md](XESTRATA.md)。
+- Inkling GGUF 已审计：inkling2_loop、24 层、128 experts/top-8、原生上下文
+  1,048,576；专家为 IQ4_NL，主体为 Q8_0。
 - 旧自研后端（Qwen4 CPU/SYCL 参考、Mistral 5 nano、Muse Glimmer 1.5）不构成
   Inkling 的自研引擎承诺。
 

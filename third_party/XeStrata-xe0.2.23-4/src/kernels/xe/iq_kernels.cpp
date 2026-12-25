@@ -1712,6 +1712,11 @@ void launch_gu_rows(sycl::queue& q, int ty, size_t cg, const unsigned long long*
         EDGE_GU_TYPE(6); EDGE_GU_TYPE(2); EDGE_GU_TYPE(3); EDGE_GU_TYPE(14); EDGE_GU_TYPE(10); EDGE_GU_TYPE(11);
         EDGE_GU_TYPE(144); EDGE_GU_TYPE(145); EDGE_GU_TYPE(146); EDGE_GU_TYPE(147); EDGE_GU_TYPE(148); EDGE_GU_TYPE(149);
         EDGE_GU_TYPE(40);
+        // Luonnotar local patch (2026-12-26): Inkling-2-mini's downloaded
+        // GGUF has IQ4_NL gate/up experts.  Split<20>, Fmt<20> and the
+        // fixed-point dot already exist for the down projection; the
+        // gate/up dispatch and support check omitted type 20.
+        EDGE_GU_TYPE(20);
         default: throw core::DeviceError("native_expert_grouped: gate/up type " + std::to_string(ty));
     }
 #undef EDGE_GU_TYPE
@@ -4366,10 +4371,11 @@ bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_
     // down rows) for both
     if (gu_type == 30 || d_type == 30)   // BF16 (native_expert_grouped_bf16): both sides, rows of whole value pairs
         return gu_type == 30 && d_type == 30 && n_embd > 0 && n_ff > 0 && n_embd % 32 == 0 && n_ff % 32 == 0;
-    const bool gu = in_iq_gemm(gu_type) ? gu_type != 20
+    const bool gu = gu_type == 20 ||             // Luonnotar: IQ4_NL gate/up, EDGE_GU_TYPE(20) below
+                    (in_iq_gemm(gu_type) ? gu_type != 20
                                         : gu_type == 12 || gu_type == 13 || gu_type == 14 || gu_type == 8 ||
                                           gu_type == 6 || gu_type == 2 || gu_type == 3 || gu_type == 10 || gu_type == 11 ||
-                                          gu_type == nvfp4::kType;
+                                          gu_type == nvfp4::kType);
     const bool d = d_type == 20 || d_type == 23 || d_type == 42 || d_type == 6 || d_type == 7 || d_type == 8 ||
                    d_type == nvfp4::kType ||
                    d_type == 2 || d_type == 3 || d_type == 14 || d_type == 10 || d_type == 11 || d_type == 12 ||

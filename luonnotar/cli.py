@@ -546,7 +546,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="GiB of non-VRAM expert weights pinned in RAM (must cover all non-VRAM weights)")
     p.add_argument("--kv-resident", default="auto",
                    help="XeStrata --kv-resident value (auto, off, or a cell count)")
-    p.add_argument("--kv", default="int8", help="XeStrata KV format override (default int8)")
+    p.add_argument("--kv", default="q4_0", help="XeStrata KV format override (default q4_0; Inkling loop uses FP16 KV)")
     p.add_argument("--qsa-indexer", help="external Inkling QSA indexer sidecar")
     p.add_argument("--draft", default="off", help="XeStrata drafting mode (default off for first service)")
     p.add_argument("--prefill", type=int, default=None,

@@ -125,7 +125,7 @@ def build_engine_args(
     resident_experts: bool = True,
     resident_budget_gib: float | None = None,
     kv_resident: str | None = "auto",
-    kv: str | None = "int8",
+    kv: str | None = "q4_0",
     prefill: int | None = None,
     spec: int | None = 0,
     qsa_indexer: str | os.PathLike[str] | None = None,
@@ -170,6 +170,21 @@ def build_engine_args(
         args += ["--pcie-frac", f"{float(pcie_frac):g}"]
     if prefill_cpu_share is not None:
         args += ["--prefill-cpu-share", f"{float(prefill_cpu_share):g}"]
+    # Inkling-2-mini's loop engine stores its global KV in FP16 and does not
+    # implement the generic --kv-resident path.  The 256K working set on this
+    # 8GB/32GB machine therefore uses the opt-in Elastic KV planner and keeps
+    # only its hot prefix in VRAM; the rest goes to host RAM.  The planner
+    # reports Tier2 (NVMe SSD) = 0 tok with the settings below.
+    #   --prompt-chunk 128 limits the optional prompt lend region to 35 slots
+    #   (0.18 GiB, all backed in RAM), --adapt-every 0 removes the ~0.76 GiB exchange
+    #   buffer when RAM is needed for the KV host tier, and the 0 MiB
+    #   conversation cache leaves RAM for weights/KV.
+    args += [
+        "--conversation-cache-mib", "0",
+        "--prompt-chunk", "128",
+        "--adapt-every", "0",
+        "--adapt-swaps", "0",
+    ]
     args += [str(a) for a in extra_args]
     return args
 
@@ -298,12 +313,35 @@ def server_environment(state_dir: Path) -> dict[str, str]:
     env["TEMP"] = str(tmp)
     env["TMP"] = str(tmp)
     env["PYTHONUTF8"] = "1"
+    # oneAPI's persistent kernel cache must be on a writable path.  The
+    # default under LocalAppData is not writable from this sandboxed child
+    # process; SYCL then loops in OSUtil::makeDir (observed via DbgHelp
+    # stackwalk on xe0.2.23-4, 2026-12-26).  Keep the cache with the state.
+    cache = state_dir / "sycl-cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    env.setdefault("SYCL_CACHE_DIR", str(cache))
     # The A750 recipe that reached a working OpenAI service (2026-12-17):
     # Level Zero v2 avoids a Windows adapter crash; the two tune switches avoid
     # IGC/MmvqRow2Kernel stalls and prefill device_lost.
     env.setdefault("SYCL_UR_USE_LEVEL_ZERO_V2", "1")
     env.setdefault("XESTRATA_MMVQ_TUNE", "0")
     env.setdefault("XESTRATA_PREFILL_MMQ", "0")
+    # Intel Arcs on Windows must be able to answer the free-VRAM query and
+    # allocate buffers larger than 4 GiB.
+    env.setdefault("ZES_ENABLE_SYSMAN", "1")
+    env.setdefault("UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS", "1")
+    # The long-context Inkling loop's KV is FP16 per visit.  Elastic KV keeps
+    # the hot 10240-token prefix in VRAM and the remaining 251904 tokens in
+    # host RAM.  With the 11.2 GiB expert budget below, its plan reports
+    # Tier2(NVMe SSD)=0; no SSD backing is created.
+    env.setdefault("XESTRATA_ELASTIC_KV_SSD", "1")
+    # 7 GiB headroom lets the 11.2 GiB expert budget stay above the measured
+    # 11.07 GiB complement + 29-slot lend region even when Windows reports a
+    # few hundred MiB less available RAM.  All of that complement is required;
+    # with 8 GiB the engine clamped the budget to 10.94 GiB and left 0.02 GiB
+    # on the model file, which would break the "no model reads" requirement.
+    env.setdefault("XESTRATA_RAM_HEADROOM_MIB", "7168")
+    env.setdefault("XESTRATA_EXCHANGE_ROTATE", "0")
     return env
 
 
@@ -321,7 +359,7 @@ def prepare(
     port: int = 8095,
     resident_budget_gib: float | None = None,
     kv_resident: str | None = "auto",
-    kv: str | None = "int8",
+    kv: str | None = "q4_0",
     prefill: int | None = None,
     spec: int | None = 0,
     qsa_indexer: str | os.PathLike[str] | None = None,
@@ -346,9 +384,11 @@ def prepare(
     if not gguf_p.is_file():
         raise FileNotFoundError(f"GGUF not found: {gguf_p}")
     if resident_budget_gib is None:
-        # Upper bound on everything outside VRAM: the full file size.  The
-        # engine only copies the experts its VRAM tier does not hold.
-        resident_budget_gib = math.ceil(gguf_p.stat().st_size / (1024 ** 3) * 10.0) / 10.0
+        # Inkling-2-mini on 8GB VRAM: the tier holds 33 of 128 experts per
+        # layer at 256K.  The complement plus the 29-slot prompt lend region
+        # measured 11.07 GiB; 11.2 GiB keeps all of it in RAM (the engine
+        # still clamps to the free-RAM room).  Do not fall back to the file.
+        resident_budget_gib = 11.2
     py = Path(python).expanduser().resolve() if python else runtime_python(runtime)
     tok = ensure_tokenizer(src, py, gguf_p, state, tokenizer_dir)
     eng = engine_exe(runtime)
