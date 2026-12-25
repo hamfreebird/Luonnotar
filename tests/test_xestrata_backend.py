@@ -67,6 +67,7 @@ def test_server_environment_sets_writable_temp(tmp_path):
     assert env["SYCL_UR_USE_LEVEL_ZERO_V2"] == "1"
     assert env["XESTRATA_MMVQ_TUNE"] == "0"
     assert env["XESTRATA_PREFILL_MMQ"] == "0"
+    assert env["XESTRATA_PLAIN_MMQ"] == "0"
     assert env["ZES_ENABLE_SYSMAN"] == "1"
     assert env["UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS"] == "1"
     assert env["XESTRATA_ELASTIC_KV_SSD"] == "1"

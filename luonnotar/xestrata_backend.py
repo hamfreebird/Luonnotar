@@ -326,6 +326,11 @@ def server_environment(state_dir: Path) -> dict[str, str]:
     env.setdefault("SYCL_UR_USE_LEVEL_ZERO_V2", "1")
     env.setdefault("XESTRATA_MMVQ_TUNE", "0")
     env.setdefault("XESTRATA_PREFILL_MMQ", "0")
+    # With the IQ4_NL gate/up support, the timed auto path can select the int8
+    # (XMX SG8) prompt products for small prompts and produce non-finite logits
+    # before the first token.  Force the FP16 prompt path; speed is not the
+    # first deliverable, and this is the path the successful smoke tests used.
+    env.setdefault("XESTRATA_PLAIN_MMQ", "0")
     # Intel Arcs on Windows must be able to answer the free-VRAM query and
     # allocate buffers larger than 4 GiB.
     env.setdefault("ZES_ENABLE_SYSMAN", "1")

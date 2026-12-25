@@ -67,6 +67,7 @@ if exist "%ENGINE_LOG%" copy /Y "%ENGINE_LOG%" "%LOGDIR%\previous-%STAMP%-engine
   echo wrapper server log: %SERVER_LOG%
   echo engine log       : %ENGINE_LOG%
   echo memory defaults  : 11.2 GiB expert budget, 7168 MiB RAM headroom, Elastic KV pre-grow enabled
+  echo prompt path      : FP16 experts (XESTRATA_PLAIN_MMQ=0 via bridge default)
   echo arguments        : %*
 ) > "%CONTEXTLOG%"
 type "%CONTEXTLOG%"

@@ -38,6 +38,11 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
   hit a device-lost boundary; the local `XESTRATA_ELASTIC_KV_PREGROW=1`
   switch allocates the full planned Tier1 on first use, and the 11,021-token
   prompt then exercises the full 262,144-token allocation.
+- The timed expert prompt path could choose the int8 (XMX SG8) products for
+  small prompts and produce non-finite logits before the first token
+  (reproduced at 07:42 with 166/305-token requests). The bridge now defaults
+  `XESTRATA_PLAIN_MMQ=0`, forcing the FP16 prompt path; 27/237/381-token
+  requests returned `content="OK"` afterwards with no non-finite log lines.
 
 ### Changed
 

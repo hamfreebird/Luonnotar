@@ -104,6 +104,11 @@ persistent kernel cache 目录在本桌面沙盒里不可写，SYCL 就一直在
 
 - A750 成功记录的三项：`SYCL_UR_USE_LEVEL_ZERO_V2=1`、
   `XESTRATA_MMVQ_TUNE=0`、`XESTRATA_PREFILL_MMQ=0`。
+- `XESTRATA_PLAIN_MMQ=0`：强制专家 prompt 使用 FP16 路径。2026-12-26 07:42
+  通过 `start-inkling.bat` 启动时，auto 计时选中了 int8（XMX SG8）prompt 路径
+  （日志 `int8 below 152 rows an expert`），166/305-token 请求在首个 token 前
+  连续两次得到 non-finite logits。强制 FP16 后，27、237、381-token 的请求均返回
+  `content="OK"`、`finish_reason="stop"`，该起运行后没有新的 `non-finite` 日志。
 - `ZES_ENABLE_SYSMAN=1`、`UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS=1`：让空闲显存
   可查询、允许大分配。
 - `SYCL_CACHE_DIR=<state>/sycl-cache`；`TEMP/TMP=<state>/tmp`。
@@ -115,7 +120,7 @@ persistent kernel cache 目录在本桌面沙盒里不可写，SYCL 就一直在
   的 Tier1 增长边界触发 `UR_RESULT_ERROR_DEVICE_LOST`（HTTP 503）；日志没有
   Tier2 或 RAM 上限失败。预分配后 11,021-token 请求成功触发
   `Tier1 RAM grown: 10240 VRAM + 251904 RAM = 262144 tok`，完整 261,021-token
-  请求已越过 76,288 tokens，最终结果见交付记录。
+  请求已越过 76,288 tokens，最终到 90,624 tokens 后按用户决定停止并取消完整验证。
 - `XESTRATA_RAM_HEADROOM_MIB=7168`：把专家 RAM 预算的默认 12 GiB 余量降到 7 GiB。
   这是必要的：在 8 GiB 余量下一次启动时 Windows 只报告 19.19 GiB 可用，引擎把
   11.20 GiB 预算夹到 10.94 GiB，留下 0.02 GiB 专家仍需读模型文件。7 GiB 余量下
