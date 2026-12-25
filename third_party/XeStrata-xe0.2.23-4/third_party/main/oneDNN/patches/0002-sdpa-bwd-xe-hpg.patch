@@ -1,0 +1,47 @@
+SPDX-FileCopyrightText: Intel Corporation and the oneDNN contributors
+SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
+SPDX-License-Identifier: Apache-2.0
+
+sdpa-bwd-xe-hpg: oneDNN's pull request #6472 (Barzin, merged on 2026-12-09 into main), backported onto
+rls-v3.15 (f8e18a6256), applied by CMakeLists.txt after 0001.
+
+The SDPA's fused backward on xe_hpg (Alchemist, the Arc A series), which rls-v3.15 refuses ("fused SDPA BWD
+not supported for xe_hpg"), with the configurations its pull request swept on an Arc A770.  XeStrata's
+training step times it against the engine's own backward forms and takes the fastest.
+---
+diff --git a/src/gpu/intel/sdpa/configs.cpp b/src/gpu/intel/sdpa/configs.cpp
+index 3fb20fa..ef7bdec 100644
+--- a/src/gpu/intel/sdpa/configs.cpp
++++ b/src/gpu/intel/sdpa/configs.cpp
+@@ -806,6 +806,15 @@ static std::vector<bwd_config_record_t> sorted_bwd_configs = []() {
+         {{compute::gpu_arch_t::xe_hpc,  64, f32 | fma},  { 16, 32, 16, 16, 16, 32, 4, 4, 4, 4, 4, 4 }},
+         {{compute::gpu_arch_t::xe_hpc, 128, f32 | fma},  { 16, 16, 16, 32, 32, 32, 2, 4, 8, 1, 4, 2 }},
+ 
++        // Modified 2026 by MistVVK and the XeStrata contributors: backported oneDNN PR #6472.
++        // xe_hpg
++        {{compute::gpu_arch_t::xe_hpg, 32},       { 8,  8,  8,  8,  8,  8, 4, 4, 4, 4, 4, 4 }},
++
++        {{compute::gpu_arch_t::xe_hpg, 64},       { 8, 16, 16,  8,  8, 32, 4, 4, 4, 4, 8, 2 }},
++        {{compute::gpu_arch_t::xe_hpg, 64, 128},  { 8,  8,  8,  8,  8, 16, 4, 8, 8, 4, 8, 4 }},
++
++        {{compute::gpu_arch_t::xe_hpg, 128},      { 8,  8, 32,  8, 32,  8, 4, 4, 4, 4, 4, 4 }},
++
+         // xe2
+         {{compute::gpu_arch_t::xe2, 32},       { 32, 32, 16, 32, 16, 32, 2, 2, 2, 2, 2, 2 }},
+         {{compute::gpu_arch_t::xe2, 32, 128},  { 16, 32, 16, 16, 16, 16, 4, 2, 2, 4, 2, 4 }},
+diff --git a/src/gpu/intel/sdpa/micro.hpp b/src/gpu/intel/sdpa/micro.hpp
+index dc75986..e275a30 100644
+--- a/src/gpu/intel/sdpa/micro.hpp
++++ b/src/gpu/intel/sdpa/micro.hpp
+@@ -567,9 +567,8 @@ struct micro_bwd_t : public primitive_t {
+ 
+             VDISPATCH_SDPA(!is_fwd(), VERBOSE_BAD_PROPKIND);
+ 
+-            VDISPATCH_SDPA(arch_ != compute::gpu_arch_t::xe_hpg,
+-                    "fused SDPA BWD not supported for xe_hpg");
+-
++            // Modified 2026 by MistVVK and the XeStrata contributors: backported oneDNN PR #6472.
++
+             VDISPATCH_SDPA(!attr()->deterministic_,
+                     VERBOSE_UNSUPPORTED_ATTR
+                     ": deterministic mode is not supported");

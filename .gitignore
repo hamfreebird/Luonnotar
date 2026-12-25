@@ -40,6 +40,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 dist/
+.xestrata/
 
 # Local third-party build workspace for the MoE baseline; source provenance is
 # documented in MoE/docs/BASELINE_ENGINE.md and rebuilt by MoE/scripts.

@@ -1,0 +1,672 @@
+XeStrata
+Copyright (C) 2026 MistVVK and the XeStrata contributors
+
+XeStrata is free software: you can redistribute it and/or modify it under the terms of the GNU Lesser General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+XeStrata is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License for more
+details.
+
+The GNU Lesser General Public License is in COPYING.LESSER; it supplements the GNU General Public License, which is in
+COPYING.
+
+Additional permission under GNU GPL version 3 section 7
+
+If you modify XeStrata, or any covered work, by linking or combining it with a math or compute library that the maker of
+a GPU or CPU publishes for its processors, or with the runtime libraries such a library or its compiler needs (for
+example Intel oneMKL and the runtime libraries of Intel's oneAPI compilers, NVIDIA cuBLAS and the CUDA runtime and
+driver), or with the C and C++ runtime libraries of the operating system it runs on or of that system's standard
+compiler (for example Microsoft's Universal C Runtime and Visual C++ runtime libraries), or with a modified version of
+such a library, containing parts covered by the terms of that library's license, the licensors of XeStrata grant you
+additional permission to convey the resulting work.
+
+This permission does not apply to the measurement records in bench/XeStrataBenchResults/, which nothing links with:
+they are under the GNU Lesser General Public License alone.
+
+Copyright notices
+=================
+
+Every copyright holder whose work is in this repository, its license and where the license text is:
+
+- Copyright (C) 2026 MistVVK and the XeStrata contributors
+  LGPL-3.0-or-later - XeStrata's own code, and XeStrata as a combined work (its parts keep the licenses listed
+  here) - COPYING.LESSER, COPYING
+- Copyright (c) 2026 Niko1221 and the Strata contributors
+  MIT - Strata, which XeStrata is a port of. Strata's files XeStrata has not changed stay under MIT alone
+  (their headers say MIT); in those XeStrata has changed, Strata's code stays under MIT and XeStrata's changes
+  and the file as a whole are under the LGPL (LGPL-3.0-or-later AND MIT) - text below
+- Copyright (c) 2023-2026 The ggml authors
+  MIT - third_party/main/ggml/ggml-common.h (an unmodified copy, kept under MIT), and the code in src/ transcribed
+  from ggml / llama.cpp (each such file says so in its header; the code stays under MIT, the file as a whole is
+  under the LGPL: LGPL-3.0-or-later AND MIT) - text below and in
+  third_party/main/ggml/LICENSE
+- Copyright (c) 2026 Edge0
+  Apache-2.0 - the latent MoE support (Edge0-145B / Edge0-120B, Qwen3.8-Flash-Next's shell with experts at a latent
+  width): the pack readers (src/core/latent.cpp, include/strata/core/latent.hpp), the shared D/U projections
+  (include/strata/core/latent_share.hpp), the CPU share (latent_cpu_run in src/core/expert_source.cpp), the latent
+  prefill path (src/prefill/prefill.cpp) and the latent kernels (src/kernels/xe/latent.cpp,
+  include/strata/kernels/latent.hpp, include/strata/kernels/cpu/latent_rows.hpp, src/kernels/cpu/latent_rows.cpp),
+  written after the latent additions of edge0-strata (https://github.com/Edge0-AI/Edge0, branch feat/edge0-strata at
+  761f14a), a fork of Strata whose directory keeps Strata's MIT; Edge0's contributions carry the Edge0 repository's
+  Apache-2.0. The files keep both notices and are under the LGPL as a whole (LGPL-3.0-or-later AND MIT AND
+  Apache-2.0) - LICENSES/Apache-2.0.txt. The models' weights are under the Edge0 Community Model License 1.0 and the
+  Qwen Community License 1.0 (non-free): XeStrata does not bundle them; setup fetches them to the user's machine
+- Copyright (c) 2026 hiruhiru2005
+  MIT - the bih3 trellis and R1Q2 expert format (https://github.com/hiruhiru2005/sync-strata); the files that
+  contain this code are under the LGPL as a whole (LGPL-3.0-or-later AND MIT) - text below
+- Copyright (c) 2026 Peasant Smith and the Project Maya contributors
+  MIT - the loop guard of the server (serve/loop_guard.py and its tests), transcribed from Project Maya
+  (https://github.com/mw00/project-maya), a fork of Strata; the code stays under MIT, the files as a whole are under
+  the LGPL (LGPL-3.0-or-later AND MIT) - text below
+- Copyright contributors to the vLLM-Omni project
+  Apache-2.0 - the image engine's SAM 3 detector (src/image/sam3.cpp, include/strata/image/sam3.hpp), written after
+  vLLM-Omni's port of it (https://github.com/vllm-project/vllm-omni, vllm_omni/diffusion/models/sam3/ at 15bb15d),
+  and its video segmentation's rules (src/image/sam3_video.cpp, include/strata/image/sam3_video.hpp), after
+  vllm_omni/diffusion/models/sam3/sam3_video.py at 2b610b3, and its lab color correction (src/image/img_color.cpp,
+  include/strata/image/img_color.hpp: the wavelet split's bound and the order of the steps), after
+  vllm_omni/diffusion/models/seedvr2/pipeline_seedvr2.py; that code stays under Apache-2.0, the files as a whole are
+  under the LGPL (LGPL-3.0-or-later AND Apache-2.0) - LICENSES/Apache-2.0.txt
+- Copyright 2020 The Google AI Language Team Authors, Facebook AI Research authors and The HuggingFace Inc. team
+  Apache-2.0 - the image engine's Florence-2 beam search (src/image/florence2.cpp), written after transformers'
+  generation (https://github.com/huggingface/transformers, src/transformers/generation/utils.py, _beam_search); that
+  code stays under Apache-2.0, the file as a whole is under the LGPL (LGPL-3.0-or-later AND Apache-2.0) -
+  LICENSES/Apache-2.0.txt
+- Copyright 2024 Microsoft and The HuggingFace Inc. team
+  Apache-2.0 - the words Florence-2's phrase grounding leaves out (serve/image_regions.py, GROUNDING_SKIP), from
+  Florence-2's processing_florence2.py (https://huggingface.co/microsoft/Florence-2-large); that list stays under
+  Apache-2.0, the file as a whole is under the LGPL (LGPL-3.0-or-later AND Apache-2.0) - LICENSES/Apache-2.0.txt
+- Copyright (c) 2024 SageAttention team; changes Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES (comfy-kitchen)
+  Apache-2.0 - the int8 attention's probabilities as unsigned bytes on NVIDIA GPUs (src/kernels/xe/flash_attn_i8.cpp:
+  the offset of log2 255, the packing of four of them into a word and their row sums by dp4a), written after
+  comfy-kitchen's SageAttention kernels (https://github.com/Comfy-Org/comfy-kitchen,
+  comfy_kitchen/backends/cuda/sage_attention/); that code stays under Apache-2.0, the file as a whole is under the
+  LGPL (LGPL-3.0-or-later AND Apache-2.0) - LICENSES/Apache-2.0.txt
+- Copyright (c) 2021 Gwangbin Bae
+  MIT - the BAE surface-normal network (src/image/cnet_normal.cpp), written after
+  https://github.com/baegwangbin/surface_normal_uncertainty; the file as a whole is under the LGPL
+  (LGPL-3.0-or-later AND MIT) - LICENSES/MIT.txt
+- Copyright (c) 2022 SenseTime X-Lab and 2020 OpenMMLab
+  MIT and Apache-2.0 - the UniFormer segmentation network and the ADE20K palette (src/image/cnet_segmentation.cpp),
+  written after https://github.com/Sense-X/UniFormer; the file as a whole is under the LGPL
+  (LGPL-3.0-or-later AND MIT AND Apache-2.0) - LICENSES/MIT.txt, LICENSES/Apache-2.0.txt
+- Copyright thedeoxen
+  Apache-2.0 - MOSS-Image control LoRA weights, fetched when used from
+  https://huggingface.co/thedeoxen/MOSS-Image-canny-control-lora and the other control kinds; they are not bundled -
+  LICENSES/Apache-2.0.txt
+- Copyright the OpenMOSS contributors
+  Apache-2.0 - the MOSS-Image prompt enhancer system prompt (serve/images.py, MOSS_ENHANCE_SYSTEM), conservatively
+  attributed after OpenMOSS/MOSS-Image (skills/moss-image-prompt-enhancer); that section stays under Apache-2.0, the
+  file as a whole is under the LGPL (LGPL-3.0-or-later AND MIT AND Apache-2.0) - LICENSES/Apache-2.0.txt
+- Copyright the comfyui_controlnet_aux contributors
+  Apache-2.0 - the defaults and limits of the control maps' settings (serve/image_controls.py: M-LSD's thresholds,
+  Canny's), as https://github.com/Fannovel16/comfyui_controlnet_aux has them; they stay under Apache-2.0, the file as
+  a whole is under the LGPL (LGPL-3.0-or-later AND Apache-2.0) - LICENSES/Apache-2.0.txt
+- Copyright the ComfyUI-SeedVR2_VideoUpscaler contributors
+  Apache-2.0 - the crossfade of SeedVR2's overlapping chunks of a video (src/upscale/seedvr2.cpp, kept_share: a Hann
+  window's half over the overlap's middle third), after https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler
+  (src/core/generation_utils.py); that code stays under Apache-2.0, the file as a whole is under the LGPL
+  (LGPL-3.0-or-later AND Apache-2.0) - LICENSES/Apache-2.0.txt
+- Copyright 2026 the YASAKANI authors
+  Apache-2.0 - the sampled pick's Gumbel form (src/kernels/xe/sampler.cpp, src/kernels/sampler_host.cpp: the Gumbel
+  noise hashed from (seed, position, token id) and the cut to the 20 most likely tokens before the draws), written
+  after YASAKANI's smp_hash.cuh (kh_mix, kh_gumbel) and q35_sample.cu (its version-3 pick)
+  (https://github.com/yasakani-dev/yasakani, 0.1.0 at 0205f06, updated to 0.4.2 at d0ee0aa); that code stays under
+  Apache-2.0, the files as a whole are under the LGPL (LGPL-3.0-or-later AND MIT AND Apache-2.0) -
+  LICENSES/Apache-2.0.txt.  The trellis-coded K/V cache (--kv tcq4, tcq5: include/strata/kernels/kv_tcq.hpp,
+  include/strata/kernels/kv_tcq_tables.hpp, src/kernels/kv_tcq_parity.cpp, src/kernels/xe/kv_tcq.cpp,
+  src/kernels/xe/kv_tcq_parts.hpp, tools/kv_tcq_table.py), written after YASAKANI's KV5
+  (kvx_codec.cuh, kvq_fast.cuh, kvq_vit2.cuh, kvq_attn.cuh; tools/kv_tcq_table.py reads its kvq_u5.bin to compare
+  the codebooks); those files as a whole are under the LGPL (LGPL-3.0-or-later AND Apache-2.0)
+  The fixed-point sums of the experts' products (include/strata/kernels/canon_math.hpp, fx_*: each block's scale
+  rounded to a fixed-point integer, the int8 sums times it added in int64, so the CPU's rows and every GPU's products
+  give the same bits in any order), written after YASAKANI's XSUM rows (lnord.cu, gemm_compressed.cu); that code stays
+  under Apache-2.0, the file as a whole is under the LGPL (LGPL-3.0-or-later AND Apache-2.0)
+  The SHEAD output head (include/strata/kernels/shead.hpp, src/kernels/xe/shead.cpp,
+  include/strata/core/shead.hpp, src/core/shead.cpp) is written after YASAKANI's q35_bdraft.cu and engine35.cpp.
+  It stays under Apache-2.0; these files as a whole are under the LGPL (LGPL-3.0-or-later AND Apache-2.0) -
+  LICENSES/Apache-2.0.txt.
+  The YD1S static draft table (include/strata/spec/static_drafter.hpp, src/spec/static_drafter.cpp) is written after
+  YASAKANI's specx.cpp. It stays under Apache-2.0; these files as a whole are under the LGPL
+  (LGPL-3.0-or-later AND Apache-2.0) - LICENSES/Apache-2.0.txt.
+  The .yskn models' container reader and reference products (include/strata/artifact/yskn.hpp,
+  src/artifact/yskn.cpp), integer sums (include/strata/kernels/yskn_sum.hpp), the trellis state window the readers
+  share (include/strata/kernels/trellis.hpp) and GPU products (include/strata/kernels/yskn.hpp,
+  src/kernels/xe/yskn.cpp, src/kernels/xe/yskn_mma.hpp, src/kernels/xe/yskn_mma.cpp), the warp layout used to write
+  synthetic test containers (src/kernels/yskn_parity.cpp, after YASAKANI's repack.cu), and the GGUF skeleton writer
+  (tools/yskn_skeleton.py) are written after YASAKANI's format.hpp, signs.hpp, loader.cpp, repack.cu, lnord.cu,
+  a8_prologue.cuh and q35_kernels.cu. The block drafter weights and context update (include/strata/core/bdraft2.hpp,
+  src/core/bdraft2.cpp) are written after YASAKANI's engine35.cpp. These files stay under Apache-2.0; as a whole
+  they are under the LGPL (LGPL-3.0-or-later AND Apache-2.0) - LICENSES/Apache-2.0.txt.
+  CopyIndex and EditCopy drafting (include/strata/spec/copy_edit.hpp, src/spec/copy_edit.cpp; conservative Apache-2.0
+  notice, upstream file not recorded) are kept under Apache-2.0; these files as a whole are under the LGPL
+  (LGPL-3.0-or-later AND Apache-2.0) - LICENSES/Apache-2.0.txt.
+- Copyright (c) 2026 Deadcode and the radiance contributors
+  Apache-2.0 - the rotated low-bit K/V cache (--kv i4r, i6r: include/strata/kernels/kv_i4r.hpp,
+  src/kernels/xe/kv_i4r_parts.hpp, src/kernels/xe/kv_i4r.cpp), the Traversal Verification / RRS speculative helpers
+  (include/strata/spec/traversal_verify.hpp), the .rad v2 container reader (include/strata/artifact/rad_reader.hpp,
+  src/artifact/rad_reader.cpp), the IQR-V4 computed-trellis, rotated-int8, vhead, and fused fwht128
+  activation-quantization shared kernels (include/strata/kernels/iqr.hpp, src/kernels/xe/iqr_parts.hpp,
+  src/kernels/xe/iqr.cpp, src/kernels/xe/iqr_mma.cpp, src/kernels/cpu/iqr_cpu.cpp), the grouped IQR MoE kernels
+  and CPU offload/reference (include/strata/kernels/iqr_moe.hpp, src/kernels/xe/iqr_moe.cpp,
+  src/kernels/cpu/iqr_moe_cpu.cpp), and the .rad FP16 prefill / embedded DFlash2 helpers
+  (include/strata/kernels/rad_ops.hpp, src/kernels/xe/rad_ops.cpp, include/strata/core/rad_dflash2_runner.hpp,
+  src/core/rad_dflash2_runner.cpp), written after radiance's
+  abi/rad_*.h, core/format/radfile.{h,cpp}, libr4d/r4d_{iqr,iqr_dec,iqr_layout,gemm_iqr,moe_iqr,logits_vocab,fwht,had_quant_act_i8}.*,
+  and libref/ref_{quant,gemm,moe}.cpp (https://codeberg.org/StillDeadcode/radiance); that code stays under Apache-2.0,
+  the files as a whole are under the LGPL (LGPL-3.0-or-later AND Apache-2.0, with MIT from kusuriya-labs/shelf in
+  iqr_moe.{hpp,cpp}, kv_i4r.{hpp,cpp} and kv_i4r_parts.hpp as noted below) - LICENSES/Apache-2.0.txt.
+- Copyright (c) 2026 SergiioB and the vllm-hf-int4-g16-xpu contributors
+  Apache-2.0 - design techniques adapted in XeStrata's SYCL/ESIMD quantized matrix, decode, and draft-head kernels
+  (src/kernels/xe/iq_mmq.cpp, src/kernels/xe/iq_mmq_kernels.hpp, src/kernels/xe/qsa_prompt_attn_esimd.cpp,
+  src/kernels/xe/iq_kernels.cpp, src/core/draft_head.cpp, src/kernels/xe/draft_head.cpp,
+  src/kernels/xe/iqr_mma.cpp, src/kernels/xe/iqr_moe.cpp): branchless 32-bit SWAR 4-element low-bit-to-int8 unpacking,
+  tall-M streaming-A with L2 PANEL_N work-group swizzling and PF=2 prefetch, predicated-guard deadlock-free small-M
+  SLM Split-K (128-GRF), 128-GRF decode spill elimination, Had128NoPerm/Had64 + INT4-G16 draft LM head quantization,
+  direct global-A small-M XMX tiling, and adaptive grouped MoE row-tiling, written after
+  https://github.com/SergiioB/vllm-hf-int4-g16-xpu (hf_int4_g16_xpu/native/hf_int4_kernels.cl,
+  docs/TECHNICAL-REPORT.md) - LICENSES/Apache-2.0.txt.
+- Copyright (c) 2026 alesha-pro; Copyright (c) 2026 Jason Titus (@jasontitus/loopedqwen)
+  MIT - Looped-Qwen3.8-Flash-Next recurrent core adapter loading and per-pass LoRA/gate/state hooks
+  (include/strata/kernels/flash_loop_adapter.hpp, src/kernels/xe/flash_loop_adapter.cpp), written after
+  https://github.com/alesha-pro/Strata (branch feat/looped-qwen4exp) and
+  https://huggingface.co/alesha-pro/Looped-Qwen3.8-Flash-Next; that code stays under MIT, the files as a whole are
+  under the LGPL (LGPL-3.0-or-later AND MIT) - LICENSES/MIT.txt.
+- Copyright (c) 2026 ArcHitecture contributors
+  MIT - Windows Job Object and sleep-inhibition helpers (serve/winjob.py, serve/line_process.py), tool-definition
+  normalization, idle keepwarm probes, /metrics latency summaries, and vision startup/timeout recovery
+  (serve/server.py, serve/runconfig.py), vision GGUF embedding-dimension validation and synthetic mini-mmproj selftest
+  (tools/vision/strata_vision.cpp), standalone PE-import/PII audit and API/vision smoke tools
+  (tools/audit_pe_pii.py, tools/smoke_api_vision.py), zero-VRAM QSA sel_batch expansion and single-slab stager with
+  non-temporal pinned copies (src/prefill/prefill.cpp, include/strata/kernels/cpu/pinned_copy.hpp,
+  src/kernels/cpu/pinned_copy.cpp), non-target iGPU probe skip (src/core/device.cpp), shared startup staging pool and
+  pipelined weight/cache loaders with deferred slot zeroing (include/strata/core/startup_staging_pool.hpp,
+  src/core/startup_staging_pool.cpp, include/strata/core/expert_cache.hpp, src/core/expert_cache.cpp,
+  src/core/native_dense.cpp, src/program/generate.cpp, src/core/plain_model.cpp), and same-view batch prefetch and
+  pauseable background RAM locking (include/strata/platform/memory.hpp, src/platform/memory.cpp,
+  src/core/expert_source.cpp), small-N multi-row gemm_rows kernel (src/kernels/xe/xmx_gemm.cpp), bit-select IQ4_NL
+  codebook decode (src/kernels/xe/iq_bits.hpp, src/kernels/xe/iq_kernels.cpp, src/kernels/xe/iq_mmq_kernels.hpp),
+  Intel XMX iq_mmq loop-barrier/active-subgroup and super-block preload refinements
+  (src/kernels/xe/iq_mmq_kernels.hpp), and heterogeneous-format MMVQ pair fusion (include/strata/kernels/native_mmvq.hpp,
+  src/kernels/xe/native_mmvq_kernels.hpp, src/kernels/xe/native_mmvq.cpp, src/core/verify.cpp, src/core/mtp.cpp,
+  src/core/plain_model.cpp), written after
+  https://github.com/rakutuki/ArcHitecture (commit d294c8f, own/ and tools/); that code stays under MIT, the files as
+  a whole are under the LGPL (LGPL-3.0-or-later AND MIT) - LICENSES/MIT.txt.
+- Copyright (C) 2026 ruc1j
+  LGPL-3.0-or-later - AMD RDNA DPP / v_permlanex16_b32 sub-group xor shuffles (include/strata/kernels/xe_shuffle.hpp,
+  src/kernels/xe/xe_shuffle.hpp, and the SYCL sub-group reductions that call strata_shfl_xor), HIP steady-clock stage
+  stamps (src/kernels/xe/verify_kernels.cpp), AMD MONITORX/MWAITX worker parking (src/kernels/cpu/pool.cpp),
+  local-memory IQ4_XS activation staging, multi-column indexed MMVQ, Q4_1 traits / GPU Q8_0->Q4_1 conversion, and
+  K-quant pair support (include/strata/kernels/native_mmvq.hpp, src/kernels/xe/native_mmvq.cpp,
+  src/kernels/xe/native_mmvq_kernels.hpp, src/kernels/xe/native_mmvq_wide2.cpp, src/kernels/xe/dequant_bf16.cpp,
+  src/kernels/native_multi_parity.cpp), and GPU hyper-connection quantization / multi-format v2 reader, Q8_0 decode
+  dense projections, 2-stage global top-K output head sketch, and MTP Q4_1 projection support
+  (include/strata/kernels/bf16_gemv.hpp, src/kernels/xe/bf16_gemv.cpp, include/strata/kernels/ple.hpp,
+  src/kernels/xe/ple.cpp, include/strata/kernels/verify_kernels.hpp, src/kernels/xe/verify_kernels.cpp,
+  include/strata/kernels/fused_gr.hpp, src/kernels/xe/fused_gr.cpp, include/strata/core/weights.hpp,
+  include/strata/core/native_dense.hpp, src/core/native_dense.cpp, include/strata/core/native_head.hpp,
+  src/core/native_head.cpp, include/strata/core/mtp.hpp, src/core/mtp.cpp, include/strata/core/verify.hpp,
+  src/core/verify.cpp, src/program/generate.cpp, src/kernels/bf16_gemv_parity.cpp, src/kernels/gr_parity.cpp), fused
+  window input copy and greedy non-finite sampler (include/strata/kernels/sampler.hpp, src/kernels/xe/sampler.cpp,
+  src/kernels/sampler_parity.cpp, src/core/verify.cpp), fused QSA decode attention merge + gate + q8_1
+  (include/strata/kernels/qsa_decode_attn.hpp, src/kernels/xe/qsa_decode_attn.cpp,
+  src/kernels/xe/qsa_decode_attn_parts.hpp, src/kernels/xe/qsa_decode_attn_part1.cpp,
+  src/kernels/xe/qsa_decode_attn_part2.cpp, src/kernels/xe/qsa_decode_attn_part3.cpp,
+  src/kernels/kv_stream_parity.cpp, src/core/verify.cpp), and staged
+  1-barrier float4 GDN split step + deferred GDN commit (include/strata/kernels/verify_kernels.hpp,
+  src/kernels/xe/verify_kernels.cpp, src/kernels/gdn_step_parity.cpp, include/strata/core/verify.hpp,
+  src/core/verify.cpp, src/program/generate.cpp), and shared-expert graph side-branching / early fork
+  (src/core/verify.cpp), and QSA short-context identity skip for indexer queries/scores
+  (include/strata/kernels/bf16_gemv.hpp, src/kernels/xe/bf16_gemv.cpp, include/strata/kernels/qsa_select.hpp,
+  src/kernels/xe/qsa_select.cpp, src/kernels/bf16_gemv_parity.cpp, src/kernels/qsa_parity.cpp, src/core/verify.cpp),
+  and single-pass resident_plan / fused resident_plan_top10 + q8_1 input quantization / zero-parts
+  native_moe_combine_multi_hits (src/kernels/xe/router_top10_token.hpp, src/kernels/xe/router.cpp,
+  include/strata/kernels/q8_act.hpp, include/strata/kernels/verify_kernels.hpp, src/kernels/xe/verify_kernels.cpp,
+  include/strata/kernels/native_moe.hpp, src/kernels/xe/native_moe.cpp, include/strata/core/moe_window.hpp,
+  src/core/moe_window.cpp, src/core/verify.cpp, src/kernels/resident_plan_parity.cpp,
+  src/kernels/native_multi_parity.cpp), from XeStrata-890M (https://github.com/ruc1j/XeStrata-890M, commits
+  71f7bfbffe, a0f4e7e353, 08fa2594ad, bc3e0c19a4, b971d2b611, e24f9bd61e, d28a996a2d, 6403cf921c, 237c040dec,
+  f050c20bd1, 59bb016067, 5532959fa5, 844daabc57, a70be55124, c39f94b88d, 0929c87f7c, 106c7e8532, and b0aeaa1822)
+  - COPYING.LESSER, COPYING
+- Copyright (c) 2024 Sahand Ahmadian; Copyright (c) 2024 Jonseed
+  MIT - the image engine's Detail Daemon (src/image/guidance.cpp, include/strata/image/guidance.hpp: its schedule, the
+  sigma the model is asked at, their constants and the settings' defaults), written after
+  https://github.com/muerrilla/sd-webui-detail-daemon and https://github.com/Jonseed/ComfyUI-Detail-Daemon; that code
+  stays under MIT, the files as a whole are under the LGPL (LGPL-3.0-or-later AND MIT) - text below
+- Copyright (c) 2024 Ostris, LLC
+  MIT - the LoRA trainer's timestep weights (src/image/flow_weighting.cpp: the 1,000 weights of ai-toolkit's
+  "weighted" timesteps, toolkit/timestep_weighing/default_weighing_scheme.py of https://github.com/ostris/ai-toolkit,
+  as they are); they stay under MIT, the file as a whole is under the LGPL (LGPL-3.0-or-later AND MIT) - text below
+- Copyright (c) 1997-2011 Secret Labs AB; Copyright (c) 1995-2011 Fredrik Lundh and contributors; Copyright (c) 2010
+  Jeffrey A. Clark and contributors (Pillow)
+  MIT-CMU - the image engine's resize of a picture on the host (src/image/img_crop.cpp, pillow_resize_planes: the
+  fixed-point weights, the totals and the order of the passes), transcribed from Pillow's libImaging/Resample.c and
+  Image.resize (https://github.com/python-pillow/Pillow); that code stays under MIT-CMU, the file as a whole is under
+  the LGPL (LGPL-3.0-or-later AND MIT-CMU) - LICENSES/MIT-CMU.txt
+- Copyright (c) 2024 ZhengPeng
+  MIT - BiRefNet's foreground estimate (src/image/aux_kernels.cpp, include/strata/image/aux_kernels.hpp and
+  src/image/birefnet.cpp: the blur fusion's two passes, their radii and constants), written after
+  https://github.com/ZhengPeng7/BiRefNet (image_proc.py); that code stays under MIT, the files as a whole are under the
+  LGPL (LGPL-3.0-or-later AND MIT) - text below
+- Copyright (c) 2026 kusuriya-labs
+  MIT - small-batch MoE routing/pack/CSR fusion (include/strata/kernels/iqr_moe.hpp, src/kernels/xe/iqr_moe.cpp:
+  bitmask+popcount dedup packing, small-batch 1-dispatch CSR, and fused router-topK+dedup packing), RDNA4 GDN
+  optimizations (src/prefill/gdn_chunk.cpp: clamped unconditional loads and VPK Gram-product LDS sharing), Online
+  N-gram hybrid control (include/strata/spec/draft_policy.hpp, src/spec/draft_policy.cpp,
+  include/strata/spec/ngram_chain.hpp, src/spec/ngram_chain.cpp: docs/developer/online_ngram.md strong-match drafter
+  preemption, 2-consecutive-0-accept pause with CPU shadow-match resume, candidate length discretization, and
+  cross-request 8-gram shared suffix cache), configurable Sink-16 attention-sink bounds
+  (include/strata/kernels/kv_sink.hpp, src/kernels/xe/kv_i4r.cpp), the k5v4 asymmetric 4.75-bit rotated K/V
+  format (K 5-bit / V 4-bit, g=32 6-bit hierarchical scales, Adaptive 2-Mode MidRise/Gauss codebook;
+  include/strata/kernels/kv_i4r.hpp, src/kernels/xe/kv_i4r_parts.hpp, src/kernels/xe/kv_i4r.cpp),
+  empirical RDNA4 VGPR occupancy bounds
+  (include/strata/core/kernel_spill.hpp, src/core/kernel_spill.cpp: 47104 dwords/SIMD, granule 24 boundaries), and
+  streaming 300 ms max inter-token gap measurement (tools/bench_core.py), written after
+  https://github.com/kusuriya-labs/shelf (commit 0a70273cc1c2a86bfe54079f9fde51d755da6916); that code stays under MIT,
+  the files as a whole are under the LGPL (with Apache-2.0 where already present) - text below
+- Copyright (c) 2017 Sean Barrett
+  MIT or public domain (the Unlicense), at your option - third_party/main/stb/stb_image.h (stb_image v2.30, an
+  unmodified copy), which the image engine (strata-image) is compiled with - third_party/main/stb/LICENSE,
+  LICENSES/MIT.txt, LICENSES/Unlicense.txt
+- Copyright (c) 2011 Marco Lui; fork Copyright (c) 2021, Adrien Barbaresi
+  BSD-3-Clause - third_party/main/py3langid/ (py3langid 0.4.0, its package and trained model, unmodified), which the
+  server's translation APIs detect a source text's language with - third_party/main/py3langid/LICENSE,
+  LICENSES/BSD-3-Clause.txt
+- Copyright (c) 2026 @Root0ne
+  MIT - third_party/main/gguf-radar/ (gguf-radar 0.1.3, its package, unmodified), which tools/strata_inspect.py and
+  setup.py check GGUF files and chat templates with - third_party/main/gguf-radar/LICENSE, LICENSES/MIT.txt
+- Copyright 2026 1872183316 (https://github.com/1872183316/quantscope)
+  MIT or Apache-2.0, at your option - third_party/main/quantscope/quantscope.py (commit bfdf205), which
+  tools/strata_inspect.py and setup.py inspect remote and local GGUF/safetensors headers with -
+  third_party/main/quantscope/LICENSE-MIT, third_party/main/quantscope/LICENSE-APACHE, LICENSES/MIT.txt,
+  LICENSES/Apache-2.0.txt
+- Copyright Works Applications Co., Ltd.; UniDic parts Copyright (c) 2011-2013 The UniDic Consortium
+  Apache-2.0 and BSD-3-Clause - third_party/main/sudachidict/ (SudachiDict core v20261015, extracted Japanese 2+
+  character pure-Han headwords), which serve/script_guard.py uses in Japanese dictionary modes -
+  third_party/main/sudachidict/LICENSE-2.0.txt, third_party/main/sudachidict/LEGAL, LICENSES/Apache-2.0.txt,
+  LICENSES/BSD-3-Clause.txt
+- Copyright 2026 Baidu (https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview)
+  Apache-2.0 - third_party/main/ernie-5.5/ (encoding_ernie.py and decoding_ernie.py at revision
+  ace1100dcde7bf4eb06add6ae11ce4f43a11ddfe, unmodified), which serve/ernie5_5_dialect.py renders prompts with and
+  serve/test_ernie5_5_dialect.py checks against - third_party/main/ernie-5.5/LICENSE, LICENSES/Apache-2.0.txt
+- Copyright 2000-2018 Kevin Atkinson (with Public Domain Moby Words II and Brian Kelk UK English Wordlist parts)
+  MIT-CMU and Public Domain - third_party/main/scowl/ (SCOWL 2020.12.07 levels 10-20, extracted lowercase common
+  English words and contractions), which serve/script_guard.py uses for Japanese English-leak two-tier soft bias -
+  third_party/main/scowl/Copyright, LICENSES/MIT-CMU.txt, LICENSES/LicenseRef-PublicDomain.txt
+- Copyright 2021 The Outfit Project Authors (https://github.com/Outfitio/Outfit-Fonts)
+  SIL Open Font License 1.1 - third_party/main/outfit/, the web app's font - third_party/main/outfit/OFL.txt
+- Copyright (c) 2013-2020 Khan Academy and other contributors
+  MIT - third_party/main/katex/ (KaTeX 0.19.1, its script, style sheet and fonts as upstream Strata vendors them),
+  which the web app's chat draws math with - third_party/main/katex/LICENSE, LICENSES/MIT.txt
+- Copyright (c) 2014 - 2022 Knut Sveidqvist, and the authors of the packages its script bundles
+  MIT - third_party/main/mermaid/ (mermaid 12.3.0, its dist/mermaid.min.js), which the web app's chat draws a plan's
+  flowchart with; the script also carries d3 (ISC, parts BSD-3-Clause), elkjs (Copyright (c) 2017 Kiel University
+  and others; EPL-2.0, taken under it of its EPL-2.0 or GPL-3.0-or-later; compiled and minified there, its source
+  at https://github.com/kieler/elkjs/tree/0.12.0, as BUNDLED.md says), chevrotain (Apache-2.0), DOMPurify (Apache-2.0, of its MPL-2.0 or Apache-2.0) and the
+  MIT packages third_party/main/mermaid/BUNDLED.md lists - third_party/main/mermaid/LICENSE, LICENSES/MIT.txt,
+  LICENSES/ISC.txt, LICENSES/BSD-3-Clause.txt, LICENSES/Apache-2.0.txt, LICENSES/EPL-2.0.txt
+- Copyright The containers/common authors (https://github.com/containers/container-libs); changes Copyright 2026
+  MistVVK and the XeStrata contributors
+  Apache-2.0 - third_party/main/containers-common/seccomp-io_uring.json (Podman's seccomp profile from
+  containers/common v0.66.0, with io_uring allowed), which container/compose.yaml runs the container with -
+  third_party/main/containers-common/LICENSE, LICENSES/Apache-2.0.txt
+- Copyright Codeplay Software Limited; changes Copyright 2026 MistVVK and the XeStrata contributors
+  Apache-2.0 - XeStrata's changes to oneMath (https://github.com/uxlfoundation/oneMath), in XeStrata's fork
+  (https://github.com/MistVVK/oneMath, branch xestrata), whose tag CMakeLists.txt fetches for the dense matrix products. oneMath
+  itself is not in this repository - third_party/main/oneMath/LICENSE, LICENSES/Apache-2.0.txt
+- Copyright the LLVM project contributors; changes Copyright 2026 MistVVK and the XeStrata contributors
+  Apache-2.0 WITH LLVM-exception - XeStrata's fixes to intel/llvm (https://github.com/intel/llvm), and intel/llvm's
+  own commit c13ad6c7e3 (pull request 22671, the HIP adapter's virtual memory) backported to the release, in
+  third_party/main/intel-llvm/patches/, which tools/intel_llvm_build.py applies to the release it builds. intel/llvm
+  itself is not in this repository - third_party/main/intel-llvm/LICENSE.TXT, LICENSES/Apache-2.0.txt,
+  LICENSES/LLVM-exception.txt
+- Copyright Intel Corporation and the oneDNN contributors; patch notices Copyright 2026 MistVVK and the XeStrata contributors
+  Apache-2.0 - oneDNN's pull requests #6468 and #6472 (https://github.com/uxlfoundation/oneDNN), rebased/backported
+  by XeStrata to the tag CMakeLists.txt fetches, in third_party/main/oneDNN/patches/, which CMakeLists.txt applies
+  before it builds oneDNN. oneDNN itself is not in this repository - third_party/main/oneDNN/LICENSE,
+  LICENSES/Apache-2.0.txt
+- Copyright 2022-2026 Maxime Chambonnet, Étienne Mollier, Cordell Bloor, Xuanteng Huang, Christian Kastner, Igor Luppi, Talha Can Havadar
+  Expat (MIT) - the target features tools/intel_llvm_build.py gives ROCm's device libraries' build, transcribed
+  from the debian/rules of Debian's rocm-llvm package (https://salsa.debian.org/rocm-team/rocm-llvm); they stay
+  under Expat, the file as a whole is under the LGPL (LGPL-3.0-or-later AND MIT) - text below
+- Copyright (c) 2014-2016, Advanced Micro Devices, Inc.
+  University of Illinois/NCSA Open Source License - ROCm's device libraries (ocml, ockl and the others, from
+  https://github.com/ROCm/llvm-project, amd/device-libs), which tools/intel_llvm_build.py builds with intel/llvm and
+  the engine's code for AMD GPUs links: that code carries parts of them. They are not in this repository -
+  third_party/main/rocm-device-libs/LICENSE.TXT
+- Copyright (c) 2026 Qwen
+  Qwen Community License 1.0 - third_party/nonfree/: material made from or copied from the Qwen3.8-Flash-Next model.
+  Not free software and not covered by the LGPL; XeStrata builds and runs without it - third_party/nonfree/*/LICENSE
+
+The deb and rpm packages (cmake/packaging.cmake) also carry, each with its license text: the SYCL runtime of
+intel/llvm (Apache-2.0 WITH LLVM-exception) built with XeStrata's fixes, llama.cpp's gguf-py (MIT, Copyright (c)
+2023-2026 The ggml authors), the license of ROCm's device libraries, parts of which the engine's code for AMD GPUs
+carries (NCSA, Copyright (c) 2014-2016 Advanced Micro Devices, Inc.), stb_image's (MIT, Copyright (c) 2017 Sean
+Barrett), which the image engine is compiled with, oneDNN's library for Intel GPUs (Apache-2.0, Copyright Intel
+Corporation, with the third-party programs its THIRD-PARTY-PROGRAMS lists), AOTriton's library and kernels' images for
+AMD GPUs (MIT, Copyright Advanced Micro Devices, Inc.; on Windows its library statically links XZ Utils liblzma
+(0BSD, third_party/main/xz/COPYING.0BSD); the images can carry parts of AMD's aiter (MIT), FlyDSL's kernels
+(Apache-2.0) and Triton (MIT)), and in the contrib-llvm ones oneMath (Apache-2.0) with XeStrata's changes, cuDNN
+Frontend (Apache-2.0, parts MIT, Copyright NVIDIA CORPORATION & AFFILIATES), which the image engine is compiled with,
+and CUTLASS (BSD-3-Clause, Copyright (c) 2017 - 2026 NVIDIA CORPORATION & AFFILIATES), which the engine's int8
+products for NVIDIA GPUs are compiled with.  Both carry, where built for AMD GPUs with WMMA, a module of comfy-kitchen's
+HIP int8 product and int8 attention (Apache-2.0, Copyright (c) 2025 Comfy Org; parts derived from SageAttention,
+Apache-2.0) with its NOTICE.
+The engine in the contrib-llvm packages is compiled with NVIDIA's CUDA Toolkit, and its code for NVIDIA GPUs can contain
+parts of NVIDIA's libdevice; those parts are NVIDIA's, distributed under the NVIDIA CUDA Toolkit End User License
+Agreement.
+
+The models are not part of this repository; each model's own license applies to its files.
+Neither are the vendors' libraries the contrib-llvm mode links or opens (NVIDIA cuBLAS, cuDNN and the CUDA
+runtime and driver); each one's own license applies to it.
+
+
+Strata (MIT License)
+--------------------
+
+Copyright (c) 2026 Niko1221 and the Strata contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+Sync-Strata (MIT License)
+-------------------------
+
+Copyright (c) 2026 Niko1221 and the Strata contributors
+Copyright (c) 2026 hiruhiru2005
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+Project Maya (MIT License)
+--------------------------
+
+Copyright (c) 2026 Peasant Smith and the Project Maya contributors
+Copyright (c) 2026 Niko1221 and the Strata contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+ggml / llama.cpp (MIT License)
+------------------------------
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+Debian's rocm-llvm packaging (Expat License)
+--------------------------------------------
+
+Copyright 2022, Maxime Chambonnet
+Copyright 2022-2023, Étienne Mollier
+Copyright 2022-2025, Cordell Bloor
+Copyright 2024, Xuanteng Huang
+Copyright 2024, Christian Kastner
+Copyright 2025, Igor Luppi
+Copyright 2025-2026, Talha Can Havadar
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+sd-webui-detail-daemon (MIT License)
+------------------------------------
+
+Copyright (c) 2024 Sahand Ahmadian
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+ComfyUI-Detail-Daemon (MIT License)
+-----------------------------------
+
+Copyright (c) 2024 Jonseed
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+BiRefNet (MIT License)
+----------------------
+
+Copyright (c) 2024 ZhengPeng
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+BAE surface normals (MIT License)
+---------------------------------
+
+MIT License
+
+Copyright (c) 2021 Gwangbin Bae
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+UniFormer backbone (MIT License)
+--------------------------------
+
+MIT License
+
+Copyright (c) 2022 SenseTime X-Lab
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+Ostris (MIT License)
+--------------------
+
+Copyright (c) 2024 Ostris, LLC
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+DFlash 2 Drafter (tjm8874 / Inco AI & z-lab)
+--------------------------------------------
+
+DFlash 2 drafter kernels contributed by tjm8874 are under the MIT License
+(Copyright (c) 2026 Jesús Gulfo); see notices/DFLASH2-TJM8874-MIT.txt.
+Inkling-2-Mini-DFlash2 drafter weights are derived from incoai/Inkling-2-Mini-DFlash2
+by Inco AI and z-lab under the Apache License 2.0; see
+notices/INKLING-2-MINI-DFLASH2-APACHE-2.0.txt.
+
+
+kusuriya-labs/shelf (MIT License)
+---------------------------------
+
+Copyright (c) 2026 kusuriya-labs
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// src/image/hunyuanimage3_kernels.cpp - see include/strata/image/hunyuanimage3_kernels.hpp.
+//
+// The shapes are the model's (head_dim 128, hidden 4096, an intermediate of 3072 = 12 groups of 256) but nothing
+// here is tuned: these are the plain forms, held to the host's numbers first (strata-image-hunyuanimage3-probe's
+// `gpu` and `gpulayer`), and tile/local-memory versions come once the values agree.
+
+#include "strata/image/hunyuanimage3_kernels.hpp"
+#include "strata/image/comfy_quant_kernels.hpp"
+#include "strata/image/qi_kernels.hpp"
+
+#include "dit_rows.hpp"
+
+#include "strata/core/runtime.hpp"
+#include "strata/kernels/f16_bits.hpp"
+#include "strata/kernels/elementwise.hpp"
+#include "strata/kernels/qk_norm_rope.hpp"
+#include "strata/kernels/rows_cols.hpp"
+#include "strata/prefill/kernels.hpp"
+
+#include <sycl/sycl.hpp>
+
+#include <stdexcept>
+
+namespace strata::image {
+
+// The kernels' helpers in a namespace of this file's own: SYCL names a lambda's kernel by its mangled type, and
+// an anonymous namespace mangles the same in every file.
+namespace hunyuanimage3_detail {
+
+using strata::kernels::f16_from_f32;
+using strata::kernels::f32_from_f16;
+
+sycl::queue& queue_for(void* stream) { return core::Runtime::get().stream(stream); }
+
+void finish(void* stream, const sycl::event& e, const char* what) {
+    if (!stream) core::Runtime::get().wait(e, what);
+}
+
+}  // namespace hunyuanimage3_detail
+
+using hunyuanimage3_detail::f16_from_f32;
+using hunyuanimage3_detail::f32_from_f16;
+using hunyuanimage3_detail::finish;
+using hunyuanimage3_detail::queue_for;
+
+// the rotation is the image engine's regular one (dit_rows::regular_rotate16, int8_convrot's basis as well)
+void hunyuanimage3_rotate16_from32(const float* x32, int64_t rows, int64_t K, int64_t block, uint16_t* out16, void* stream) {
+    if (rows <= 0 || block <= 1) return;
+    if (block != 256) throw std::runtime_error("hunyuanimage3_rotate16_from32: only the 256-wide group is implemented");
+    finish(stream, dit_rows::regular_rotate16(x32, rows, K, out16, stream), "hunyuanimage3_rotate16_from32");
+}
+
+void hunyuanimage3_rotate16(const uint16_t* x16, int64_t rows, int64_t K, int64_t block, uint16_t* out16, void* stream) {
+    if (rows <= 0 || block <= 1) return;
+    if (block != 256) throw std::runtime_error("hunyuanimage3_rotate16: only the 256-wide group is implemented");
+    finish(stream, dit_rows::regular_rotate16(x16, rows, K, out16, stream), "hunyuanimage3_rotate16");
+}
+
+void hunyuanimage3_w4a8_dequant16(const int8_t* codes, const uint8_t* s_rel, const float* s_channel, const float* codebook,
+                        int64_t r0, int64_t r1, int64_t N, int64_t K, int64_t group, uint16_t* out16,
+                        void* stream) {
+    comfy_w4a8_dequant16(codes, s_rel, s_channel, codebook, r0, r1, N, K, group, out16, stream);
+}
+
+void hunyuanimage3_int8_dequant16(const int8_t* w, const float* row_scale, int64_t r0, int64_t r1, int64_t N, int64_t K,
+                        uint16_t* out16, void* stream) {
+    comfy_int8_dequant16(w, row_scale, r0, r1, N, K, out16, stream);
+}
+
+void hunyuanimage3_rope_angles(const int32_t* pos_y, const int32_t* pos_x, int64_t T, int64_t head_dim, float theta,
+                     float* ang, void* stream) {
+    if (T <= 0) return;
+    const int64_t half = head_dim / 2;
+    const auto e = kernels::for_rows_cols(queue_for(stream), T, half, [=](int64_t t, int64_t j) {
+        // FP32 as the reference's `1.0 / (base ** (arange(0, n, 2).float() / n))` (and no FP64, which not every
+        // GPU has)
+        const float pos = (float) ((j % 2) ? pos_x[t] : pos_y[t]);
+        ang[t * half + j] = pos * (1.0f / sycl::pow(theta, (float) (2 * j) / (float) head_dim));
+    });
+    finish(stream, e, "hunyuanimage3_rope_angles");
+}
+
+void hunyuanimage3_qk_rope_norm16(const float* qkv, const float* wq, const float* wk, const float* ang, int64_t T,
+                        int64_t q_heads, int64_t kv_heads, int64_t head_dim, float eps, uint16_t* q16,
+                        uint16_t* k16, uint16_t* v16, void* stream) {
+    if (T <= 0) return;
+    const int64_t groups = q_heads / kv_heads;      // the reference's num_key_value_groups
+    // the file's order: [kv head][q head of that group, then k, then v][head_dim]
+    struct In {
+        const float* qkv;
+        int64_t kv_heads, groups, hd;
+        auto head(int which, int64_t t, int64_t h) const {
+            const int64_t kv = which == 0 ? h / groups : h;
+            const int64_t slot = which == 0 ? h % groups : which == 1 ? groups : groups + 1;
+            const float* p = qkv + ((t * kv_heads + kv) * (groups + 2) + slot) * hd;
+            return [p](int64_t d) { return p[d]; };
+        }
+    };
+    // rotate_half with the SAME angle for both halves, then the norm (the reference's order): the rotation is
+    // orthogonal on each pair, so the head's sum of squares - the norm's denominator - is the same before and after
+    // it.  k and v written to each of the q heads their KV head serves.
+    kernels::qk::Shape sh{T, q_heads, kv_heads, head_dim};
+    sh.wq = wq;
+    sh.wk = wk;
+    sh.eps = eps;
+    sh.rope_first = true;
+    const auto e = kernels::qk::qk_norm_rope(queue_for(stream), sh, In{qkv, kv_heads, groups, head_dim},
+                                             kernels::qk::Angles{ang, head_dim / 2},
+                                             kernels::qk::Rows16{q16, k16, v16, q_heads, q_heads, head_dim, groups});
+    finish(stream, e, "hunyuanimage3_qk_rope_norm16");
+}
+
+void hunyuanimage3_swiglu16_rotated(const float* gu, int64_t T, int64_t inter, uint16_t* out16, void* stream) {
+    if (T <= 0) return;
+    if (inter % 256 != 0) throw std::runtime_error("hunyuanimage3_swiglu16_rotated: the intermediate is not in 256 groups");
+    const int64_t groups = T * (inter / 256);
+    // a work-group a group of 256 (dit_rows::regular256): one value a work-item
+    const auto e = queue_for(stream).submit([&](sycl::handler& h) {
+        sycl::local_accessor<float, 1> v(sycl::range<1>(256), h);
+        h.parallel_for(sycl::nd_range<1>((size_t) groups * 256, 256), [=](sycl::nd_item<1> it) {
+            const int64_t grp = (int64_t) it.get_group(0);
+            const int lid = (int) it.get_local_id(0);
+            const int64_t t = grp / (inter / 256), off = (grp % (inter / 256)) * 256 + lid;
+            const float gate = gu[t * 2 * inter + off], up = gu[t * 2 * inter + inter + off];
+            float* vp = v.get_multi_ptr<sycl::access::decorated::no>().get();
+            vp[lid] = gate * (up / (1.f + sycl::exp(-up)));     // x1 * silu(x2), the SECOND half silu'd
+            out16[t * inter + off] = f16_from_f32(dit_rows::regular256(vp, lid, it.get_group()));
+        });
+    });
+    finish(stream, e, "hunyuanimage3_swiglu16_rotated");
+}
+
+void hunyuanimage3_add(float* x, const float* v, int64_t n, void* stream) { kernels::add_inplace(x, v, n, stream); }
+
+void hunyuanimage3_copy16(const uint16_t* src16, uint16_t* dst16, int64_t n, void* stream) {
+    if (n <= 0) return;
+    const auto e = queue_for(stream).parallel_for(sycl::range<1>((size_t) n), [=](sycl::id<1> i) {
+        dst16[i[0]] = src16[i[0]];
+    });
+    finish(stream, e, "hunyuanimage3_copy16");
+}
+
+void hunyuanimage3_route_lists(const int32_t* idx, const float* wt, int64_t T, int64_t K, int64_t E, int32_t* bounds,
+                               int32_t* rows, float* w, int32_t* cursor, void* stream) {
+    prefill::moe_route_lists(idx, wt, T, K, E, bounds, rows, w, cursor, stream);
+}
+
+void hunyuanimage3_grid_in16(const float* x, int64_t C, int64_t P, uint16_t* out16, void* stream, uint16_t* lo16) {
+    if (C <= 0 || P <= 0) return;
+    const auto e = queue_for(stream).parallel_for(sycl::range<1>((size_t) (P * C)), [=](sycl::id<1> id) {
+        const auto i = static_cast<int64_t>(id[0]);
+        const int64_t p = i / C, c = i - p * C;
+        const float v = x[c * P + p];
+        out16[i] = f16_from_f32(v);
+        if (lo16 != nullptr) lo16[i] = f16_from_f32(v - f32_from_f16(out16[i]));
+    });
+    finish(stream, e, "hunyuanimage3_grid_in16");
+}
+
+void hunyuanimage3_to16(const float* x, int64_t n, uint16_t* y16, void* stream, uint16_t* lo16) {
+    if (n <= 0) return;
+    const auto e = queue_for(stream).parallel_for(sycl::range<1>((size_t) n), [=](sycl::id<1> id) {
+        const float v = x[id[0]];
+        y16[id[0]] = f16_from_f32(v);
+        if (lo16 != nullptr) lo16[id[0]] = f16_from_f32(v - f32_from_f16(y16[id[0]]));
+    });
+    finish(stream, e, "hunyuanimage3_to16");
+}
+
+void hunyuanimage3_im2col16(const uint16_t* in16, int64_t H, int64_t W, int64_t C, int64_t p0, int64_t rows,
+                            uint16_t* col16, void* stream) {
+    qi_im2col16(in16, 1, H, W, C, 1, 3, 1, 1, H, W, p0, rows, col16, stream);
+}
+
+void hunyuanimage3_bias_add32(float* y, const float* b, int64_t rows, int64_t N, void* stream) {
+    qi_bias_add(y, b, rows, N, stream);
+}
+
+void hunyuanimage3_scale_rows16(const float* x, const float* rs, int64_t n_rows, int64_t C, uint16_t* y16, void* stream) {
+    if (n_rows <= 0) return;
+    const auto e = kernels::for_rows_cols(queue_for(stream), n_rows, C, [=](int64_t r, int64_t c) {
+            const float s = rs != nullptr ? rs[r] : 1.f;
+            y16[r * C + c] = f16_from_f32(x[r * C + c] / s);
+        });
+    finish(stream, e, "hunyuanimage3_scale_rows16");
+}
+
+}  // namespace strata::image

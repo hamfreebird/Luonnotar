@@ -432,6 +432,43 @@ def cmd_serve(args: argparse.Namespace) -> int:
         runtime.close()
 
 
+def cmd_serve_xestrata(args) -> int:
+    """Launch the embedded XeStrata OpenAI-compatible text service."""
+    from .xestrata_backend import find_source, prepare, run_prepared
+
+    _cfg, cfg_path, cmd, env, state = prepare(
+        gguf=args.gguf,
+        source=args.source,
+        runtime=args.runtime,
+        python=args.python,
+        state_dir=args.state_dir,
+        tokenizer_dir=args.tokenizer_dir,
+        model_name=args.model_name,
+        context=args.context,
+        host=args.host,
+        port=args.port,
+        resident_budget_gib=args.resident_budget_gib,
+        kv_resident=args.kv_resident,
+        kv=args.kv,
+        qsa_indexer=args.qsa_indexer,
+        draft=args.draft,
+        family=args.family,
+        extra_args=args.extra_engine_arg,
+        mock=args.mock,
+    )
+    if args.dry_run:
+        if cfg_path is not None:
+            print(f"[luonnotar] XeStrata config: {cfg_path}")
+        print("[luonnotar] " + " ".join(cmd))
+        return 0
+    print(
+        f"[luonnotar] starting XeStrata OpenAI server on http://{args.host}:{args.port} "
+        f"(state: {state})",
+        flush=True,
+    )
+    return run_prepared(cmd, env, find_source(args.source))
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="luonnotar", description="Arc A750-specialized Muse Glimmer 1.5 inference runtime")
     sub = ap.add_subparsers(dest="command", required=True)
@@ -486,6 +523,36 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser(
+        "serve-xestrata",
+        help="OpenAI-compatible text service using the embedded XeStrata xe0.2.23-4 backend",
+    )
+    p.add_argument("--gguf", help="local GGUF model path (Inkling-2-mini)")
+    p.add_argument("--name", dest="model_name", default="inkling-2-mini")
+    p.add_argument("--context", type=int, default=262144)
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8095)
+    p.add_argument("--state-dir", help="config/tokenizer/log directory (default: .xestrata)")
+    p.add_argument("--source", help="pinned XeStrata source tree")
+    p.add_argument("--runtime", help="extracted XeStrata xe0.2.23-4 Windows runtime directory")
+    p.add_argument("--python", help="Python interpreter for XeStrata's serve.server")
+    p.add_argument("--tokenizer", dest="tokenizer_dir", help="prepared tokenizer directory")
+    p.add_argument("--resident-budget-gib", type=float,
+                   help="GiB of non-VRAM expert weights pinned in RAM (must cover all non-VRAM weights)")
+    p.add_argument("--kv-resident", default="auto",
+                   help="XeStrata --kv-resident value (auto, off, or a cell count)")
+    p.add_argument("--kv", help="optional XeStrata KV format override")
+    p.add_argument("--qsa-indexer", help="external Inkling QSA indexer sidecar")
+    p.add_argument("--draft", default="off", help="XeStrata drafting mode (default off for first service)")
+    p.add_argument("--family", default="inkling", help="XeStrata family tag for config")
+    p.add_argument("--extra-engine-arg", action="append", default=[],
+                   help="additional literal XeStrata engine argument (repeatable)")
+    p.add_argument("--dry-run", action="store_true",
+                   help="prepare tokenizer/config and print the server command without starting")
+    p.add_argument("--mock", action="store_true",
+                   help="run XeStrata's scripted mock server to test the front end")
+    p.set_defaults(func=cmd_serve_xestrata)
     return ap
 
 

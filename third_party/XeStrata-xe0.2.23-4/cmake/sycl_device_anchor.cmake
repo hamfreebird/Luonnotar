@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
+# SPDX-License-Identifier: LGPL-3.0-or-later
+
+# The loader resolves these data imports before any SYCL image is registered. An executable cannot start with
+# a same-named device library built from different device code, even if it never opens a GPU.
+function(write_device_anchor)
+  set(objs "")
+  if(DEFINED device_objects)
+    set(objs ${device_objects})
+  elseif(DEFINED device_object)
+    set(objs "${device_object}")
+  endif()
+  list(LENGTH objs n_objs)
+  if(n_objs EQUAL 1)
+    list(GET objs 0 one)
+    file(SHA256 "${one}" hash)
+  else()
+    set(hashes "")
+    foreach(obj IN LISTS objs)
+      file(SHA256 "${obj}" h)
+      string(APPEND hashes "${h}\n")
+    endforeach()
+    string(SHA256 hash "${hashes}")
+  endif()
+  string(SUBSTRING "${hash}" 0 16 hash)
+  string(MAKE_C_IDENTIFIER "${device_lib}_${device_target}" id)
+  set(anchor "xestrata_dev_${id}_${hash}")
+  configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/sycl_device_anchor.cpp.in" "${source}" @ONLY)
+  file(WRITE "${symbol_file}" "${anchor}\n")
+endfunction()
+
+## Write the imports of all anchors used by one static library.
+function(write_device_refs)
+  set(decls "")
+  set(entries "")
+  foreach(path IN LISTS symbols)
+    file(STRINGS "${path}" anchor LIMIT_COUNT 1)
+    string(APPEND decls "extern \"C\" XESTRATA_IMPORT const char ${anchor}[];\n")
+    string(APPEND entries "    ${anchor},\n")
+  endforeach()
+  configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/sycl_device_refs.cpp.in" "${source}" @ONLY)
+endfunction()
+
+if(DEFINED device_objects OR DEFINED device_object)
+  write_device_anchor()
+else()
+  write_device_refs()
+endif()
