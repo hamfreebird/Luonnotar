@@ -187,3 +187,19 @@ files` 表明启动时没有任何专家要靠模型文件的 page cache 回读�
 - **ArenaExpertSource**（默认 `in_ram_` 路径）：会把全部约 14.7 GiB 专家再复制到
   RAM，无法和 7.69 GiB 的 256K KV 一起放进 32 GiB；所以当前用 `--resident-budget-gib`
   的 complement + 我们的 `make_kernel_readable` 补丁。
+
+## 上游贡献（2026-12-26）
+
+- 已 fork `hamfreebird/XeStrata` 并推送分支
+  [`fix/inkling-2-mini-a750`](https://github.com/hamfreebird/XeStrata/tree/fix/inkling-2-mini-a750)，
+  以 `upstream/main`（`8fc72cc51`，xe0.2.23-4）为基线，4 个聚焦 commit：
+  ① `c7976bb71` picojson 在 grammar-off 构建中可用；② `87d231fbe` kv_i4r 去掉 FP64 捕获；
+  ③ `ec7005fca` IQ4_NL gate/up（type 20）；④ `37554ad04` FileExpertSource 的 host-USM
+  副本可被 kernel 读取。作者为 `hamfreebird`，每个 commit 都有
+  `Co-authored-by: DeepSeek <noreply@deepseek.com>`。
+- 仅本地的 CMake 接受 oneAPI IntelLLVM 与 QSA shape 裁剪**没有**放进上游贡献。
+- 上游仓库的 `pull_request_creation_policy` 是 `collaborators_only`，外部 fork 不能创建
+  PR（GitHub API 返回权限错误/404）。按用户确认改为公开贡献 issue：
+  <https://github.com/MistVVK/XeStrata/issues/139>，附上 fork 分支、4 个提交和
+  tested/`unverified` 清单（只有 oneAPI 2026.2 Windows A750 的构建与运行证据；
+  intel/llvm free/contrib、full lint、CTest、跨 GPU 均标为 unverified）。
