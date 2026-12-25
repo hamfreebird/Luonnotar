@@ -12,6 +12,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [CURRENT_DIRECTION.md](CURRENT_DIRECTION.md) | 2026-12-25 后确认的四模型白名单、XeStrata 默认后端、归档与等待确认的执行顺序 |
+| [XESTRATA.md](XESTRATA.md) | 已嵌入的 XeStrata xe0.2.23-4 源码、`serve-xestrata` 桥接、OpenAI 文本服务与内存约束配置（真实模型验证待完成） |
 
 ## 旧自研引擎文档（历史 / self 后端资料）
 

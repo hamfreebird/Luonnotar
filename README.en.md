@@ -59,6 +59,7 @@ parent `b1c3929`).
 ## Documentation
 
 - [Confirmed current direction and requirements](docs/CURRENT_DIRECTION.md) (Chinese)
+- [XeStrata backend and `serve-xestrata` entry point](docs/XESTRATA.md) (Chinese)
 - [Documentation index](docs/README.md) (Chinese)
 - [Qwen4 SYCL-stage evidence (historical)](MoE/reports/qwen4-sycl-2026-12-25.md)
 - [Mistral/MoE research area (historical)](MoE/README.md)

@@ -75,7 +75,10 @@ Qwen4 自研实现随 Qwen4 一起冻结，不再主动修复或优化。Inkling
 
 - 归档前的 Qwen4 自研研究没有达到严格 16K/128K 速度目标、QSA sparse 设备路径或
   top-1≥99% 门禁；详见归档报告和 `MoE/reports`。
-- XeStrata 嵌入工程尚未实现；目前仓库只有对 XeStrata 部分内核的研究/实验记录。
+- XeStrata xe0.2.23-4 完整源码已纳入 `third_party/XeStrata-xe0.2.23-4`，
+  `luonnotar serve-xestrata` 桥接已实现配置生成/tokenizer 抽取和上游 OpenAI 服务
+  启动入口（见 [XESTRATA.md](XESTRATA.md)）；实际 XeStrata 引擎与 Inkling 推理仍未
+  验证。
 - Inkling 模型尚未下载完成，未进行本地 GGUF 审计、XeStrata 运行或速度验证。
 - 旧自研后端（Qwen4 CPU/SYCL 参考、Mistral 5 nano、Muse Glimmer 1.5）不构成
   Inkling 的自研引擎承诺。

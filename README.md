@@ -48,6 +48,7 @@ Luonnotar 继续作为模型管理、前端、测试、基准和文档工程存�
 ## 文档入口
 
 - [当前方向与确认后的需求](docs/CURRENT_DIRECTION.md)
+- [XeStrata 后端与 `serve-xestrata` 入口](docs/XESTRATA.md)
 - [文档索引](docs/README.md)
 - [Qwen4 自研阶段证据（历史）](MoE/reports/qwen4-sycl-2026-12-25.md)
 - [Mistral/MoE 研究目录（历史）](MoE/README.md)
