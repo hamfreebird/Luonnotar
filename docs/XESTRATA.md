@@ -64,6 +64,11 @@ xe0.2.23-4 中）。桥接默认在子进程环境中设置 `XESTRATA_HC_PREFILL
 fused 回退路径；这是启动的必要规避，可能影响速度，首版正确性优先。若后续升级到
 包含修复的 XeStrata 版本，可去掉该环境变量。
 
+Windows Intel Arc 上另有一个 XMX batched prefill 内核构建失败的报告
+（issue #110，`Unresolved Symbol <expf>`；修复同样未包含在 xe0.2.23-4 中）。
+桥接默认设置 `XESTRATA_NO_XMX=1` 走 SIMD/DP4a 路径。A750 上 XMX 路径若恢复，
+可以用 `--pcie-frac` 等参数另行评估；首版服务优先能启动、能正确回答，不设速度门槛。
+
 ## 配置如何落实内存约束
 
 桥接命令把以下引擎参数写入 XeStrata 配置（见 `build_engine_args`）：

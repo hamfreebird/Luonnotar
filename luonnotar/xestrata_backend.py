@@ -294,6 +294,11 @@ def server_environment(state_dir: Path) -> dict[str, str]:
     # workaround is the non-fused path.  Keep it unless the caller explicitly
     # supplies a different value.
     env.setdefault("XESTRATA_HC_PREFILL_FUSE", "0")
+    # Windows Intel Arc (including A-series) also has a reported XMX batched
+    # prefill kernel-build failure in xe0.2.23-3/4 (upstream issue #110);
+    # XESTRATA_NO_XMX=1 selects the SIMD/DP4a path.  The first service has no
+    # speed gate, so prefer the path that starts and answers correctly.
+    env.setdefault("XESTRATA_NO_XMX", "1")
     return env
 
 
