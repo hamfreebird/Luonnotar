@@ -31,12 +31,14 @@ int main(int argc, char** argv) {
     std::string tokens_s;
     std::string logits_out;
     int predict = 0;
+    int n_ctx = 4096;
     bool trace_prompt = false;
     for (int i = 2; i < argc; ++i) {
         if (std::string(argv[i]) == "--tokens" && i + 1 < argc) tokens_s = argv[++i];
         else if (std::string(argv[i]) == "--logits-out" && i + 1 < argc) logits_out = argv[++i];
         else if (std::string(argv[i]) == "--predict" && i + 1 < argc) predict = std::atoi(argv[++i]);
         else if (std::string(argv[i]) == "--trace-prompt") trace_prompt = true;
+        else if (std::string(argv[i]) == "--n-ctx" && i + 1 < argc) n_ctx = std::atoi(argv[++i]);
     }
     std::vector<int> tokens;
     if (!parse_tokens(tokens_s, tokens)) {
@@ -47,7 +49,7 @@ int main(int argc, char** argv) {
     std::string err;
     if (!m.open(argv[1], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
     qwen4::Session s;
-    if (!s.init(m, 4096, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    if (!s.init(m, n_ctx, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
     std::vector<float> logits(static_cast<size_t>(m.hp.n_vocab));
     for (size_t ti = 0; ti < tokens.size(); ++ti) {
         const int t = tokens[ti];

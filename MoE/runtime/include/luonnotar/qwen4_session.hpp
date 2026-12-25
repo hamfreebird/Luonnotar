@@ -33,6 +33,9 @@ private:
         // QSA layers: [n_ctx][2 kv heads][256] each.
         std::vector<float> k_cache;
         std::vector<float> v_cache;
+        // Optional device caches used by the fused short-context QSA path.
+        void* dev_k_cache = nullptr;
+        void* dev_v_cache = nullptr;
         // QSA indexer: raw k per token [n_ctx][128] and pooled k per
         // complete 4-token block [ceil(n_ctx/4)][128].
         std::vector<float> idx_raw_cache;

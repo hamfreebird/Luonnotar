@@ -568,10 +568,177 @@ bool gdn_forward(const Model& m, const LayerTensors& l, const float* x,
     return linear_full(m, l.ssm_out, head_out.data(), out, err);
 }
 
+#if defined(LUONNOTAR_USE_SYCL) && defined(LUONNOTAR_USE_XESTRATA_MMVQ)
+struct QsaDeviceScratch {
+    sycl::queue* q = nullptr;
+    float* dx = nullptr;
+    float* dqfull = nullptr;
+    float* dq = nullptr;
+    float* dgate = nullptr;
+    float* dattn = nullptr;
+    float* dout = nullptr;
+    float* dqw = nullptr;
+    float* dkw = nullptr;
+    bool ready = false;
+
+    bool init(std::string& err) {
+        if (ready) return true;
+        std::string e;
+        void* p = sycl_backend::queue_ptr(e);
+        if (!p) { err = e; return false; }
+        q = static_cast<sycl::queue*>(p);
+        dx = sycl::malloc_device<float>(static_cast<size_t>(kE), *q);
+        dqfull = sycl::malloc_device<float>(static_cast<size_t>(kHeads * kHeadDim * 2), *q);
+        dq = sycl::malloc_device<float>(static_cast<size_t>(kHeads * kHeadDim), *q);
+        dgate = sycl::malloc_device<float>(static_cast<size_t>(kHeads * kHeadDim), *q);
+        dattn = sycl::malloc_device<float>(static_cast<size_t>(kHeads * kHeadDim), *q);
+        dout = sycl::malloc_device<float>(static_cast<size_t>(kE), *q);
+        dqw = sycl::malloc_device<float>(static_cast<size_t>(kHeadDim), *q);
+        dkw = sycl::malloc_device<float>(static_cast<size_t>(kHeadDim), *q);
+        if (!dx || !dqfull || !dq || !dgate || !dattn || !dout || !dqw || !dkw) {
+            err = "qwen4 qsa device: scratch allocation failed";
+            return false;
+        }
+        ready = true;
+        return true;
+    }
+};
+
+QsaDeviceScratch& qsa_scratch(std::string& err) {
+    static QsaDeviceScratch s;
+    s.init(err);
+    return s;
+}
+
+bool qsa_forward_device(const Model& m, const LayerTensors& l, const float* x, int pos,
+                        std::vector<float>& k_cache, std::vector<float>& v_cache,
+                        void*& dev_k_cache, void*& dev_v_cache, float* out,
+                        std::string& err) {
+    QsaDeviceScratch& s = qsa_scratch(err);
+    if (!s.ready) return false;
+    sycl::queue& q = *s.q;
+    if (!dev_k_cache || !dev_v_cache) {
+        dev_k_cache = sycl::malloc_device<float>(k_cache.size(), q);
+        dev_v_cache = sycl::malloc_device<float>(v_cache.size(), q);
+        if (!dev_k_cache || !dev_v_cache) {
+            err = "qwen4 qsa device: kv cache allocation failed";
+            return false;
+        }
+        q.memset(dev_k_cache, 0, k_cache.size() * sizeof(float));
+        q.memset(dev_v_cache, 0, v_cache.size() * sizeof(float));
+    }
+    float* dkc = static_cast<float*>(dev_k_cache);
+    float* dvc = static_cast<float*>(dev_v_cache);
+    const float* qn_w = reinterpret_cast<const float*>(m.ptr(*l.attn_q_norm));
+    const float* kn_w = reinterpret_cast<const float*>(m.ptr(*l.attn_k_norm));
+    if (!qn_w || !kn_w) {
+        err = "qwen4 qsa device: norm weights outside mapping";
+        return false;
+    }
+    q.memcpy(s.dx, x, static_cast<size_t>(kE) * sizeof(float));
+    q.memcpy(s.dqw, qn_w, static_cast<size_t>(kHeadDim) * sizeof(float));
+    q.memcpy(s.dkw, kn_w, static_cast<size_t>(kHeadDim) * sizeof(float));
+    if (!sycl_backend::gemv_qk_device(l.wq->type_id, m.ptr(*l.wq),
+                                      kHeads * kHeadDim * 2, kE, s.dx, s.dqfull, err))
+        return false;
+    if (!sycl_backend::gemv_qk_device(l.wk->type_id, m.ptr(*l.wk),
+                                      kKV * kHeadDim, kE, s.dx, dkc + pos * kKV * kHeadDim, err))
+        return false;
+    if (!sycl_backend::gemv_qk_device(l.wv->type_id, m.ptr(*l.wv),
+                                      kKV * kHeadDim, kE, s.dx, dvc + pos * kKV * kHeadDim, err))
+        return false;
+    const float eps = m.hp.f_norm_rms_eps;
+    q.parallel_for(sycl::nd_range<1>(static_cast<size_t>(kHeads) * kHeadDim, kHeadDim),
+                   [=](sycl::nd_item<1> it) {
+        const int h = static_cast<int>(it.get_group(0));
+        const int j = static_cast<int>(it.get_local_linear_id());
+        const float v = s.dqfull[h * (2 * kHeadDim) + j];
+        const float ss = sycl::reduce_over_group(it.get_group(), v * v, sycl::plus<float>());
+        s.dq[h * kHeadDim + j] = v / sycl::sqrt(ss / static_cast<float>(kHeadDim) + eps) * s.dqw[j];
+        s.dgate[h * kHeadDim + j] = s.dqfull[h * (2 * kHeadDim) + kHeadDim + j];
+    });
+    q.parallel_for(sycl::nd_range<1>(static_cast<size_t>(kKV) * kHeadDim, kHeadDim),
+                   [=](sycl::nd_item<1> it) {
+        const int h = static_cast<int>(it.get_group(0));
+        const int j = static_cast<int>(it.get_local_linear_id());
+        float* slot = dkc + (static_cast<size_t>(pos) * kKV + h) * kHeadDim;
+        const float v = slot[j];
+        const float ss = sycl::reduce_over_group(it.get_group(), v * v, sycl::plus<float>());
+        slot[j] = v / sycl::sqrt(ss / static_cast<float>(kHeadDim) + eps) * s.dkw[j];
+    });
+    const float rope_base = m.hp.rope_freq_base;
+    q.parallel_for(sycl::range<1>(static_cast<size_t>((kHeads + kKV) * 32)), [=](sycl::id<1> id) {
+        const int which = static_cast<int>(id[0]) / 32;
+        const int i = static_cast<int>(id[0]) % 32;
+        float* v = which < kHeads
+                       ? s.dq + which * kHeadDim
+                       : dkc + (static_cast<size_t>(pos) * kKV + (which - kHeads)) * kHeadDim;
+        const float theta_scale = sycl::pow(rope_base, -2.0f / static_cast<float>(kRopeDim));
+        float theta = static_cast<float>(pos);
+        for (int k = 0; k < i; ++k) theta *= theta_scale;
+        const float c = sycl::cos(theta);
+        const float sn = sycl::sin(theta);
+        const float a = v[i], b = v[i + 32];
+        v[i] = a * c - b * sn;
+        v[i + 32] = a * sn + b * c;
+    });
+    const float kq_scale = 1.0f / sycl::sqrt(static_cast<float>(kHeadDim));
+    q.parallel_for(sycl::nd_range<1>(static_cast<size_t>(kHeads) * kHeadDim, kHeadDim),
+                   [=](sycl::nd_item<1> it) {
+        const int h = static_cast<int>(it.get_group(0));
+        const int j = static_cast<int>(it.get_local_linear_id());
+        const int kvh = h / (kHeads / kKV);
+        const float qv = s.dq[h * kHeadDim + j];
+        float m = -INFINITY;
+        float l = 0.0f;
+        float o = 0.0f;
+        for (int t = 0; t <= pos; ++t) {
+            const size_t off = (static_cast<size_t>(t) * kKV + kvh) * kHeadDim + j;
+            const float kv = dkc[off];
+            const float dot = sycl::reduce_over_group(it.get_group(), qv * kv, sycl::plus<float>());
+            const float score = dot * kq_scale;
+            const float vv = dvc[off];
+            if (score > m) {
+                const float corr = sycl::exp(m - score);
+                l = l * corr + 1.0f;
+                o = o * corr + vv;
+                m = score;
+            } else {
+                const float p = sycl::exp(score - m);
+                l += p;
+                o += p * vv;
+            }
+        }
+        const float gate = s.dgate[h * kHeadDim + j];
+        s.dattn[h * kHeadDim + j] = (o / l) / (1.0f + sycl::exp(-gate));
+    });
+    if (!sycl_backend::gemv_qk_device(l.wo->type_id, m.ptr(*l.wo),
+                                      kE, kHeads * kHeadDim, s.dattn, s.dout, err))
+        return false;
+    q.memcpy(out, s.dout, static_cast<size_t>(kE) * sizeof(float));
+    q.wait();
+    return true;
+}
+#endif
+
 bool qsa_forward(const Model& m, const LayerTensors& l, const float* x, int pos,
                  std::vector<float>& k_cache, std::vector<float>& v_cache,
+                 void*& dev_k_cache, void*& dev_v_cache,
                  std::vector<float>& idx_raw_cache, std::vector<float>& idx_pool_cache,
                  float* out, std::string& err) {
+#if defined(LUONNOTAR_USE_SYCL) && defined(LUONNOTAR_USE_XESTRATA_MMVQ)
+    static const bool qsa_device = [] {
+        const char* s = std::getenv("LUONNOTAR_QSA_DEVICE");
+        return s && std::atoi(s) != 0;
+    }();
+    auto qk = [](uint32_t t) { return t == 12 || t == 14; };
+    const size_t ctx = k_cache.size() / (static_cast<size_t>(kKV) * kHeadDim);
+    if (qsa_device && ctx <= 2051 && qk(l.wq->type_id) && qk(l.wk->type_id) &&
+        qk(l.wv->type_id) && qk(l.wo->type_id)) {
+        return qsa_forward_device(m, l, x, pos, k_cache, v_cache,
+                                  dev_k_cache, dev_v_cache, out, err);
+    }
+#endif
     std::vector<float> qfull(kHeads * kHeadDim * 2);
     std::vector<float> kraw(kKV * kHeadDim);
     std::vector<float> vraw(kKV * kHeadDim);
@@ -1289,6 +1456,7 @@ bool Session::forward(int token, float* logits, std::string& err) {
             }
         } else {
             if (!qsa_forward(m, l, mixed.data(), pos, state_[il].k_cache, state_[il].v_cache,
+                             state_[il].dev_k_cache, state_[il].dev_v_cache,
                              state_[il].idx_raw_cache, state_[il].idx_pool_cache,
                              block_out.data(), err)) {
                 tokens_.pop_back();
