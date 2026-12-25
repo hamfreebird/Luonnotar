@@ -667,6 +667,10 @@ bool ElasticKvSsd::ensure_cap(int needed_pos, strata::gpu::Stream cs, bool& grew
             want_t1 = std::min(tier1_max_ctx_, std::max(need_t1, step));
             if (want_t1 < tier1_max_ctx_) want_t1 = ((want_t1 + kPageTokens - 1) / kPageTokens) * kPageTokens;
             want_t1 = std::min(tier1_max_ctx_, want_t1);
+            // Luonnotar local experiment: allocate the whole planned Tier1 on
+            // its first use, so a long prompt does not hit an intermediate
+            // growth boundary (observed device-lost at 10240 + 65536 tokens).
+            if (strata::env_auto("ELASTIC_KV_PREGROW") > 0) want_t1 = tier1_max_ctx_;
         }
 
         if (!strata::gpu::stream_sync(cs)) {

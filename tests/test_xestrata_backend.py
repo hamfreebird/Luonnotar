@@ -70,6 +70,7 @@ def test_server_environment_sets_writable_temp(tmp_path):
     assert env["ZES_ENABLE_SYSMAN"] == "1"
     assert env["UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS"] == "1"
     assert env["XESTRATA_ELASTIC_KV_SSD"] == "1"
+    assert env["XESTRATA_ELASTIC_KV_PREGROW"] == "1"
     assert env["XESTRATA_RAM_HEADROOM_MIB"] == "7168"
     assert env["XESTRATA_EXCHANGE_ROTATE"] == "0"
     assert (tmp_path / "tmp").is_dir()

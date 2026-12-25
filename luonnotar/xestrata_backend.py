@@ -335,6 +335,10 @@ def server_environment(state_dir: Path) -> dict[str, str]:
     # host RAM.  With the 11.2 GiB expert budget below, its plan reports
     # Tier2(NVMe SSD)=0; no SSD backing is created.
     env.setdefault("XESTRATA_ELASTIC_KV_SSD", "1")
+    # ElasticKV grows Tier1 in powers of two.  On the loop path a growth at
+    # 10,240 + 65,536 = 75,776 tokens reproducibly lost the GPU device
+    # (device_lost); first-use preallocation avoids every intermediate growth.
+    env.setdefault("XESTRATA_ELASTIC_KV_PREGROW", "1")
     # 7 GiB headroom lets the 11.2 GiB expert budget stay above the measured
     # 11.07 GiB complement + 29-slot lend region even when Windows reports a
     # few hundred MiB less available RAM.  All of that complement is required;
