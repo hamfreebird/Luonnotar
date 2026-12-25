@@ -1114,21 +1114,38 @@ bool moe_forward_device(const Model& m, const LayerTensors& l, const float* x,
     if (!s.ready) return false;
     sycl::queue& q = *s.q;
     q.memcpy(s.dx, x, static_cast<size_t>(kE) * sizeof(float));
-    for (int k = 0; k < kTopK; ++k) {
-        const uint8_t* gw = expert_slice_ptr(m, l.ffn_gate_exps,
-                                             static_cast<uint64_t>(top[static_cast<size_t>(k)]), kFF);
-        const uint8_t* uw = expert_slice_ptr(m, l.ffn_up_exps,
-                                             static_cast<uint64_t>(top[static_cast<size_t>(k)]), kFF);
-        if (!gw || !uw) {
-            err = "qwen4 moe device: gate/up expert slice outside mapping";
-            return false;
+    if (l.ffn_gate_exps->type_id == l.ffn_up_exps->type_id) {
+        std::array<const uint8_t*, kTopK * 2> wp{};
+        for (int k = 0; k < kTopK; ++k) {
+            wp[static_cast<size_t>(2 * k)] = expert_slice_ptr(
+                m, l.ffn_gate_exps, static_cast<uint64_t>(top[static_cast<size_t>(k)]), kFF);
+            wp[static_cast<size_t>(2 * k + 1)] = expert_slice_ptr(
+                m, l.ffn_up_exps, static_cast<uint64_t>(top[static_cast<size_t>(k)]), kFF);
+            if (!wp[static_cast<size_t>(2 * k)] || !wp[static_cast<size_t>(2 * k + 1)]) {
+                err = "qwen4 moe device: gate/up expert slice outside mapping";
+                return false;
+            }
         }
-        if (!sycl_backend::gemv_qk_device(l.ffn_gate_exps->type_id, gw, kFF, kE,
-                                          s.dx, s.exps + static_cast<size_t>(2 * k) * kFF, err))
-            return false;
-        if (!sycl_backend::gemv_qk_device(l.ffn_up_exps->type_id, uw, kFF, kE,
-                                          s.dx, s.exps + static_cast<size_t>(2 * k + 1) * kFF, err))
-            return false;
+        if (!sycl_backend::gemv_qk_grouped_device(
+                l.ffn_gate_exps->type_id, wp.data(), kTopK * 2, kFF, kE,
+                s.dx, s.exps, err)) return false;
+    } else {
+        for (int k = 0; k < kTopK; ++k) {
+            const uint8_t* gw = expert_slice_ptr(m, l.ffn_gate_exps,
+                                                 static_cast<uint64_t>(top[static_cast<size_t>(k)]), kFF);
+            const uint8_t* uw = expert_slice_ptr(m, l.ffn_up_exps,
+                                                 static_cast<uint64_t>(top[static_cast<size_t>(k)]), kFF);
+            if (!gw || !uw) {
+                err = "qwen4 moe device: gate/up expert slice outside mapping";
+                return false;
+            }
+            if (!sycl_backend::gemv_qk_device(l.ffn_gate_exps->type_id, gw, kFF, kE,
+                                              s.dx, s.exps + static_cast<size_t>(2 * k) * kFF, err))
+                return false;
+            if (!sycl_backend::gemv_qk_device(l.ffn_up_exps->type_id, uw, kFF, kE,
+                                              s.dx, s.exps + static_cast<size_t>(2 * k + 1) * kFF, err))
+                return false;
+        }
     }
     if (!sycl_backend::gemv_qk_device(l.ffn_gate_shexp->type_id, m.ptr(*l.ffn_gate_shexp),
                                       kFF, kE, s.dx, s.shared, err)) return false;

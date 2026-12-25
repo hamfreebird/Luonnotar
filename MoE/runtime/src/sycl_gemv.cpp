@@ -101,6 +101,8 @@ struct Runtime {
     size_t scratch_y_cap = 0;
     uint8_t* scratch_q8 = nullptr;
     size_t scratch_q8_cap = 0;
+    uint8_t* scratch_gather = nullptr;
+    size_t scratch_gather_cap = 0;
     uint64_t* scratch_ptrs = nullptr;
     size_t scratch_ptrs_cap = 0;
     void* scratch_props = nullptr;
@@ -2065,6 +2067,116 @@ bool gemv_qk_device(uint32_t type_id, const uint8_t* weight, int64_t rows, int64
     (void)type_id; (void)weight; (void)rows; (void)cols;
     (void)x_device; (void)y_device;
     err = "gemv_qk_device: LUONNOTAR_USE_XESTRATA_MMVQ is not enabled";
+    return false;
+#endif
+}
+
+bool gemv_qk_grouped_device(uint32_t type_id, const uint8_t* const* weights, int count,
+                            int64_t rows_each, int64_t cols, const float* x_device,
+                            float* y_device, std::string& err) {
+#ifdef LUONNOTAR_USE_XESTRATA_MMVQ
+    if (type_id != 12 && type_id != 14) {
+        err = "gemv_qk_grouped_device: only Q4_K/Q6_K are supported";
+        return false;
+    }
+    if (!weights || count <= 0 || rows_each <= 0 || cols <= 0 || cols % 256 != 0 ||
+        !x_device || !y_device) {
+        err = "gemv_qk_grouped_device: bad geometry or pointer";
+        return false;
+    }
+    Runtime& r = runtime(err);
+    if (!r.ready) return false;
+    try {
+        sycl::queue& q = *r.q;
+        WeightCache& cache = weight_cache();
+        Stats& st = stats();
+        ++st.calls;
+        const size_t row_bytes = static_cast<size_t>(cols) / 256 * (type_id == 12 ? 144 : 210);
+        const size_t wbytes = static_cast<size_t>(rows_each) * row_bytes;
+        const size_t total_bytes = static_cast<size_t>(count) * wbytes;
+        std::vector<uint8_t*> dw(static_cast<size_t>(count), nullptr);
+        for (int i = 0; i < count; ++i) {
+            if (!weights[i]) { err = "gemv_qk_grouped_device: null weight slice"; return false; }
+            const bool may_cache = cache.capacity_bytes > 0 && wbytes <= cache.capacity_bytes;
+            bool hit = false;
+            if (may_cache) {
+                auto it = cache.entries.find(key_for(weights[i], wbytes));
+                if (it != cache.entries.end() && it->second.bytes == wbytes) {
+                    dw[static_cast<size_t>(i)] = it->second.ptr;
+                    it->second.last_use = ++cache.clock;
+                    hit = true;
+                }
+            }
+            if (hit) {
+                ++st.hits;
+                continue;
+            }
+            ++st.misses;
+            if (!may_cache) {
+                err = "gemv_qk_grouped_device: weight slice exceeds cache capacity";
+                return false;
+            }
+            evict_to_fit(q, cache, wbytes);
+            dw[static_cast<size_t>(i)] = sycl::malloc_device<uint8_t>(wbytes, q);
+            if (!dw[static_cast<size_t>(i)]) {
+                err = "gemv_qk_grouped_device: weight allocation failed";
+                return false;
+            }
+            q.memcpy(dw[static_cast<size_t>(i)], weights[i], wbytes);
+            st.upload_bytes += wbytes;
+            CacheEntry e;
+            e.bytes = wbytes;
+            e.ptr = dw[static_cast<size_t>(i)];
+            e.last_use = ++cache.clock;
+            cache.entries.emplace(key_for(weights[i], wbytes), e);
+            cache.used_bytes += wbytes;
+        }
+        if (!ensure_u8(q, r.scratch_gather, r.scratch_gather_cap, total_bytes)) {
+            err = "gemv_qk_grouped_device: gather allocation failed";
+            return false;
+        }
+        std::vector<uint64_t> hptrs(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i)
+            hptrs[static_cast<size_t>(i)] = reinterpret_cast<uint64_t>(dw[static_cast<size_t>(i)]);
+        if (wbytes % 16 != 0 || !ensure_ptrs(q, r.scratch_ptrs, r.scratch_ptrs_cap,
+                                             static_cast<size_t>(count))) {
+            err = "gemv_qk_grouped_device: gather pointer scratch failed";
+            return false;
+        }
+        q.memcpy(r.scratch_ptrs, hptrs.data(), static_cast<size_t>(count) * sizeof(uint64_t));
+        uint64_t* dptrs = r.scratch_ptrs;
+        uint8_t* dgather = r.scratch_gather;
+        q.parallel_for(sycl::range<2>(static_cast<size_t>(count), wbytes / 16),
+                       [=](sycl::id<2> id) {
+            const size_t i = id[0];
+            const size_t c = id[1];
+            const uint64_t* src = reinterpret_cast<const uint64_t*>(dptrs[i]);
+            uint64_t* dst = reinterpret_cast<uint64_t*>(dgather + i * wbytes);
+            dst[c * 4 + 0] = src[c * 4 + 0];
+            dst[c * 4 + 1] = src[c * 4 + 1];
+            dst[c * 4 + 2] = src[c * 4 + 2];
+            dst[c * 4 + 3] = src[c * 4 + 3];
+        });
+        const size_t qbytes = strata::kernels::native_q8_1_bytes(static_cast<int>(cols), 1);
+        if (!ensure_u8(q, r.scratch_q8, r.scratch_q8_cap, qbytes)) {
+            err = "gemv_qk_grouped_device: activation scratch allocation failed";
+            return false;
+        }
+        void* stream = static_cast<void*>(&q);
+        strata::kernels::quantize_q8_1(x_device, r.scratch_q8, static_cast<int>(cols), 1,
+                                       strata::kernels::Q81Rule::Decode, stream);
+        strata::kernels::native_mmvq(static_cast<int>(type_id), r.scratch_gather,
+                                     r.scratch_q8, y_device, static_cast<int>(cols),
+                                     static_cast<int>(rows_each) * count, 1, stream);
+        return true;
+    } catch (const std::exception& e) {
+        err = std::string("gemv_qk_grouped_device failed: ") + e.what();
+        return false;
+    }
+#else
+    (void)type_id; (void)weights; (void)count; (void)rows_each; (void)cols;
+    (void)x_device; (void)y_device;
+    err = "gemv_qk_grouped_device: LUONNOTAR_USE_XESTRATA_MMVQ is not enabled";
     return false;
 #endif
 }

@@ -56,6 +56,9 @@ bool gemv_slices(const SliceDesc* slices, int count, float* y, std::string& err)
 void* queue_ptr(std::string& err);
 bool gemv_qk_device(uint32_t type_id, const uint8_t* weight, int64_t rows, int64_t cols,
                     const float* x_device, float* y_device, std::string& err);
+bool gemv_qk_grouped_device(uint32_t type_id, const uint8_t* const* weights, int count,
+                            int64_t rows_each, int64_t cols, const float* x_device,
+                            float* y_device, std::string& err);
 
 // Expert-bucket prefill GEMM (MXFP4 type 39): each bucket owns one expert
 // weight matrix and count_c consecutive activation rows in x/y. One workgroup
