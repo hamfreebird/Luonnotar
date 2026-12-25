@@ -470,6 +470,29 @@ sycl::event launch_fused_qk_kv(sycl::queue& q, const QkNormRopeFwhtKvI4r& a, int
     const int64_t total_rows = q_rows + 2 * kv_rows;
     const int64_t q_stride = a.q_in_head_stride > 0 ? a.q_in_head_stride : (int64_t) HD;
     const size_t groups = (size_t) ((total_rows + rows_per_group - 1) / rows_per_group);
+    // Luonnotar local patch: capture only the values the device lambda uses.
+    // Capturing the whole QkNormRopeFwhtKvI4r dragged RopeScaling's double
+    // into the SPIR-V module and made Arc A750 (no fp64) reject the kernel.
+    const void* const q_in = a.q_in;
+    const void* const k_in = a.k_in;
+    const void* const v_in = a.v_in;
+    void* const q_out = a.q_out;
+    const int64_t q_in_head_stride = a.q_in_head_stride;
+    const uint8_t q_in_dtype = a.q_in_dtype;
+    const uint8_t kv_in_dtype = a.kv_in_dtype;
+    const uint8_t q_out_dtype = a.q_out_dtype;
+    const float* const q_norm = a.q_norm;
+    const float* const k_norm = a.k_norm;
+    const float eps = a.eps;
+    const int32_t* const step = a.step;
+    const int step_stride = a.step_stride;
+    const int64_t pos0 = a.pos0;
+    const int64_t n_tok = a.n_tok;
+    uint8_t* const k_i4r = a.k_i4r;
+    uint8_t* const v_i4r = a.v_i4r;
+    uint16_t* const k_sink = a.k_sink;
+    uint16_t* const v_sink = a.v_sink;
+    const int32_t* const page_table = a.page_table;
     return q.parallel_for(
         sycl::nd_range<1>(groups * rows_per_group * WARP, (size_t) rows_per_group * WARP),
         [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(WARP)]] {
@@ -483,27 +506,27 @@ sycl::event launch_fused_qk_kv(sycl::queue& q, const QkNormRopeFwhtKvI4r& a, int
             int h = 0;
             const void* src_base = nullptr;
             int64_t src_row_off = 0;
-            uint8_t in_dt = a.kv_in_dtype;
+            uint8_t in_dt = kv_in_dtype;
             const float* gamma = nullptr;
             if (is_q) {
                 j = r / n_head;
                 h = (int) (r - j * n_head);
-                src_base = a.q_in;
+                src_base = q_in;
                 src_row_off = r * q_stride;
-                in_dt = a.q_in_dtype;
-                gamma = a.q_norm;
+                in_dt = q_in_dtype;
+                gamma = q_norm;
             } else if (!is_v) {
                 const int64_t kr = r - q_rows;
                 j = kr / kv_heads;
                 h = (int) (kr - j * kv_heads);
-                src_base = a.k_in;
+                src_base = k_in;
                 src_row_off = kr * HD;
-                gamma = a.k_norm;
+                gamma = k_norm;
             } else {
                 const int64_t vr = r - q_rows - kv_rows;
                 j = vr / kv_heads;
                 h = (int) (vr - j * kv_heads);
-                src_base = a.v_in;
+                src_base = v_in;
                 src_row_off = vr * HD;
             }
 
@@ -512,8 +535,8 @@ sycl::event launch_fused_qk_kv(sycl::queue& q, const QkNormRopeFwhtKvI4r& a, int
 #pragma unroll
             for (int k = 0; k < VPL; ++k) y[k] = load_act_f32(src_base, src_row_off + (int64_t) lane * VPL + k, in_dt);
 
-            const long long pos = a.step ? (long long) a.step[j * a.step_stride + kStepPos]
-                                         : (long long) (a.pos0 + j);
+            const long long pos = step ? (long long) step[j * step_stride + kStepPos]
+                                         : (long long) (pos0 + j);
             if (!is_q && pos < 0) return;   // uniform across sub-group: never write KV for pad rows
 
             // 2. Head RMSNorm (FP32) + NeoX RoPE (FP32) for Q and K.
@@ -523,7 +546,7 @@ sycl::event launch_fused_qk_kv(sycl::queue& q, const QkNormRopeFwhtKvI4r& a, int
 #pragma unroll
                     for (int k = 0; k < VPL; ++k) ss = sycl::fma(y[k], y[k], ss);
                     for (int m = 1; m < WARP; m <<= 1) ss += strata_shfl_xor(sg, ss, (size_t) m);
-                    const float inv_rms = sycl::rsqrt(ss / (float) HD + a.eps);
+                    const float inv_rms = sycl::rsqrt(ss / (float) HD + eps);
 #pragma unroll
                     for (int k = 0; k < VPL; ++k) y[k] = y[k] * inv_rms * gamma[lane * VPL + k];
                 }
@@ -553,13 +576,13 @@ sycl::event launch_fused_qk_kv(sycl::queue& q, const QkNormRopeFwhtKvI4r& a, int
             if (is_q) {
                 const int64_t dst_off = r * HD + (int64_t) lane * VPL;
 #pragma unroll
-                for (int k = 0; k < VPL; ++k) store_act_f32(a.q_out, dst_off + k, y[k], a.q_out_dtype);
+                for (int k = 0; k < VPL; ++k) store_act_f32(q_out, dst_off + k, y[k], q_out_dtype);
             } else {
-                const long long page = (long long) a.page_table[pos / page_size];
+                const long long page = (long long) page_table[pos / page_size];
                 const long long row = (page * kv_heads + h) * page_size + (pos % page_size);
                 const long long row_id = ((pos / page_size) * kv_heads + h) * page_size + (pos % page_size);
                 if (kv_is_sink_pos((int64_t) pos, n_sink)) {
-                    uint16_t* sink_dst = is_v ? a.v_sink : a.k_sink;
+                    uint16_t* sink_dst = is_v ? v_sink : k_sink;
                     if (sink_dst != nullptr) {
                         const int64_t soff = kv_sink_row_offset((int64_t) pos, h, kv_heads, HD) + (int64_t) lane * VPL;
 #pragma unroll
@@ -567,9 +590,9 @@ sycl::event launch_fused_qk_kv(sycl::queue& q, const QkNormRopeFwhtKvI4r& a, int
                     }
                 }
                 if constexpr (BITS == 5)
-                    quantize_store_k5v4_row<HD>(sg, lane, y, is_v, page, row, row_id, a.k_i4r, a.v_i4r, host, stage);
+                    quantize_store_k5v4_row<HD>(sg, lane, y, is_v, page, row, row_id, k_i4r, v_i4r, host, stage);
                 else
-                    quantize_store_i4r_row<HD, BITS>(sg, lane, y, page, row, row_id, is_v, a.k_i4r, a.v_i4r, host,
+                    quantize_store_i4r_row<HD, BITS>(sg, lane, y, page, row, row_id, is_v, k_i4r, v_i4r, host,
                                                      stage);
             }
         });

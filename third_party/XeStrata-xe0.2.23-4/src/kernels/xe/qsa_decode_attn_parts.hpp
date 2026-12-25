@@ -39,9 +39,13 @@
 
 namespace strata::kernels::qsa_xe {
 // The (head_dim, query heads a work-group) pairs run_form and time_form take (with_split's), by part
-#define STRATA_QSA_SHAPES_1(X) X(128, 16) X(128, 10) X(128, 8)
-#define STRATA_QSA_SHAPES_2(X) X(128, 6) X(128, 4) X(128, 3) X(128, 2) X(128, 1)
-#define STRATA_QSA_SHAPES_3(X) X(256, 12) X(256, 8) X(256, 6) X(256, 4) X(256, 3) X(256, 2) X(256, 1)
+// Luonnotar local patch (A750 / oneAPI 2026.2): keep only the shapes this
+// repository runs — Inkling-2-mini's QSA geometry (128, 3) and the previous
+// Qwen4 QSA geometry (256, 8).  The upstream list instantiated 15 kernels and
+// made IGC compilation impractically long on Alchemist.
+#define STRATA_QSA_SHAPES_1(X)
+#define STRATA_QSA_SHAPES_2(X) X(128, 3)
+#define STRATA_QSA_SHAPES_3(X) X(256, 8)
 #define STRATA_QSA_SHAPE_PARAMS                                                                                   \
     const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,                 \
     const QsaShapes& s, float* scratch, float* attn, size_t n_q, long long stride, void* stream, int window, int nc,   \

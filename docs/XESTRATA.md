@@ -57,23 +57,23 @@ python -m luonnotar serve-xestrata `
   不代表真实模型结果。
 - `--dry-run` 只生成 tokenizer/配置并打印将执行的命令。
 
-Windows/Intel Arc 的 xe0.2.23-4 有一个已知启动卡死：启动 warm-up 的 fused
-HC prefill ESIMD 内核可能因 `expf` 未解析而单核空转、永不 READY（上游 issue
-[#117](https://github.com/MistVVK/XeStrata/issues/117)、#110；上游说修复不包含在
-xe0.2.23-4 中）。桥接默认在子进程环境中设置 `XESTRATA_HC_PREFILL_FUSE=0` 走非
-fused 回退路径；这是启动的必要规避，可能影响速度，首版正确性优先。若后续升级到
-包含修复的 XeStrata 版本，可去掉该环境变量。
+官方 xe0.2.23-4 Windows 包在 Arc A750 上实测会在模型装载阶段单核空转、长期不
+READY；上游 issue #117/#110 也报告了 Windows Intel Arc 的 `expf`/启动卡死（修复
+未包含在 xe0.2.23-4 官方包中）。本仓库因此按 2026-12-17 A750 成功记录，从
+vendored 源码用本机 oneAPI 2026.2.1（`icx-cl` + Ninja，MSVC zstd）重建
+`xestrata-engine.exe`：放宽 CMake 的 `IntelLLVM` 检查、修复 `kv_i4r.cpp` 设备
+lambda 捕获 `RopeScaling` double 导致的 FP64 要求、并把 QSA decode 模板裁剪到
+(128,3)/(256,8) 两个 shape。构建产物放在
+`D:\Dev\Luonnotar\external\xestrata-custom-runtime\app\engine`（不入 Git）；
+`--runtime` 指向它时 bridge 用该引擎，同时显式 `--python` 指向官方发行版自带的
+Python。官方包曾试用的 `XESTRATA_HC_PREFILL_FUSE=0`/`XESTRATA_NO_XMX=1` 不再作为
+默认，因为没有证据表明重建后还需要它们。
 
-Windows Intel Arc 上另有一个 XMX batched prefill 内核构建失败的报告
-（issue #110，`Unresolved Symbol <expf>`；修复同样未包含在 xe0.2.23-4 中）。
-桥接默认设置 `XESTRATA_NO_XMX=1` 走 SIMD/DP4a 路径。A750 上 XMX 路径若恢复，
-可以用 `--pcie-frac` 等参数另行评估；首版服务优先能启动、能正确回答，不设速度门槛。
-
-另外，公开的 A750 成功运行记录把以下环境变量列为必要：`SYCL_UR_USE_LEVEL_ZERO_V2=1`
+A750 成功运行记录把以下环境变量列为必要：`SYCL_UR_USE_LEVEL_ZERO_V2=1`
 （绕开 Windows Level Zero v1 适配器崩溃）、`XESTRATA_MMVQ_TUNE=0`（跳过 IGC 在
 MmvqRow2Kernel 上的卡死）和 `XESTRATA_PREFILL_MMQ=0`（避免 prefill 的
-device_lost）。桥接现在默认设置这三个变量；它们实际是否足以让本机本模型就绪，
-仍需以服务日志为准。
+device_lost）。桥接现在默认设置这三个变量。重建引擎与 Inkling 的最终 READY／
+生成实测仍在进行，不能把构建成功当成服务已验收。
 
 ## 配置如何落实内存约束
 

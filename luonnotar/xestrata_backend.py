@@ -298,17 +298,6 @@ def server_environment(state_dir: Path) -> dict[str, str]:
     env["TEMP"] = str(tmp)
     env["TMP"] = str(tmp)
     env["PYTHONUTF8"] = "1"
-    # xe0.2.23-4 on Windows/Intel Arc can hang indefinitely during the startup
-    # prefill (known upstream issue #117 / #110: the HC prefill fused ESIMD
-    # kernel fails with an unresolved expf at runtime).  The upstream
-    # workaround is the non-fused path.  Keep it unless the caller explicitly
-    # supplies a different value.
-    env.setdefault("XESTRATA_HC_PREFILL_FUSE", "0")
-    # Windows Intel Arc (including A-series) also has a reported XMX batched
-    # prefill kernel-build failure in xe0.2.23-3/4 (upstream issue #110);
-    # XESTRATA_NO_XMX=1 selects the SIMD/DP4a path.  The first service has no
-    # speed gate, so prefer the path that starts and answers correctly.
-    env.setdefault("XESTRATA_NO_XMX", "1")
     # The A750 recipe that reached a working OpenAI service (2026-12-17):
     # Level Zero v2 avoids a Windows adapter crash; the two tune switches avoid
     # IGC/MmvqRow2Kernel stalls and prefill device_lost.

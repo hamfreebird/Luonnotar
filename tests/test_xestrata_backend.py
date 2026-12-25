@@ -59,8 +59,6 @@ def test_server_environment_sets_writable_temp(tmp_path):
     env = server_environment(tmp_path)
     assert env["TEMP"] == str(tmp_path / "tmp")
     assert env["TMP"] == str(tmp_path / "tmp")
-    assert env["XESTRATA_HC_PREFILL_FUSE"] == "0"
-    assert env["XESTRATA_NO_XMX"] == "1"
     assert env["SYCL_UR_USE_LEVEL_ZERO_V2"] == "1"
     assert env["XESTRATA_MMVQ_TUNE"] == "0"
     assert env["XESTRATA_PREFILL_MMQ"] == "0"
