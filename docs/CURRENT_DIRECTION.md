@@ -46,12 +46,30 @@ Qwen4 自研实现随 Qwen4 一起冻结，不再主动修复或优化。Inkling
 3. **Inkling**
    - 当前下载目录：`D:\Dev\Luonnotar\library-inkling-2-mini-26b-a5b`。
    - 下载进程/文件不被终止、重启或修改；完成后仍留在 D: 目录。
-   - 在归档与文档改造完成后，先向用户报告；**Inkling/XeStrata 的验证必须等用户明确
-     确认后再继续**。
+   - 归档与文档改造已完成并上报；用户进一步明确：**Inkling 下载完成后直接推进
+     256K 目标与 XeStrata 嵌入，无需再次询问确认**；下载完成前不触碰下载进程/文件，
+     可先做 XeStrata 源码嵌入准备。
 4. **文档**
    - 主文档更新为新方向并明确四模型白名单；历史报告保留原文，增加归档/冻结提示。
    - 旧 Muse Glimmer 的 `0.1.0a0` 自研引擎文档仍可作为历史/self 后端资料阅读，但
      不再是当前架构目标。
+
+## 3.1 Inkling 下载完成后的新增明确要求（2026-12-25 再次确认）
+
+- **上下文**：直接冲击 **256K = 262,144 tokens**；硬件仍固定 A750 8GB VRAM +
+  i5-12490F + 32GB RAM（Windows 11）。
+- **参数驻留**：按 token 路由的 MoE 激活布局——本轮 top-k 激活专家和
+  dense/shared/attention 等激活参数全部在 VRAM；未被选中的专家常驻 RAM，
+  需要时在 RAM → VRAM 间搬运当前激活专家。**不得从 SSD 读取模型权重。**
+- **KV/状态**：256K 的 KV/state 优先 VRAM，允许溢出到 RAM，但绝不落 SSD/pagefile。
+- **无 SSD 溢出**：模型加载后所有权重都在 VRAM+RAM；从发起请求到完成的推理过程
+  中不读 GGUF/模型文件、不使用 pagefile/swap，临时缓冲也在 VRAM/RAM。
+- **首个交付**：完整可用的 OpenAI 兼容文本服务——`/v1/models`、
+  `/v1/chat/completions`（stream=true/false，SSE）、`/health`；支持
+  system/user/assistant messages、`max_tokens`、`temperature`、`top_p`、`stop`。
+  **首个版本不含 tools/function calling、vision、embeddings。**
+- **速度**：初步开发不设速度门槛，先保证正确、完整、服务可用和上述内存约束；
+  下载完成后直接开始，不再等待额外的“继续”确认。
 
 ## 4. 当前实现事实（避免把方向写成已完成）
 

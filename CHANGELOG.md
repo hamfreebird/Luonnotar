@@ -16,6 +16,12 @@ All notable changes to Luonnotar are documented here. The project follows a ligh
 - Documentation now states an explicit four-model whitelist only: Qwen4 35B-A3B,
   Mistral 5 Nano 95B-A7B, Muse Glimmer 1.5 30B, Inkling-2-mini. Legacy engine
   docs and research reports carry history/frozen notices.
+- Inkling follow-up requirements (2026-12-25): target 256K (262,144) context on
+  the fixed A750 8GB + 32GB RAM machine; per-token active parameters in VRAM,
+  remaining weights in RAM; KV/state prefers VRAM and may spill to RAM; no SSD
+  reads or pagefile during inference; first deliver a usable text-only
+  OpenAI-compatible service (models, chat completions stream/non-stream, health)
+  with no initial speed gate.
 
 ### Added
 

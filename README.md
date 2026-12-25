@@ -10,7 +10,7 @@
 
 | 模型 | 状态 | 默认/可用推理路径 | 说明 |
 | --- | --- | --- | --- |
-| **Inkling-2-mini**（`inkling-2-mini:26b-a5b`） | **活跃研究目标** | XeStrata（唯一路线） | 下载目录 `D:\Dev\Luonnotar\library-inkling-2-mini-26b-a5b`；下载中，不触碰 `ollama_dl` |
+| **Inkling-2-mini**（`inkling-2-mini:26b-a5b`） | **活跃研究目标** | XeStrata（唯一路线） | 下载目录 `D:\Dev\Luonnotar\library-inkling-2-mini-26b-a5b`；下载中，不触碰 `ollama_dl`；目标 256K，先交付 OpenAI 兼容文本服务 |
 | **Qwen4 35B-A3B**（Q4_K_M） | 已归档、冻结 | XeStrata 默认；旧自研后端可选（冻结） | 归档：`K:\models\Qwen4 35B-A3B` |
 | **Mistral 5 Nano 95B-A7B**（Q4_K_M） | 已归档、冻结 | XeStrata 默认；旧自研后端可选（冻结） | 归档：`K:\models\Mistral 5 nano` |
 | **Muse Glimmer 1.5 30B**（Q4_K / INT4） | 已归档、冻结 | XeStrata 默认；旧自研后端可选（冻结） | 归档：`K:\models\Muse Glimmer 1.5` |
@@ -31,8 +31,10 @@ Inkling 下载尚未完成，目前没有 Luonnotar/XeStrata 的 Inkling 结果�
   - [Qwen4 归档说明](<K:/models/Qwen4 35B-A3B/README_ARCHIVE.md>)
   - [Mistral 5 Nano 归档说明](<K:/models/Mistral 5 nano/README_ARCHIVE.md>)
   - [Muse Glimmer 1.5 归档说明](<K:/models/Muse Glimmer 1.5/README_ARCHIVE.md>)
-- **当前执行顺序**：归档与文档改造完成后先向用户报告；Inkling/XeStrata 的验证
-  等用户明确确认后继续。
+- **当前执行顺序**：归档与文档改造已完成；**Inkling 下载完成后直接推进 256K
+  XeStrata 嵌入与 OpenAI 兼容文本服务**。下载完成前可做源码嵌入准备，不触碰下载。
+  内存口径：激活参数全在 VRAM，其余参数在 RAM；KV/state 优先 VRAM、可溢到 RAM；
+  全程不读 SSD/模型文件、不用 pagefile；初步不设速度门槛。
 
 ## 仓库和旧文档怎么读
 
