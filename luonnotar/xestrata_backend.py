@@ -15,6 +15,7 @@ packaged Python is used when present).
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -127,6 +128,8 @@ def build_engine_args(
     kv: str | None = None,
     qsa_indexer: str | os.PathLike[str] | None = None,
     draft: str = "off",
+    pcie_frac: float | None = 1.0,
+    prefill_cpu_share: float | None = 0.0,
     extra_args: Sequence[str] = (),
 ) -> list[str]:
     """Build the native engine arguments for an Inkling GGUF.
@@ -151,6 +154,16 @@ def build_engine_args(
         args += ["--qsa-indexer", str(Path(qsa_indexer).expanduser().resolve()), "--qsa", "on"]
     if draft:
         args += ["--draft", str(draft)]
+    # The user's requirement is that per-token active experts and dense head
+    # weights run in VRAM while the inactive experts stay in RAM.  These two
+    # upstream switches keep expert work on the GPU: --pcie-frac 1 moves every
+    # VRAM-tier miss over PCIe instead of letting the CPU pool compute it, and
+    # --prefill-cpu-share 0 does the same for prompt chunks.  They do not make
+    # the inactive experts read from SSD; --resident-experts handles that.
+    if pcie_frac is not None:
+        args += ["--pcie-frac", f"{float(pcie_frac):g}"]
+    if prefill_cpu_share is not None:
+        args += ["--prefill-cpu-share", f"{float(prefill_cpu_share):g}"]
     args += [str(a) for a in extra_args]
     return args
 
@@ -207,6 +220,8 @@ def build_config(
     kv: str | None = None,
     qsa_indexer: str | os.PathLike[str] | None = None,
     draft: str = "off",
+    pcie_frac: float | None = 1.0,
+    prefill_cpu_share: float | None = 0.0,
     extra_args: Sequence[str] = (),
     family: str = "inkling",
 ) -> dict:
@@ -218,6 +233,8 @@ def build_config(
         kv=kv,
         qsa_indexer=qsa_indexer,
         draft=draft,
+        pcie_frac=pcie_frac,
+        prefill_cpu_share=prefill_cpu_share,
         extra_args=extra_args,
     )
     return {
@@ -291,6 +308,8 @@ def prepare(
     kv: str | None = None,
     qsa_indexer: str | os.PathLike[str] | None = None,
     draft: str = "off",
+    pcie_frac: float | None = 1.0,
+    prefill_cpu_share: float | None = 0.0,
     family: str = "inkling",
     extra_args: Sequence[str] = (),
     mock: bool = False,
@@ -308,6 +327,10 @@ def prepare(
     gguf_p = Path(gguf).expanduser().resolve()
     if not gguf_p.is_file():
         raise FileNotFoundError(f"GGUF not found: {gguf_p}")
+    if resident_budget_gib is None:
+        # Upper bound on everything outside VRAM: the full file size.  The
+        # engine only copies the experts its VRAM tier does not hold.
+        resident_budget_gib = math.ceil(gguf_p.stat().st_size / (1024 ** 3) * 10.0) / 10.0
     py = Path(python).expanduser().resolve() if python else runtime_python(runtime)
     tok = ensure_tokenizer(src, py, gguf_p, state, tokenizer_dir)
     eng = engine_exe(runtime)
@@ -325,6 +348,8 @@ def prepare(
         kv=kv,
         qsa_indexer=qsa_indexer,
         draft=draft,
+        pcie_frac=pcie_frac,
+        prefill_cpu_share=prefill_cpu_share,
         extra_args=extra_args,
         family=family,
     )

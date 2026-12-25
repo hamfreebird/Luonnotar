@@ -66,6 +66,9 @@ python -m luonnotar serve-xestrata `
   VRAM 的权重都要求在 RAM 常驻；**不**传 `--mmap-experts`。
 - `--kv-resident auto`：KV 放不下的部分放 RAM，不做 SSD KV 流。
 - `--draft off`：首个服务不做 MTP/投机草稿，减少额外模型状态。
+- 默认 `--pcie-frac 1` 与 `--prefill-cpu-share 0`：VRAM 专家 tier 未命中的本轮激活
+  专家走 PCIe 搬到 GPU，而不让 CPU 专家池在 RAM 里计算；这是“本轮激活参数在
+  VRAM”目标在 XeStrata 运行时上的对应配置，实际行为仍需 Inkling 实测确认。
 - 可选 `--qsa-indexer <sidecar> --qsa on`；没有 Inkling QSA/Twindex sidecar 时
   不传，按模型自带的 hybrid attention 走。
 
@@ -73,6 +76,9 @@ python -m luonnotar serve-xestrata `
 非 VRAM 权重；预算不足时 XeStrata 的 auto 路径可能回读模型文件。没有传
 `--mmap-experts`、`--low-ram on/mmap`、任何 conversation-save/磁盘缓存参数。
 上述约定的实际 RSS/VRAM/无 pagefile 证据要在模型下载完成后测量，再写入验收记录。
+不显式给 `--resident-budget-gib` 时，桥接按 GGUF 文件大小向上取 0.1 GiB 作为保守
+上限（Inkling 的 17,627,940,768 字节 -> 16.5 GiB）；XeStrata 只填充 VRAM tier
+未持有的专家。该自动值仍必须由实测确认不会触发 pagefile。
 
 API 由 XeStrata `serve.server` 提供：`/v1/models`、`/v1/chat/completions`
 （流式和非流式）、`/health`，以及上游额外的 `/v1/messages` 等。首个 Luonnotar

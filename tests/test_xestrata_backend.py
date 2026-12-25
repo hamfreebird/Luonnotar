@@ -15,6 +15,8 @@ def test_engine_args_keep_weights_off_ssd_and_context_256k(tmp_path):
     assert args[args.index("--resident-budget-gib") + 1] == "22"
     assert args[args.index("--kv-resident") + 1] == "auto"
     assert args[args.index("--draft") + 1] == "off"
+    assert args[args.index("--pcie-frac") + 1] == "1"
+    assert args[args.index("--prefill-cpu-share") + 1] == "0"
     assert "--qsa" in args and args[args.index("--qsa") + 1] == "on"
 
 
@@ -38,6 +40,8 @@ def test_config_and_server_command(tmp_path):
     assert cfg["model_name"] == "inkling-2-mini"
     assert cfg["args"][cfg["args"].index("--max-context") + 1] == "262144"
     assert "--mmap-experts" not in cfg["args"]
+    assert cfg["args"][cfg["args"].index("--pcie-frac") + 1] == "1"
+    assert cfg["args"][cfg["args"].index("--prefill-cpu-share") + 1] == "0"
     src = tmp_path / "source"
     (src / "serve").mkdir(parents=True)
     (src / "serve" / "server.py").write_text("", encoding="utf-8")

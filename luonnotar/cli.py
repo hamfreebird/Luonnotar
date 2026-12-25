@@ -452,6 +452,8 @@ def cmd_serve_xestrata(args) -> int:
         kv=args.kv,
         qsa_indexer=args.qsa_indexer,
         draft=args.draft,
+        pcie_frac=args.pcie_frac,
+        prefill_cpu_share=args.prefill_cpu_share,
         family=args.family,
         extra_args=args.extra_engine_arg,
         mock=args.mock,
@@ -545,6 +547,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kv", help="optional XeStrata KV format override")
     p.add_argument("--qsa-indexer", help="external Inkling QSA indexer sidecar")
     p.add_argument("--draft", default="off", help="XeStrata drafting mode (default off for first service)")
+    p.add_argument("--pcie-frac", type=float, default=1.0,
+                   help="share of VRAM-tier expert misses moved over PCIe (default 1: no CPU expert compute)")
+    p.add_argument("--prefill-cpu-share", type=float, default=0.0,
+                   help="CPU pool share of prompt expert misses (default 0: all on GPU)")
     p.add_argument("--family", default="inkling", help="XeStrata family tag for config")
     p.add_argument("--extra-engine-arg", action="append", default=[],
                    help="additional literal XeStrata engine argument (repeatable)")
