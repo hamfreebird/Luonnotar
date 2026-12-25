@@ -309,23 +309,17 @@ set_tests_properties(ple_reader_selftest PROPERTIES RUN_SERIAL ON)
 # ---- Intel Xe foundation --------------------------------------------------
 if(STRATA_ENABLE_XE)
   include(CheckCXXSourceCompiles)
-  if(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
-    message(FATAL_ERROR "Intel oneAPI's icpx is not taken (the contrib-icpx mode was removed): configure with "
-                        "intel/llvm's DPC++ 7 or later (tools/intel_llvm_build.py; "
-                        "-DCMAKE_CXX_COMPILER=.tools/intel-llvm/install/bin/clang++, --contrib for NVIDIA GPUs)")
-  else()
-    # intel/llvm 7 or later, whose SYCL runtime is libsycl 9 (Ubuntu 26.04's dpclang++ 6.2 has libsycl 8 and gives the
-    # Arc Pro B70 no XMX): one compiler line for every build with intel/llvm
-    set(CMAKE_REQUIRED_FLAGS -fsycl)
-    check_cxx_source_compiles("#include <sycl/sycl.hpp>\nint main() { return 0; }" STRATA_HAVE_SYCL)
-    check_cxx_source_compiles(
-      "#include <sycl/sycl.hpp>\n#if __LIBSYCL_MAJOR_VERSION < 9\n#error old\n#endif\nint main() {}" STRATA_HAVE_SYCL9)
-    unset(CMAKE_REQUIRED_FLAGS)
-    if(NOT STRATA_HAVE_SYCL OR NOT STRATA_HAVE_SYCL9)
-      message(FATAL_ERROR "The Xe backend needs intel/llvm's DPC++ 7 or later (libsycl 9): build it with "
-                          "tools/intel_llvm_build.py and configure with "
-                          "-DCMAKE_CXX_COMPILER=.tools/intel-llvm/install/bin/clang++")
-    endif()
+  # Luonnotar local patch (2026-12-25): upstream rejects Intel oneAPI's icpx.
+  # The target machine has oneAPI 2026.2.1, whose libsycl is 9 and whose
+  # SYCL compiler is sufficient for this A750 build.  Keep the libsycl >= 9
+  # check but do not reject IntelLLVM by compiler id.
+  set(CMAKE_REQUIRED_FLAGS -fsycl)
+  check_cxx_source_compiles("#include <sycl/sycl.hpp>\nint main() { return 0; }" STRATA_HAVE_SYCL)
+  check_cxx_source_compiles(
+    "#include <sycl/sycl.hpp>\n#if __LIBSYCL_MAJOR_VERSION < 9\n#error old\n#endif\nint main() {}" STRATA_HAVE_SYCL9)
+  unset(CMAKE_REQUIRED_FLAGS)
+  if(NOT STRATA_HAVE_SYCL OR NOT STRATA_HAVE_SYCL9)
+    message(FATAL_ERROR "The Xe backend needs a SYCL compiler with libsycl 9 or later (Intel oneAPI 2026.2 is accepted by this Luonnotar build)")
   endif()
   # The device targets: SPIR-V for Intel GPUs (compiled when the program starts), and with STRATA_CUDA_ARCHS and
   # STRATA_HIP_ARCHS each NVIDIA and AMD architecture's code.  Without them no -fsycl-targets: the compiler's default,
@@ -2823,4 +2817,3 @@ if(STRATA_ENABLE_XE)
   endforeach()
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/device-libraries.txt" CONTENT "${_strata_device_files}")
 endif()
-
