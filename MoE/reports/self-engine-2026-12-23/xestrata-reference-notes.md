@@ -1,5 +1,9 @@
 # XeStrata reference notes (user-provided archive)
 
+> **历史 / 冻结（2026-12-25）：** 旧自研 MoE 阶段已停止；当前路线已改为完整嵌入
+> XeStrata engine 作为默认后端。本文只保留历史证据；当前方向见仓库
+> `docs/CURRENT_DIRECTION.md`。
+
 Archive: `D:\Dev\Luonnotar\XeStrata-xe0.2.23-4.zip`
 Extracted to ignored vendor path:
 `MoE/vendor/XeStrata/XeStrata-xe0.2.23-4/`

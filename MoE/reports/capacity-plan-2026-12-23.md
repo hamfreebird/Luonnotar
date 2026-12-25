@@ -1,5 +1,9 @@
 # mistral-5-nano 条件容量规划（非实测）
 
+> **历史 / 冻结（2026-12-25）：** Mistral 5 Nano 旧自研研究已停止并归档到
+> `K:\models\Mistral 5 nano`；当前活跃目标为 Inkling-2-mini + 嵌入 XeStrata。
+> 本文只保留历史证据；当前方向见仓库 `docs/CURRENT_DIRECTION.md`。
+
 张量大小来自真实 GGUF 索引；VRAM/RAM/预留是**调用方示例假设**，不是实测峰值。
 
 - 路由专家（MXFP4）：49,627,004,928 字节；非路由：3,369,912,364 字节。

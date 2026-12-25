@@ -1,5 +1,10 @@
 # MoE 基准测量约定（草案）
 
+> **历史文档 / 已冻结（2026-12-25）：** Qwen4 与旧自研 MoE 阶段已停止并归档。
+> 当前活跃目标为 Inkling-2-mini，默认路线为嵌入 XeStrata xe0.2.23-4；只支持
+> Qwen4 / Mistral 5 Nano / Muse Glimmer 1.5 / Inkling-2-mini 四个模型。当前需求见
+> 仓库 `docs/CURRENT_DIRECTION.md`。本文只作为历史/可选 self 后端资料保留。
+
 用于和旧 Luonnotar dense 研究明确区分；尚无 MoE 结果。
 
 ## 必须记录

@@ -1,5 +1,10 @@
 # Muse Glimmer 1.5 / Luonnotar 研究收尾报告
 
+> **历史 / 冻结（2026-12-25）：** Muse Glimmer 1.5 已归档到
+> `K:\models\Muse Glimmer 1.5`，旧自研 dense 阶段停止；当前活跃目标为
+> Inkling-2-mini + 嵌入 XeStrata。本文只保留历史证据；当前方向见
+> 仓库 `docs/CURRENT_DIRECTION.md`。
+
 **归档日期：** 2026-12-23（Asia/Shanghai）  
 **归档对象：** Intel Arc A750 8 GB 上的 Muse Glimmer 1.5 30B INT4（Q4_K）  
 **结论状态：** 已停止 dense 优化实验；原定严格 16K 可见端到端 **5 tok/s 未达到**。本报告同时给出最终实测、失败边界、公开框架资料对比和转向 MoE 的起点。

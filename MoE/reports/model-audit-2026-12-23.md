@@ -1,5 +1,9 @@
 # mistral-5-nano:95b-a7b-q4_K_M 只读模型审计
 
+> **历史 / 冻结（2026-12-25）：** Mistral 5 Nano 旧自研研究已停止并归档到
+> `K:\models\Mistral 5 nano`；当前活跃目标为 Inkling-2-mini + 嵌入 XeStrata。
+> 本文只保留历史证据；当前方向见仓库 `docs/CURRENT_DIRECTION.md`。
+
 本文件由 `MoE/tools/audit_model.py` 从下载中的 `.gguf.part` 只读解析生成。只可信已完成连续分块覆盖的前缀；不读取/修改权重 payload，不停止下载。
 
 ## 1. 快照与头部

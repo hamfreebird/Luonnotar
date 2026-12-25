@@ -1,5 +1,8 @@
 # LNF1 无损预打包格式
 
+> **历史文档（2026-12-25 起冻结）：** LNF1 属于旧自研后端；当前 XeStrata 默认后端
+> 不使用该格式承诺。当前方向见 [CURRENT_DIRECTION.md](CURRENT_DIRECTION.md)。
+
 `lnr_prepare`（CLI：`python -m luonnotar prepare`）将 GGUF 元数据和张量转换为 `weights.lnf`。它只重排和重存，**不改变 Q4_K 权重的数值**。实现位于 `core/src/lnf.hpp`、`core/src/prepare.cpp`、`core/src/engine.cpp`。
 
 LNF1 同时用于主模型和 DFlash drafter 的辅助张量（例如原始 BF16 权重）；不同模型的 header 维度字段按各自 GGUF 元数据填写。

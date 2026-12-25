@@ -1,5 +1,9 @@
 # 架构
 
+> **历史文档（2026-12-25 起冻结）：** 本文描述旧自研 Muse Glimmer 1.5 `0.1.0a0`
+> 引擎，不是当前 Inkling-2-mini + XeStrata 默认后端路线。当前四模型白名单与需求见
+> [CURRENT_DIRECTION.md](CURRENT_DIRECTION.md)。
+
 本文描述 Luonnotar `0.1.0a0` 的已实现架构。项目是 Windows 原生、硬件特化的 Muse Glimmer 1.5 30B INT4 推理运行时：C++20/SYCL 核心负责模型计算和内存管理，Python 前端负责 tokenizer、聊天模板、采样、流式解析、CLI、HTTP 和辅助模型（DFlash/视觉）编排。
 
 ## 1. 分层与代码布局

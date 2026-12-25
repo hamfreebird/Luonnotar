@@ -1,5 +1,9 @@
 # Real-chat latency research notes (2026-12-22)
 
+> **历史文档（2026-12-25 起冻结）：** 以下研究笔记属于旧自研阶段，不是当前
+> Inkling-2-mini + XeStrata 路线。当前方向见
+> [CURRENT_DIRECTION.md](CURRENT_DIRECTION.md)。
+
 These notes record the negative/positive probes behind the current strict-target
 work. They are not claims of achieved targets. See [BENCHMARKS.md](BENCHMARKS.md)
 for the authoritative strict baseline.

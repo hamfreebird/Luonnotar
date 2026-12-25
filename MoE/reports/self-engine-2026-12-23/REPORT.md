@@ -1,5 +1,9 @@
 # Mistral全面自研执行引擎：阶段0基础与内核对拍
 
+> **历史 / 冻结（2026-12-25）：** Mistral 5 Nano 已归档到 `K:\models\Mistral 5 nano`，
+> 旧自研 MoE 阶段停止；当前活跃目标为 Inkling-2-mini + 嵌入 XeStrata。本文只保留
+> 历史证据；当前方向见仓库 `docs/CURRENT_DIRECTION.md`。
+
 日期：2026-12-23 晚  
 依据用户最新确认：**Qwen4全部冻结**（4K已达19.107 tok/s仅保留记录，Mistral
 达标后再恢复）；当前唯一硬目标是 **Mistral 5 Nano 95B-A7B Q4_K_M**，在

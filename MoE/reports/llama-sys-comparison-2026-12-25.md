@@ -1,5 +1,9 @@
 # 系统路径 llama.cpp 对照（2026-12-25）
 
+> **历史 / 冻结（2026-12-25）：** Qwen4 与旧自研 MoE 阶段已停止并归档；当前
+> 活跃目标为 Inkling-2-mini，默认路线为嵌入 XeStrata。本报告只保留历史证据；
+> 当前方向见仓库 `docs/CURRENT_DIRECTION.md`。
+
 ## 对象
 
 - `C:\Users\freebird\AppData\Local\Microsoft\WindowsApps\llama.exe`

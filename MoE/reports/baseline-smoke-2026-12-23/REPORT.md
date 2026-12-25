@@ -1,5 +1,9 @@
 # MoE 首个可运行基线：两模型运行验证与单次性能报告
 
+> **历史 / 冻结（2026-12-25）：** Qwen4 与 Mistral 5 Nano 的旧自研 MoE 阶段已停止并归档；
+> 当前活跃目标为 Inkling-2-mini + 嵌入 XeStrata。本文只保留历史证据；当前方向见
+> 仓库 `docs/CURRENT_DIRECTION.md`。
+
 日期：2026-12-23（Asia/Shanghai）  
 范围：只验证两个已下载模型能否在 Luonnotar 的本地构建基线上正常完成一次
 中文请求；**不做优化、不调参、不比较模型优劣**。

@@ -1,5 +1,9 @@
 # 构建与安装
 
+> **历史文档（2026-12-25 起冻结）：** 本文描述旧自研引擎的构建流程，不是当前
+> Inkling-2-mini + XeStrata 默认后端的构建/安装说明。当前四模型白名单与需求见
+> [CURRENT_DIRECTION.md](CURRENT_DIRECTION.md)。
+
 Luonnotar 由两部分组成：
 
 1. **C++20/SYCL 核心**：`core/build/bin/luonnotar_core.dll`（由 MSVC + Intel oneAPI DPC++ 构建）；

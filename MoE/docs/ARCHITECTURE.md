@@ -1,5 +1,10 @@
 # NemoChonk 95B-A7B / Luonnotar MoE 架构准备
 
+> **历史文档 / 已冻结（2026-12-25）：** Qwen4 与旧自研 MoE 阶段已停止并归档。
+> 当前活跃目标为 Inkling-2-mini，默认路线为嵌入 XeStrata xe0.2.23-4；只支持
+> Qwen4 / Mistral 5 Nano / Muse Glimmer 1.5 / Inkling-2-mini 四个模型。当前需求见
+> 仓库 `docs/CURRENT_DIRECTION.md`。本文只作为历史/可选 self 后端资料保留。
+
 **状态（2026-12-23 更新）：** 两模型已完整下载并通过 SHA-256。首个可运行结果
 来自在 Luonnotar 内编译的本地 llama.cpp Vulkan 基线（Mistral 与 Qwen4 各完成
 一次 4096 上下文请求，见

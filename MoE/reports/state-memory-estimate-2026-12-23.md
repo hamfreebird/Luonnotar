@@ -1,5 +1,9 @@
 # NemoChonk 递归/稀疏注意力状态内存估算（非实测）
 
+> **历史 / 冻结（2026-12-25）：** Mistral 5 Nano 旧自研研究已停止并归档到
+> `K:\models\Mistral 5 nano`；当前活跃目标为 Inkling-2-mini + 嵌入 XeStrata。
+> 本文只保留历史证据；当前方向见仓库 `docs/CURRENT_DIRECTION.md`。
+
 假设：KV/indexer 每元素 2.0 字节，GDP/卷积状态每元素 4.0 字节；形状来自真实 GGUF metadata，非实际分配/峰值。
 
 - GDP 层：32；DSA 主层：8。

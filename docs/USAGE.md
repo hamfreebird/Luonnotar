@@ -1,5 +1,9 @@
 # 使用指南
 
+> **历史文档（2026-12-25 起冻结）：** 本文的 CLI/参数属于旧自研引擎阶段；
+> XeStrata 嵌入后的新用法尚未实现。当前四模型白名单与需求见
+> [CURRENT_DIRECTION.md](CURRENT_DIRECTION.md)。
+
 本文介绍 Luonnotar 的 CLI、会话、OpenAI 兼容本地服务和常用环境变量。构建与模型准备见 [BUILD.md](BUILD.md)。
 
 ## 1. CLI 总览

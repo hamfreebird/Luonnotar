@@ -1,5 +1,9 @@
 # 基准与数值校验
 
+> **历史文档（2026-12-25 起冻结）：** 以下数字是旧自研 Muse Glimmer/Qwen4 阶段的
+> 测量，不是当前四模型或 Inkling-2-mini 的性能结果。当前方向见
+> [CURRENT_DIRECTION.md](CURRENT_DIRECTION.md)。
+
 本文记录 Luonnotar `0.1.0a0` 的可复现基准环境、结果和数值验证方法。性能数字是特定机器/workload 的实测，不是通用保证。共享主机上的其他 CPU 负载、显存占用、驱动与预热状态都会改变结果。
 
 ## 1. 测试环境

@@ -1,5 +1,9 @@
 # Mistral 128K 自研引擎状态（2026-12-24，第61轮交接）
 
+> **历史 / 冻结（2026-12-25）：** Mistral 5 Nano 已归档到 `K:\models\Mistral 5 nano`，
+> 旧自研 MoE 阶段停止；当前活跃目标为 Inkling-2-mini + 嵌入 XeStrata。本文只保留
+> 历史证据；当前方向见仓库 `docs/CURRENT_DIRECTION.md`。
+
 ## 目标状态
 
 - 目标仍为 active，未完成，不得标记 complete。

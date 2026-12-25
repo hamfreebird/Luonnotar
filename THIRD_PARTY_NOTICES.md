@@ -34,12 +34,17 @@ NumPy wheels may bundle OpenBLAS and other components under their respective lic
 
 ## 3. Reference implementations and public specifications
 
-Luonnotar is an independent implementation. The following public projects and specifications were studied for format understanding, algorithm/design comparison, and validation; **no source files or binaries from them are copied into, bundled with, or linked into the Luonnotar build in this repository**.
+Luonnotar's legacy self-developed code was written independently. The current
+2026-12-25 direction embeds XeStrata xe0.2.23-4 as the default inference backend;
+the tracked subset under `MoE/third_party/XeStrata-xe0.2.23-4` and any future
+embedded XeStrata source retain their upstream LGPL-3.0-or-later/MIT notices.
+llama.cpp and the other projects below remain reference/specification material
+unless a file explicitly carries their notice.
 
 | Project / specification | License | Use in this project |
 | --- | --- | --- |
-| llama.cpp / ggml | MIT | Reference behavior and acceptance comparisons for DFlash-2; design comparison for Q4_K/AVX-VNNI GEMM and DFlash target-feature semantics (`layer_input` taps). |
-| XeStrata | LGPL-3.0-or-later (with MIT components) | Studied for SYCL/XMX scheduling, weight-residency, and DFlash-2 concepts. |
+| llama.cpp / ggml | MIT | Baseline/reference behavior and acceptance comparisons; not part of the embedded XeStrata default backend. |
+| XeStrata | LGPL-3.0-or-later (with MIT components) | Selected for the embedded default inference backend, pinned to local `xe0.2.23-4`; tracked research subset in `MoE/third_party/XeStrata-xe0.2.23-4`. |
 | GGUF / GGML tensor and Q4_K block format | Public ggml documentation and headers | File format, Q4_K quantized block layout, and model metadata. |
 | Intel oneAPI SYCL / `joint_matrix` documentation | Intel oneAPI documentation | SYCL/Level Zero setup and XMX `joint_matrix` API usage. |
 
@@ -47,13 +52,20 @@ The precise wording of any upstream license terms is determined by those project
 
 ## 4. Model weights and model-related assets
 
-Model weights are not distributed under Luonnotar's Apache-2.0 license and are not included in the repository:
+Model weights are not distributed under Luonnotar's Apache-2.0 license and are not
+included in the repository. The supported-model whitelist is exactly four models:
+Qwen4 35B-A3B, Mistral 5 Nano 95B-A7B, Muse Glimmer 1.5 30B and Inkling-2-mini.
+Each model remains subject to its publisher's license/usage terms:
 
 - **Muse Glimmer 1.5 30B** (base model, INT4 / Q4_K GGUF): `https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B` and `https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF`
 - Official INT4 quantization artifacts / configuration: `https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4`
 - Auxiliary visual projector (`mmproj`) and DFlash-2 drafter (`dflash`) weights: obtained from the official Muse Glimmer distribution and verified locally; they are subject to the model publisher's licenses and usage policies.
 
-Users must obtain model files from the official publisher, retain the distribution's license/usage terms, and comply with the **Muse Glimmer Usage Policy** and any applicable acceptable-use terms. Model licenses may differ from the Apache-2.0 license used for Luonnotar's source code.
+Users must obtain model files from the official publisher, retain the distribution's
+license/usage terms, and comply with the applicable policies. Model licenses may
+differ from the Apache-2.0 license used for Luonnotar's source code. Local archives:
+`K:\models\Qwen4 35B-A3B`, `K:\models\Mistral 5 nano`, `K:\models\Muse Glimmer 1.5`;
+the active Inkling-2-mini download is user-controlled.
 
 ## 5. Attribution in source and documentation
 

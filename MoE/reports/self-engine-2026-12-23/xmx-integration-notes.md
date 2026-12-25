@@ -1,5 +1,9 @@
 # XMX grouped expert integration notes (rounds 80-84)
 
+> **历史 / 冻结（2026-12-25）：** 旧自研 MoE 阶段已停止；当前路线已改为完整嵌入
+> XeStrata engine 作为默认后端。本文只保留历史证据；当前方向见仓库
+> `docs/CURRENT_DIRECTION.md`。
+
 Validated on Arc A750 with our own SYCL probes:
 
 - FP16 joint_matrix 8x8x16: maxerr=0.

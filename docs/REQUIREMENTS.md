@@ -1,5 +1,9 @@
 # 项目范围与验收条件
 
+> **历史文档（2026-12-25 起冻结）：** 以下是旧 v0.1 Muse Glimmer 自研引擎的需求与
+> 验收条件，不是当前需求；当前四模型白名单、XeStrata 默认后端和等待确认顺序见
+> [CURRENT_DIRECTION.md](CURRENT_DIRECTION.md)。
+
 本文是 Luonnotar `0.1.0a0` 的范围基线。实现与文档的当前状态以仓库代码、[BENCHMARKS.md](BENCHMARKS.md) 和 [LIMITATIONS.md](LIMITATIONS.md) 为准。
 
 ## 1. 目标

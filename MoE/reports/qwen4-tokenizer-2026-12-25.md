@@ -1,5 +1,9 @@
 # Qwen4 自研 tokenizer 与 chat 模板对拍（2026-12-25）
 
+> **已归档 / 冻结（2026-12-25）：** Qwen4 自研模型开发已停止，模型与框架归档到
+> `K:\models\Qwen4 35B-A3B`。本报告只保留历史证据；当前方向见
+> 仓库 `docs/CURRENT_DIRECTION.md`。
+
 ## 已实现
 
 - `MoE/runtime/src/qwen4_tokenizer.cpp` / `include/luonnotar/qwen4_tokenizer.hpp`：

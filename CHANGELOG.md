@@ -2,6 +2,26 @@
 
 All notable changes to Luonnotar are documented here. The project follows a lightweight Keep a Changelog style; versions use the versions in `pyproject.toml`.
 
+## [Unreleased] - 2026-12-25
+
+### Changed
+
+- Qwen4 development stopped and the Qwen4 model/Luonnotar snapshot was archived to
+  `K:\models\Qwen4 35B-A3B`; the unvalidated paused grouped-expert GEMV experiment
+  is preserved on branch `archive/qwen4-2026-12-25` (`684fec2`).
+- Active research target pivoted to Inkling-2-mini (currently downloading); the
+  inference direction is now an embedded XeStrata xe0.2.23-4 engine as the default
+  backend. Previous self-developed backends for Qwen4, Mistral 5 Nano and Muse
+  Glimmer 1.5 remain optional (`self`) backends.
+- Documentation now states an explicit four-model whitelist only: Qwen4 35B-A3B,
+  Mistral 5 Nano 95B-A7B, Muse Glimmer 1.5 30B, Inkling-2-mini. Legacy engine
+  docs and research reports carry history/frozen notices.
+
+### Added
+
+- `docs/CURRENT_DIRECTION.md`: confirmed post-pivot requirements, backend direction,
+  four-model whitelist and archived-state references.
+
 ## [0.1.0a0] - 2026-12-22
 
 ### Added

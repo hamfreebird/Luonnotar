@@ -1,5 +1,10 @@
 # 已知限制与性能边界
 
+> **历史文档（2026-12-25 起冻结）：** 以下性能/模型限制属于旧阶段；当前只支持
+> Qwen4 / Mistral 5 Nano / Muse Glimmer 1.5 / Inkling-2-mini 四个模型，默认路线为
+> 嵌入 XeStrata，旧自研后端可选。当前需求见
+> [CURRENT_DIRECTION.md](CURRENT_DIRECTION.md)。
+
 本文记录 Luonnotar `0.1.0a0` 的公开限制，避免把已验证的特定场景误当成通用能力。
 
 ## 硬件与平台
@@ -12,7 +17,7 @@
 
 ## 模型与数值
 
-- 仅支持 Muse Glimmer 1.5 30B INT4（Q4_K）主模型及对应的 mmproj / DFlash drafter；其他模型未验证。
+- 旧 v0.1 自研引擎仅支持 Muse Glimmer 1.5 30B INT4（Q4_K）主模型及对应的 mmproj / DFlash drafter；其他模型未在该旧后端验证。当前四模型白名单见 [CURRENT_DIRECTION.md](CURRENT_DIRECTION.md)。
 - 模型权重、视觉投影器和 drafter 不随仓库分发，使用前必须从官方发布方获取并遵守模型许可与 Muse Glimmer Usage Policy。
 - 主 Q4_K 权重在 LNF1 预打包中只重排/重存，不改变数值；不会静默降比特重压缩。激活/累加使用 W4A8 动态 INT8 激活与 FP32 累加。
 - CPU、SYCL GEMV 与 XMX 的 FP32 累加/FMA 顺序不同，logits 不保证逐位相同；已测样例 top-1 一致，但接近并列的分布/采样可能不同。无损性指同一 target verification 路径上的结果一致，不承诺跨后端逐位一致。
