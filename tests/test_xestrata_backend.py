@@ -56,4 +56,5 @@ def test_server_environment_sets_writable_temp(tmp_path):
     env = server_environment(tmp_path)
     assert env["TEMP"] == str(tmp_path / "tmp")
     assert env["TMP"] == str(tmp_path / "tmp")
+    assert env["XESTRATA_HC_PREFILL_FUSE"] == "0"
     assert (tmp_path / "tmp").is_dir()

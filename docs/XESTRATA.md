@@ -57,6 +57,13 @@ python -m luonnotar serve-xestrata `
   不代表真实模型结果。
 - `--dry-run` 只生成 tokenizer/配置并打印将执行的命令。
 
+Windows/Intel Arc 的 xe0.2.23-4 有一个已知启动卡死：启动 warm-up 的 fused
+HC prefill ESIMD 内核可能因 `expf` 未解析而单核空转、永不 READY（上游 issue
+[#117](https://github.com/MistVVK/XeStrata/issues/117)、#110；上游说修复不包含在
+xe0.2.23-4 中）。桥接默认在子进程环境中设置 `XESTRATA_HC_PREFILL_FUSE=0` 走非
+fused 回退路径；这是启动的必要规避，可能影响速度，首版正确性优先。若后续升级到
+包含修复的 XeStrata 版本，可去掉该环境变量。
+
 ## 配置如何落实内存约束
 
 桥接命令把以下引擎参数写入 XeStrata 配置（见 `build_engine_args`）：

@@ -288,6 +288,12 @@ def server_environment(state_dir: Path) -> dict[str, str]:
     env["TEMP"] = str(tmp)
     env["TMP"] = str(tmp)
     env["PYTHONUTF8"] = "1"
+    # xe0.2.23-4 on Windows/Intel Arc can hang indefinitely during the startup
+    # prefill (known upstream issue #117 / #110: the HC prefill fused ESIMD
+    # kernel fails with an unresolved expf at runtime).  The upstream
+    # workaround is the non-fused path.  Keep it unless the caller explicitly
+    # supplies a different value.
+    env.setdefault("XESTRATA_HC_PREFILL_FUSE", "0")
     return env
 
 
