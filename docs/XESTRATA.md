@@ -59,8 +59,8 @@ python -m luonnotar serve-xestrata `
 XeStrata Python，再把时间戳上下文写入
 `<state-dir>/logs/context-<timestamp>.log`，把旧的 wrapper/engine 日志复制为
 `previous-<timestamp>-*.log`，最后用 PowerShell `Tee-Object` 把 stdout/stderr
-实时显示并写入 `<state-dir>/logs/start-<timestamp>.log`。窗口同时显示
-`inkling-server.out.log`、`xestrata-inkling-2-mini.log` 的路径。脚本用环境变量
+实时显示并写入 `<state-dir>/logs/start-<timestamp>.log`。窗口同时显示本次
+console transcript 和 `xestrata-inkling-2-mini.log` 的路径。脚本用环境变量
 `LUONNOTAR_GGUF`、`LUONNOTAR_STATE_DIR`、`LUONNOTAR_RUNTIME`、
 `LUONNOTAR_XESTRATA_PYTHON`、`LUONNOTAR_HOST`、`LUONNOTAR_PORT`、
 `LUONNOTAR_PYTHON` 可覆盖默认路径/端口；额外参数会传给 `luonnotar`

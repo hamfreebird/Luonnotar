@@ -64,8 +64,8 @@ if exist "%ENGINE_LOG%" copy /Y "%ENGINE_LOG%" "%LOGDIR%\previous-%STAMP%-engine
   echo port             : %LUONNOTAR_PORT%
   echo config           : %CONFIG%
   echo server console   : %RUNLOG%
-  echo wrapper server log: %SERVER_LOG%
   echo engine log       : %ENGINE_LOG%
+  echo previous wrapper log (if any): %SERVER_LOG% (archived under logs)
   echo memory defaults  : 11.2 GiB expert budget, 7168 MiB RAM headroom, Elastic KV pre-grow enabled
   echo prompt path      : FP16 experts (XESTRATA_PLAIN_MMQ=0 via bridge default)
   echo arguments        : %*
@@ -80,7 +80,6 @@ echo.
 echo [start-inkling] service exited with code %RC%
 echo [start-inkling] Logs:
 echo   wrapper console : %RUNLOG%
-echo   wrapper server  : %SERVER_LOG%
 echo   engine          : %ENGINE_LOG%
 echo   run context     : %CONTEXTLOG%
 echo [start-inkling] Full 262,144-token prompt is UNVERIFIED; see docs/XESTRATA.md.
