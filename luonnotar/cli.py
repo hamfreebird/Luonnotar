@@ -549,7 +549,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kv", default="int8", help="XeStrata KV format override (default int8)")
     p.add_argument("--qsa-indexer", help="external Inkling QSA indexer sidecar")
     p.add_argument("--draft", default="off", help="XeStrata drafting mode (default off for first service)")
-    p.add_argument("--prefill", type=int, default=64, help="XeStrata prompt chunk size (default 64)")
+    p.add_argument("--prefill", type=int, default=None,
+                   help="XeStrata prompt chunk size (qwen4exp only; omit for Inkling)")
     p.add_argument("--spec", type=int, default=0, help="XeStrata speculative window size (default 0: off)")
     p.add_argument("--pcie-frac", type=float, default=1.0,
                    help="share of VRAM-tier expert misses moved over PCIe (default 1: no CPU expert compute)")

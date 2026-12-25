@@ -15,7 +15,7 @@ def test_engine_args_keep_weights_off_ssd_and_context_256k(tmp_path):
     assert args[args.index("--resident-budget-gib") + 1] == "22"
     assert args[args.index("--kv-resident") + 1] == "auto"
     assert args[args.index("--kv") + 1] == "int8"
-    assert args[args.index("--prefill") + 1] == "64"
+    assert "--prefill" not in args  # qwen4exp-only option; rejected for Inkling
     assert args[args.index("--spec") + 1] == "0"
     assert args[args.index("--draft") + 1] == "off"
     assert args[args.index("--pcie-frac") + 1] == "1"
